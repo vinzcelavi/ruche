@@ -1,7 +1,7 @@
 //! The window's root view: sidebar on the left, terminal area on the right.
 
 use futures::StreamExt;
-use gpui::{Context, Entity, Focusable, Task, Window, div, prelude::*, px};
+use gpui::{Context, Entity, FocusHandle, Focusable, Task, Window, actions, div, prelude::*, px};
 
 use super::link::{self, LinkEvent};
 use super::terminal_view::{TerminalEvent, TerminalView};
@@ -10,6 +10,8 @@ use crate::daemon::DaemonConfig;
 use crate::protocol::{ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind};
 use crate::settings::Settings;
 use crate::theme::Theme;
+
+actions!(workspace, [NewClaudeTab, NewShellTab]);
 
 enum Link {
     Connecting,
@@ -29,6 +31,9 @@ pub struct Workspace {
     pub(super) sessions: Vec<SessionInfo>,
     /// The session on screen.
     terminal: Option<Entity<TerminalView>>,
+    /// Holds the keyboard when no terminal does, so that shortcuts still
+    /// reach the workspace.
+    focus_handle: FocusHandle,
     /// Whether this connection already asked for a first session, so that an
     /// empty daemon gets exactly one.
     asked_for_first_session: bool,
@@ -50,8 +55,10 @@ impl Workspace {
             link_task: Task::ready(()),
             sessions: Vec::new(),
             terminal: None,
+            focus_handle: cx.focus_handle(),
             asked_for_first_session: false,
         };
+        window.focus(&workspace.focus_handle);
         workspace.connect(window, cx);
         workspace
     }
@@ -86,6 +93,7 @@ impl Workspace {
             LinkEvent::Lost(reason) => {
                 self.link = Link::Failed(reason);
                 self.terminal = None;
+                window.focus(&self.focus_handle);
             }
         }
         cx.notify();
@@ -121,6 +129,7 @@ impl Workspace {
             return;
         }
         self.terminal = None;
+        window.focus(&self.focus_handle);
         if let Some(first) = self.sessions.first() {
             self.activate(first.id, window, cx);
         } else if !self.asked_for_first_session {
@@ -255,6 +264,13 @@ impl Render for Workspace {
         div()
             .flex()
             .size_full()
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|workspace, _: &NewClaudeTab, _, cx| {
+                workspace.new_session(SessionKind::Claude, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &NewShellTab, _, cx| {
+                workspace.new_session(SessionKind::Shell, cx);
+            }))
             .bg(theme.background)
             .text_color(theme.text)
             .font_family(self.settings.ui_font_family.clone())
@@ -307,6 +323,7 @@ pub(super) mod test_support {
         let settings = Settings::load_from(&config.settings_path);
         let theme = Theme::builtin(Theme::DEFAULT).unwrap();
         let config = config.clone();
+        cx.update(crate::app::bind_keys);
         cx.add_window_view(|window, cx| Workspace::new(settings, theme, config, window, cx))
     }
 
@@ -377,5 +394,38 @@ mod tests {
         wait_until(&workspace, cx, |workspace, _| {
             matches!(workspace.link, Link::Failed(_)) && workspace.terminal.is_none()
         });
+    }
+
+    #[gpui::test]
+    fn cmd_t_opens_a_claude_tab_and_cmd_shift_t_a_shell(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("new-tabs");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+
+        // The fake command runs, then the shell stays in the same tab.
+        cx.simulate_keystrokes("cmd-t");
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 2 && screen_text(workspace, cx).contains("fake claude")
+        });
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.sessions[1].kind, SessionKind::Claude);
+            assert_eq!(workspace.active_session(cx), Some(workspace.sessions[1].id));
+        });
+        cx.simulate_input("echo stay-$((40+2))");
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains("stay-42")
+        });
+
+        cx.simulate_keystrokes("cmd-shift-t");
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 3
+                && workspace.active_session(cx) == Some(workspace.sessions[2].id)
+        });
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.sessions[2].kind, SessionKind::Shell);
+            assert!(!screen_text(workspace, cx).contains("fake claude"));
+        });
+        daemon.shutdown();
     }
 }

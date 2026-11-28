@@ -180,6 +180,14 @@
   `+` button at the bottom asks for a new session at the current grid size.
   GPUI test with an in-process daemon and a fake command: clicking `+` adds a
   Claude tab and shows it, clicking tabs switches the screen back and forth.
+- **M3 new tabs — done.** `src/app/workspace.rs`, `src/app/mod.rs`. `cmd-t`
+  and `cmd-shift-t` are GPUI actions handled by the workspace (also in a
+  "File" menu); all shortcuts are now bound in one `bind_keys` function. The
+  workspace has its own focus handle, which takes the keyboard whenever no
+  terminal is on screen, so the shortcuts work in the connecting and error
+  states too. Test with `new_tab.command = "echo fake claude"` and `/bin/sh`:
+  `cmd-t` adds a Claude tab showing the fake output, typing in it reaches the
+  shell that stays afterwards, `cmd-shift-t` adds a plain shell tab.
 
 ### To validate
 

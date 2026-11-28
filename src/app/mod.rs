@@ -51,6 +51,19 @@ fn window_options(theme: &Theme, cx: &App) -> WindowOptions {
     }
 }
 
+/// Every keyboard shortcut of the app.
+fn bind_keys(cx: &mut App) {
+    let terminal = Some(terminal_view::KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-t", workspace::NewClaudeTab, None),
+        KeyBinding::new("cmd-shift-t", workspace::NewShellTab, None),
+        KeyBinding::new("cmd-c", terminal_view::Copy, terminal),
+        KeyBinding::new("cmd-v", terminal_view::Paste, terminal),
+        KeyBinding::new("cmd-k", terminal_view::Clear, terminal),
+    ]);
+}
+
 /// Runs the app until it quits.
 pub fn run() {
     Application::new().run(|cx: &mut App| {
@@ -61,28 +74,20 @@ pub fn run() {
         let theme = load_theme(&settings);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new(
-                "cmd-c",
-                terminal_view::Copy,
-                Some(terminal_view::KEY_CONTEXT),
-            ),
-            KeyBinding::new(
-                "cmd-v",
-                terminal_view::Paste,
-                Some(terminal_view::KEY_CONTEXT),
-            ),
-            KeyBinding::new(
-                "cmd-k",
-                terminal_view::Clear,
-                Some(terminal_view::KEY_CONTEXT),
-            ),
+        bind_keys(cx);
+        cx.set_menus(vec![
+            Menu {
+                name: "Ruche".into(),
+                items: vec![MenuItem::action("Quit Ruche", Quit)],
+            },
+            Menu {
+                name: "File".into(),
+                items: vec![
+                    MenuItem::action("New Claude Tab", workspace::NewClaudeTab),
+                    MenuItem::action("New Shell Tab", workspace::NewShellTab),
+                ],
+            },
         ]);
-        cx.set_menus(vec![Menu {
-            name: "Ruche".into(),
-            items: vec![MenuItem::action("Quit Ruche", Quit)],
-        }]);
         // Closing the window quits the app; the sessions live in the daemon.
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
