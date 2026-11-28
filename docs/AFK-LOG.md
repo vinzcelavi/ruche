@@ -387,6 +387,10 @@
   without a word on stderr. What has not run at all: the permission request,
   the posting, the click (they need a real notification, which the tests are
   forbidden to post and which would have shown on your screen).
+- **M8 README — done.** `README.md`. Install through `scripts/bundle.sh`,
+  shortcut table, settings reference with defaults, themes, Claude status,
+  the three roles and what survives a quit or a reboot, state files,
+  development commands.
 
 ### To validate
 

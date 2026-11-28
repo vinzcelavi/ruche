@@ -4,7 +4,135 @@ A Zed-looking terminal for macOS that only does terminals: tabs in a left
 sidebar, `cmd-t` opens a Claude Code instance in `~/code`, and sessions keep
 running when the app quits.
 
-Status: design done, implementation not started. See `docs/BRIEF.md` and
-`docs/TODO.md`.
+Design decisions are in `docs/BRIEF.md`, milestones in `docs/TODO.md`.
 
 Language: code and documentation are in English.
+
+## Install
+
+Ruche is built from source; it needs a Rust toolchain and Xcode's command line
+tools.
+
+```sh
+scripts/bundle.sh                      # builds target/release/Ruche.app
+open target/release/Ruche.app
+```
+
+The script builds the release binary, then assembles and ad-hoc signs the
+bundle under `target/release/`. It installs nothing; copy `Ruche.app` to
+`/Applications` yourself if you want it there.
+
+Without the bundle, `cargo run --release` works too. The only difference is
+notifications: a bare binary posts them through `osascript`, and clicking one
+cannot bring its tab back.
+
+After rebuilding, use **Ruche → Quit and Stop All Sessions** once: a daemon
+started by an older build keeps running the older code, and the two may not
+understand each other.
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| `cmd-t` | New Claude tab: a login shell in `new_tab.cwd` that runs `new_tab.command`; the shell stays when the command exits |
+| `cmd-shift-t` | New plain shell tab |
+| `cmd-w` | Close the tab (asks first when something other than the shell runs in it) |
+| `cmd-1` … `cmd-9` | Go to tab 1 … 9 |
+| `cmd-shift-]` / `cmd-shift-[`, `ctrl-tab` / `ctrl-shift-tab` | Next / previous tab |
+| `cmd-d` / `cmd-shift-d` | Split the focused pane right / down, with a new shell |
+| `cmd-alt-arrows` | Move the keyboard to the pane on that side |
+| `cmd-c` / `cmd-v` | Copy the selection / paste |
+| `cmd-k` | Clear the screen and the scrollback |
+| `cmd-q` | Quit the app; sessions keep running |
+
+In the terminal: `shift-enter` sends a line feed (a new line without
+submitting, in Claude Code), `alt-left` / `alt-right` move by word,
+`cmd-left` / `cmd-right` go to the start / end of the line, `cmd-backspace`
+deletes the line.
+
+With the mouse: drag to select, double click for a word, triple click for a
+line; hold `shift` to select in a program that tracks the mouse. In the
+sidebar: click a tab to show it, double click to rename it, drag to reorder,
+`+` for a new Claude tab. Drag the line between two panes to resize them.
+
+A new tab, or a hidden tab you select, takes the place of the focused pane's
+session; the session it replaces keeps running, hidden.
+
+## Settings
+
+`~/.config/ruche/settings.json`, created on first launch with commented
+defaults. Comments and trailing commas are allowed. The file is reloaded while
+the app runs; a file that cannot be read falls back to the defaults.
+
+| Key | Default | |
+|---|---|---|
+| `theme.mode` | `"dark"` | `"dark"`, `"light"` or `"system"` (follow macOS) |
+| `theme.dark` | `"Catppuccin Mocha (Blue Blur+)"` | Theme used in dark mode |
+| `theme.light` | `"Catppuccin Latte (Blue Blur+)"` | Theme used in light mode |
+| `ui_font_family` | `"IBM Plex Sans"` | Font of the sidebar |
+| `ui_font_size` | `16` | |
+| `buffer_font_family` | `"Lilex"` | Font of the terminal |
+| `buffer_font_size` | `12` | |
+| `terminal.shell.program` | `"/bin/zsh"` | Shell of every tab |
+| `terminal.scrollback_lines` | `10000` | Applies to new tabs |
+| `terminal.option_as_meta` | `false` | `true`: option-letter sends ESC + letter instead of typing the layout's character |
+| `new_tab.cwd` | `"~/code"` | Directory of new tabs |
+| `new_tab.command` | `"claude"` | What `cmd-t` runs |
+| `new_tab.status_hooks` | `true` | Give the command Ruche's hooks (`--settings <file>`), which feed the tab's status. Turn off if the command is not Claude Code |
+| `sidebar.width` | `220` | In pixels |
+
+Themes are Zed theme files. Besides the built-in Catppuccin Blue Blur+ family
+(Latte, Frappé, Macchiato, Mocha), any `*.json` in `~/.config/ruche/themes/`
+is read, so a Zed theme drops in; name it in `theme.dark` or `theme.light`.
+
+Lilex and IBM Plex Sans are embedded in the binary. Nothing is read from a Zed
+installation.
+
+## Claude status
+
+Each Claude tab shows a dot: accent color and breathing while Claude works,
+warning color when it waits for you (a permission, or a prompt left idle),
+muted when it is done. When a tab starts waiting and you are not looking at
+it, Ruche posts a notification.
+
+This comes from Claude Code hooks declared in a file Ruche owns
+(`claude-settings.json` in its state directory) and passed with
+`claude --settings`. Your `~/.claude/settings.json` is never touched.
+
+## How it works
+
+One binary, three roles:
+
+- `ruche` is the app (GPUI). It draws what it is sent and forwards keys and
+  mouse; it never parses terminal output.
+- `ruche daemon` owns every PTY, its process and its terminal state
+  (`alacritty_terminal`). The app starts it, detached, when its socket does
+  not answer, and talks to it over a Unix socket (length-prefixed `postcard`
+  frames): a full snapshot of the screen on attach, then only the rows that
+  changed.
+- `ruche hook <event>` is what Claude Code's hooks run; it tells the daemon
+  and exits.
+
+Quitting the app leaves the daemon and its sessions running; relaunching
+finds the same tabs, panes and screens. The tabs, their order, names,
+directories, Claude conversation ids and the pane layout are also written to
+`sessions.json` on every change, so after a reboot (or "Quit and Stop All
+Sessions") the daemon recreates them: shells in their last directory, Claude
+tabs with `claude --resume <id>`.
+
+State lives in `~/Library/Application Support/Ruche/`: `daemon.sock`,
+`daemon.lock`, `daemon.log`, `sessions.json`, `claude-settings.json`.
+`RUCHE_STATE_DIR` and `RUCHE_CONFIG_DIR` move the state and settings
+directories, which is how tests and trial runs stay out of the real ones.
+
+## Development
+
+```sh
+cargo build
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+Tests run real PTYs with `/bin/sh` and fake commands; they never start the
+real `claude`. `cargo run --example dump_sessions` prints what the daemon
+holds for each session (size, title, screen as text).
