@@ -15,7 +15,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 - [x] Session: spawn a PTY child (`alacritty_terminal::tty` or `portable-pty`) with cwd, env and size; reader thread feeds bytes into a `Term` through the `vte` processor; track exit status (done in AFK — `src/daemon/session.rs`, 5 tests on real PTYs)
 - [x] Protocol types and framing (length-prefixed, `serde` + `postcard` or `bincode`), round-trip unit tests (done in AFK — `src/protocol.rs`, `postcard`, u32 LE length prefix)
-- [ ] Unix socket server in `~/Library/Application Support/Ruche/daemon.sock`; stale socket detection; one instance only; `daemon.log`
+- [x] Unix socket server in `~/Library/Application Support/Ruche/daemon.sock`; stale socket detection; one instance only; `daemon.log` (done in AFK — `src/daemon/server.rs`, `flock` for the single instance)
 - [ ] `Create` / `List` / `Attach` (full `Snapshot`) / `Input` / `Resize` / `Scroll` / `Close`
 - [ ] Damage-based `Update` frames, coalesced (~8 ms), with cursor, mode flags, display offset, title (OSC 0/2)
 - [ ] Integration tests with real PTYs and no `claude`: run `printf` → snapshot contains the text; send input to `cat` → echoed; resize → `stty size` reports it; close → process gone; detach + reattach → same screen

@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::paths::{self, home_dir};
+
 /// The defaults, also written verbatim to the user's file on first launch.
 pub const DEFAULT_SETTINGS: &str = include_str!("../assets/settings/default.jsonc");
 
@@ -65,14 +67,9 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// `~/.config/ruche/settings.json`. `RUCHE_CONFIG_DIR` replaces
-    /// `~/.config/ruche`, so tests and trial runs stay out of the real one.
+    /// `settings.json` in the config directory.
     pub fn default_path() -> PathBuf {
-        let dir = match std::env::var_os("RUCHE_CONFIG_DIR") {
-            Some(dir) => PathBuf::from(dir),
-            None => home_dir().join(".config/ruche"),
-        };
-        dir.join("settings.json")
+        paths::config_dir().join("settings.json")
     }
 
     /// Loads the user's settings, creating the file with the defaults when it
@@ -129,10 +126,6 @@ impl Settings {
         settings.terminal.shell.program = expand_tilde(&settings.terminal.shell.program, home);
         (settings, error)
     }
-}
-
-fn home_dir() -> PathBuf {
-    std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn write_defaults(path: &Path) -> std::io::Result<()> {
@@ -284,7 +277,8 @@ mod tests {
 
     #[test]
     fn load_creates_the_file_with_the_defaults() {
-        let dir = std::env::temp_dir().join(format!("ruche-settings-{}", std::process::id()));
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp"))
+            .join(format!("settings-{}", std::process::id()));
         let path = dir.join("nested/settings.json");
         let settings = Settings::load_from(&path);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), DEFAULT_SETTINGS);

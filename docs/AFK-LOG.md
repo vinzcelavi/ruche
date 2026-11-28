@@ -56,6 +56,17 @@
   `Create` carries the initial size and is answered with `Created { id }`; the
   title travels in `Sessions` rather than in the frames. `Rename`, `Reorder`,
   `SetLayout` and `Status` come with the milestones that use them.
+- **M1 socket server — done.** `src/daemon/server.rs`, `src/daemon/log.rs`,
+  `src/client.rs`, `src/paths.rs`, `tests/daemon.rs`. Single instance through
+  an exclusive `flock` on `daemon.lock`, held for the daemon's life; holding it
+  proves any leftover `daemon.sock` is stale, so it is removed and rebound. A
+  second `ruche daemon` exits 0 after logging that one already runs. The
+  daemon points its own stdout/stderr at `daemon.log` (restarted past 1 MiB).
+  Threads, no async runtime: one reader and one writer thread per client.
+  `RUCHE_STATE_DIR` moves the state directory, like `RUCHE_CONFIG_DIR`. Tests
+  use directories under `target/tmp`. Two test assertions were flaky because a
+  parallel test forking a child briefly holds copies of descriptors; the tests
+  now tolerate that window (not a daemon bug).
 
 ### To validate
 
