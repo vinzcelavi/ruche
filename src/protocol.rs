@@ -63,6 +63,11 @@ pub enum ClientMessage {
         id: SessionId,
         name: Option<String>,
     },
+    /// Starts the session's command again in the same tab, once its process
+    /// has exited. The client attaches again afterwards.
+    Restart {
+        id: SessionId,
+    },
     /// Sets the tab order. Sessions left out keep their relative order after
     /// the listed ones; unknown ids are ignored.
     Reorder {
@@ -339,6 +344,7 @@ mod tests {
             },
             ClientMessage::Scroll { id: 7, delta: -3 },
             ClientMessage::Clear { id: 7 },
+            ClientMessage::Restart { id: 7 },
             ClientMessage::Reorder { ids: vec![3, 1, 2] },
             ClientMessage::Rename {
                 id: 7,

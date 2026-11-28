@@ -218,6 +218,16 @@
   optimistic local move. Tests: permutation, partial list and unknown ids
   through the socket, order seen by a client connecting later; GPUI test
   dragging tabs down, up and into the empty space.
+- **M3 exited tabs — done, not checked visually.** `src/protocol.rs`
+  (`Restart`), `src/daemon/server.rs`, `src/app/workspace.rs`,
+  `src/app/sidebar.rs`, `tests/daemon.rs`. `Restart` spawns the session's
+  command again under the same id, keeping kind, directory, name, size and
+  place in the list; the client attaches again to get the new screen. A late
+  exit event of the previous process is ignored. Tests: exit code kept and
+  shown, restart running the command again with id and name preserved,
+  restart refused on a live session, plain shell closing on `exit` but
+  staying on `exit 5`; GPUI test exiting a Claude tab's shell, clicking
+  Restart, then Close.
 
 ### To validate
 
@@ -293,3 +303,10 @@
   (after it when moving down, before it when moving up; an accent line shows
   the side); dropped under the last tab it goes to the end. Reordering never
   changes the tab on screen.
+- Exit policy: a plain shell tab whose shell ends with status 0 (`exit`,
+  ctrl-d) closes by itself. Every other end (a Claude tab's shell, a non-zero
+  status, a signal) leaves the tab, marked "exited" in the sidebar, with its
+  last screen and a bar "Process exited with code N — Restart / Close".
+  Alternative: every exited tab stays until closed by hand.
+- Restart runs the tab's original command again (for a Claude tab, the
+  `new_tab.command`, not yet `claude --resume`; that comes with M4).

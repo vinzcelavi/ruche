@@ -36,7 +36,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 - [x] `cmd-w` with confirmation when a non-shell process runs; `cmd-1`…`cmd-9`; `cmd-shift-[` / `cmd-shift-]` (done in AFK — daemon answers `Busy` when the shell runs something; native confirmation)
 - [x] Auto titles from OSC 0/2, falling back to the cwd basename; double-click to rename (manual name wins over OSC) (done in AFK — `Rename` request, inline editor in `src/app/name_editor.rs`)
 - [x] Drag and drop to reorder; order kept by the daemon (done in AFK — `Reorder` request; GPUI drag and drop on the tab rows)
-- [ ] Session exit: Claude tab whose zsh also exited shows "exited" and can be closed or restarted
+- [x] Session exit: Claude tab whose zsh also exited shows "exited" and can be closed or restarted (done in AFK — `Restart` request, "exited" marker and Restart / Close bar)
 
 ## M4 — Persistence
 

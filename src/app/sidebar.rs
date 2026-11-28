@@ -174,6 +174,17 @@ impl Workspace {
                         .child(session.title.clone()),
                 ),
             })
+            // A session whose process is gone says so.
+            .when(session.exited.is_some(), |tab| {
+                tab.child(
+                    div()
+                        .flex_none()
+                        .pl(px(6.0))
+                        .italic()
+                        .text_color(theme.text_muted)
+                        .child("exited"),
+                )
+            })
     }
 }
 

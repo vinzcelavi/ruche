@@ -610,3 +610,71 @@ fn the_daemon_keeps_the_tab_order() {
     order_is(&mut late, vec![ids[1], ids[3], ids[2], ids[0]]);
     daemon.shutdown();
 }
+
+#[test]
+fn an_exited_session_stays_and_can_be_restarted() {
+    let (daemon, config) = start("restart", "echo run-$$.; exit 3");
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+    let exited = |connection: &mut Connection, expected: Option<Option<i32>>| {
+        recv_until(connection, |message| match message {
+            ServerMessage::Sessions(sessions) if sessions[0].exited == expected => Some(sessions),
+            _ => None,
+        })
+    };
+    // The tab is still there, marked with its exit code, and readable.
+    let sessions = exited(&mut connection, Some(Some(3)));
+    assert_eq!(sessions.len(), 1);
+    let first_run = frame_text(&snapshot_containing(&mut connection, id, "run-"));
+    connection
+        .send(&ClientMessage::Rename {
+            id,
+            name: Some("kept".to_string()),
+        })
+        .unwrap();
+
+    connection.send(&ClientMessage::Restart { id }).unwrap();
+    let sessions = exited(&mut connection, None);
+    // Same tab: id and name survive, and the command ran again.
+    assert_eq!((sessions[0].id, sessions[0].title.as_str()), (id, "kept"));
+    exited(&mut connection, Some(Some(3)));
+    let second_run = frame_text(&snapshot_containing(&mut connection, id, "run-"));
+    assert_ne!(first_run, second_run);
+    daemon.shutdown();
+}
+
+#[test]
+fn a_running_session_cannot_be_restarted() {
+    let (daemon, config) = start("restart-running", "cat");
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+    connection.send(&ClientMessage::Restart { id }).unwrap();
+    let error = recv_until(&mut connection, |message| match message {
+        ServerMessage::Error { message } => Some(message),
+        _ => None,
+    });
+    assert!(error.contains("still running"), "{error}");
+    daemon.shutdown();
+}
+
+#[test]
+fn a_plain_shell_that_exits_normally_takes_its_tab_away() {
+    let (daemon, config) = start("shell-exit", "cat");
+    let mut connection = connect(&config);
+    let clean = create(&mut connection, SessionKind::Shell);
+    let failing = create(&mut connection, SessionKind::Shell);
+    let mut viewer = Viewer::attach(&config, clean);
+    viewer.wait_for_text("$");
+    viewer.type_text("exit\n");
+    let mut failing_viewer = Viewer::attach(&config, failing);
+    failing_viewer.wait_for_text("$");
+    failing_viewer.type_text("exit 5\n");
+    // Only the shell that failed is left, marked as exited.
+    recv_until(&mut connection, |message| match message {
+        ServerMessage::Sessions(sessions) if sessions.len() == 1 => {
+            (sessions[0].id == failing && sessions[0].exited == Some(Some(5))).then_some(())
+        }
+        _ => None,
+    });
+    daemon.shutdown();
+}

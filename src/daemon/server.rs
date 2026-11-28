@@ -354,6 +354,7 @@ impl Inner {
                 let state = self.state.lock().unwrap();
                 state.broadcast(&state.sessions_message());
             }
+            ClientMessage::Restart { id } => self.restart(id)?,
             ClientMessage::Reorder { ids } => {
                 let mut state = self.state.lock().unwrap();
                 let rank = |session: &Arc<Session>| {
@@ -395,20 +396,64 @@ impl Inner {
         if cols < 2 || rows < 1 {
             return Err(format!("invalid size: {cols}x{rows}"));
         }
-        let settings = Settings::load_from(&self.config.settings_path);
-        let cwd = match cwd {
-            Some(cwd) => expand_tilde(&cwd, &paths::home_dir()),
-            None => settings.new_tab.cwd.clone(),
-        };
+        let cwd = cwd.map(|cwd| PathBuf::from(expand_tilde(&cwd, &paths::home_dir())));
         // The lock is held across the spawn so that ids and tab order agree.
         let mut state = self.state.lock().unwrap();
         state.next_session_id += 1;
         let id = state.next_session_id;
+        let session = self.spawn_session(id, kind, cwd, cols, rows)?;
+        state.sessions.push(Arc::new(session));
+        state.broadcast(&state.sessions_message());
+        Ok(id)
+    }
+
+    /// Runs the session's command again in the same tab: same id, kind,
+    /// directory, name, size and place in the list.
+    fn restart(self: &Arc<Self>, id: SessionId) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        let index = state
+            .sessions
+            .iter()
+            .position(|session| session.id() == id)
+            .ok_or_else(|| format!("no such session: {id}"))?;
+        let old = state.sessions[index].clone();
+        let (name, size) = {
+            let old_state = old.state();
+            if old_state.exited.is_none() {
+                return Err(format!("session {id} is still running"));
+            }
+            (old_state.name.clone(), old_state.size)
+        };
+        let session = self.spawn_session(
+            id,
+            old.kind(),
+            Some(old.cwd().to_path_buf()),
+            size.num_cols,
+            size.num_lines,
+        )?;
+        session.state().name = name;
+        state.sessions[index] = Arc::new(session);
+        state.broadcast(&state.sessions_message());
+        Ok(())
+    }
+
+    /// Starts a session's process from the current settings. `cwd` defaults
+    /// to `new_tab.cwd`.
+    fn spawn_session(
+        self: &Arc<Self>,
+        id: SessionId,
+        kind: SessionKind,
+        cwd: Option<PathBuf>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Session, String> {
+        let settings = Settings::load_from(&self.config.settings_path);
+        let cwd = cwd.unwrap_or_else(|| PathBuf::from(&settings.new_tab.cwd));
         let (program, args) = command_line(&settings, kind);
         let options = SessionOptions {
             program,
             args,
-            cwd: PathBuf::from(&cwd),
+            cwd: cwd.clone(),
             env: HashMap::from([
                 ("RUCHE_SESSION_ID".to_string(), id.to_string()),
                 ("TERM".to_string(), "xterm-256color".to_string()),
@@ -427,23 +472,32 @@ impl Inner {
         })
         .map_err(|error| format!("cannot start the session: {error}"))?;
         log(format!(
-            "session {id} created ({kind:?}, pid {}, {cwd})",
-            session.pid()
+            "session {id} started ({kind:?}, pid {}, {})",
+            session.pid(),
+            cwd.display()
         ));
-        state.sessions.push(Arc::new(session));
-        state.broadcast(&state.sessions_message());
-        Ok(id)
+        Ok(session)
     }
 
     /// Called from the session's reader thread.
     fn on_session_event(&self, id: SessionId, event: SessionEvent) {
-        let state = self.state.lock().unwrap();
-        if state.session(id).is_none() {
+        let mut state = self.state.lock().unwrap();
+        let Some(session) = state.session(id) else {
             return;
-        }
+        };
         if let SessionEvent::Exited(status) = event {
+            // A restart may already have put a new process under this id.
+            if session.state().exited.is_none() {
+                return;
+            }
             log(format!("session {id} exited ({status:?})"));
             state.broadcast(&ServerMessage::Exited { id, status });
+            // A plain shell that ends normally (`exit`, ctrl-d) takes its tab
+            // with it. Anything else stays, shown as exited, to be read,
+            // restarted or closed.
+            if session.kind() == SessionKind::Shell && status == Some(0) {
+                state.sessions.retain(|session| session.id() != id);
+            }
         }
         state.broadcast(&state.sessions_message());
     }

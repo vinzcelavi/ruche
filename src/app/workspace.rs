@@ -313,6 +313,74 @@ impl Workspace {
         self.send(ClientMessage::Reorder { ids }, cx);
     }
 
+    /// Runs an exited session's command again in the same tab.
+    fn restart(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        self.send(ClientMessage::Restart { id }, cx);
+        // The restarted session is a new one on the daemon's side: ask for
+        // its screen again.
+        if self.active_session(cx) == Some(id) {
+            self.send(ClientMessage::Attach { id }, cx);
+        }
+    }
+
+    /// The bar shown under a terminal whose process is gone: what happened,
+    /// and the two ways out.
+    fn render_exited_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let active = self.active_session(cx)?;
+        let session = self.sessions.iter().find(|session| session.id == active)?;
+        let status = session.exited?;
+        let theme = &self.theme;
+        let message = match status {
+            Some(code) => format!("Process exited with code {code}"),
+            None => "Process ended by a signal".to_string(),
+        };
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .text_color(theme.text)
+                .hover(|style| style.bg(theme.element_hover))
+                .active(|style| style.bg(theme.element_active))
+                .cursor_pointer()
+                .child(label)
+        };
+        Some(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .bg(theme.panel_background)
+                .border_t_1()
+                .border_color(theme.border)
+                .text_size(px(self.settings.ui_font_size * 0.875))
+                .text_color(theme.text_muted)
+                .child(div().flex_1().child(message))
+                .child(button("restart-session", "Restart").on_click(
+                    cx.listener(move |workspace, _, _, cx| workspace.restart(active, cx)),
+                ))
+                .child(button("close-session", "Close").on_click(cx.listener(
+                    move |workspace, _, _, cx| {
+                        workspace.send(
+                            ClientMessage::Close {
+                                id: active,
+                                force: false,
+                            },
+                            cx,
+                        );
+                    },
+                ))),
+        )
+    }
+
     /// Shows the tab at `index` (0-based), if there is one.
     fn activate_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.sessions.get(index).map(|session| session.id) {
@@ -448,15 +516,18 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let link_status = self.render_link_status(cx);
+        let exited_bar = self.render_exited_bar(cx);
         let theme = &self.theme;
         let sidebar = self.render_sidebar(cx);
         let main_area = div()
             .id("main-area")
             .flex_1()
             .h_full()
+            .relative()
             .bg(theme.terminal.background)
             .children(link_status)
-            .children(self.terminal.clone());
+            .children(self.terminal.clone())
+            .children(exited_bar);
 
         div()
             .flex()
@@ -772,6 +843,57 @@ mod tests {
         wait_until(&workspace, cx, |workspace, _| {
             workspace.sessions.len() == 1 && workspace.terminal.is_some()
         });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn an_exited_tab_can_be_restarted_or_closed(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        let (daemon, config) = start_daemon("exited");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_keystrokes("cmd-t");
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 2 && screen_text(workspace, cx).contains("fake claude")
+        });
+        let exited = |workspace: &Workspace| workspace.sessions[1].exited;
+
+        // The shell left behind by the fake command exits too: the tab stays.
+        cx.simulate_input("exit 4");
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, _| {
+            exited(workspace) == Some(Some(4))
+        });
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.sessions.len()),
+            2
+        );
+
+        // The bar's buttons sit at the bottom right of the window; the
+        // window is wide, so clicking by position needs their real place:
+        // Restart is the one before last. Clicking it runs the command again.
+        let size = cx.update(|window, _| window.viewport_size());
+        let click = |x_from_right: f32, cx: &mut gpui::VisualTestContext| {
+            let position = point(size.width - px(x_from_right), size.height - px(14.0));
+            cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+        };
+        cx.update(|window, cx| window.draw(cx).clear());
+        click(90.0, cx);
+        wait_until(&workspace, cx, |workspace, cx| {
+            exited(workspace).is_none() && screen_text(workspace, cx).contains("fake claude")
+        });
+
+        // Exit again, then Close: the tab goes away without a question.
+        cx.simulate_input("exit");
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, _| {
+            exited(workspace) == Some(Some(0))
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        click(30.0, cx);
+        wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 1);
+        assert!(!cx.has_pending_prompt());
         daemon.shutdown();
     }
 }
