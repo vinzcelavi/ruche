@@ -1237,3 +1237,49 @@ fn hooks_drive_the_status_broadcast_to_every_client() {
     });
     daemon.shutdown();
 }
+
+#[test]
+fn the_layout_is_kept_across_clients_and_daemons() {
+    use ruche::layout::{Axis, Layout, SavedLayout};
+    let (daemon, config) = start("layout", "cat");
+    let mut connection = connect(&config);
+    let left = create(&mut connection, SessionKind::Shell);
+    let right = create(&mut connection, SessionKind::Shell);
+    let get = |connection: &mut Connection| {
+        connection.send(&ClientMessage::GetLayout).unwrap();
+        recv_until(connection, |message| match message {
+            ServerMessage::Layout(layout) => Some(layout),
+            _ => None,
+        })
+    };
+    assert_eq!(get(&mut connection), None);
+
+    let layout = SavedLayout {
+        root: Layout::Split {
+            axis: Axis::Horizontal,
+            ratio: 320,
+            first: Box::new(Layout::Pane(left)),
+            second: Box::new(Layout::Pane(right)),
+        },
+        focused: right,
+    };
+    connection
+        .send(&ClientMessage::SetLayout {
+            layout: Some(layout.clone()),
+        })
+        .unwrap();
+    // Another client, as the app relaunched, gets it back.
+    assert_eq!(get(&mut connect(&config)), Some(layout.clone()));
+    // It is on file with the tabs.
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(config.sessions_path()).unwrap()).unwrap();
+    assert_eq!(saved["layout"]["focused"], right);
+    assert_eq!(saved["layout"]["root"]["Split"]["ratio"], 320);
+
+    // And the next daemon, which recreates the tabs under the same ids,
+    // still has it.
+    daemon.shutdown();
+    let daemon = Daemon::start(config.clone()).unwrap();
+    assert_eq!(get(&mut connect(&config)), Some(layout));
+    daemon.shutdown();
+}

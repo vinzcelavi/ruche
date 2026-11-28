@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::layout::SavedLayout;
 use crate::protocol::{SessionId, SessionKind};
 
 /// Bumped when the file's shape changes incompatibly.
@@ -16,6 +17,9 @@ pub struct SavedState {
     pub version: u32,
     /// In tab order.
     pub sessions: Vec<SavedSession>,
+    /// How the app divided its window between them.
+    #[serde(default)]
+    pub layout: Option<SavedLayout>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,15 +41,17 @@ impl Default for SavedState {
         SavedState {
             version: VERSION,
             sessions: Vec::new(),
+            layout: None,
         }
     }
 }
 
 impl SavedState {
-    pub fn new(sessions: Vec<SavedSession>) -> SavedState {
+    pub fn new(sessions: Vec<SavedSession>, layout: Option<SavedLayout>) -> SavedState {
         SavedState {
             version: VERSION,
             sessions,
+            layout,
         }
     }
 
@@ -106,22 +112,33 @@ mod tests {
         let path = dir.join("sessions.json");
         assert_eq!(SavedState::load(&path).unwrap(), SavedState::default());
 
-        let state = SavedState::new(vec![
-            SavedSession {
-                id: 4,
-                kind: SessionKind::Claude,
-                cwd: "/Users/someone/code".to_string(),
-                name: Some("notes".to_string()),
-                claude_session_id: Some("abc-123".to_string()),
-            },
-            SavedSession {
-                id: 2,
-                kind: SessionKind::Shell,
-                cwd: "/tmp".to_string(),
-                name: None,
-                claude_session_id: None,
-            },
-        ]);
+        let state = SavedState::new(
+            vec![
+                SavedSession {
+                    id: 4,
+                    kind: SessionKind::Claude,
+                    cwd: "/Users/someone/code".to_string(),
+                    name: Some("notes".to_string()),
+                    claude_session_id: Some("abc-123".to_string()),
+                },
+                SavedSession {
+                    id: 2,
+                    kind: SessionKind::Shell,
+                    cwd: "/tmp".to_string(),
+                    name: None,
+                    claude_session_id: None,
+                },
+            ],
+            Some(SavedLayout {
+                root: crate::layout::Layout::Split {
+                    axis: crate::layout::Axis::Vertical,
+                    ratio: 300,
+                    first: Box::new(crate::layout::Layout::Pane(4)),
+                    second: Box::new(crate::layout::Layout::Pane(2)),
+                },
+                focused: 2,
+            }),
+        );
         write_atomically(&path, &state.to_json()).unwrap();
         assert_eq!(SavedState::load(&path).unwrap(), state);
         // Nothing is left of the temporary file.
@@ -149,6 +166,7 @@ mod tests {
         .unwrap();
         let state = SavedState::load(&path).unwrap();
         assert_eq!(state.sessions[0].name, None);
+        assert_eq!(state.layout, None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -38,6 +38,29 @@ pub enum Layout {
     },
 }
 
+/// A layout as it is saved and restored: the tree, and the pane that had
+/// the keyboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedLayout {
+    pub root: Layout,
+    pub focused: SessionId,
+}
+
+impl SavedLayout {
+    /// What is left of the layout when only the sessions passing `exists`
+    /// are still there. The keyboard goes to the first pane if its own is
+    /// gone.
+    pub fn retain(self, exists: &impl Fn(SessionId) -> bool) -> Option<SavedLayout> {
+        let root = self.root.retain(exists)?;
+        let focused = if root.contains(self.focused) {
+            self.focused
+        } else {
+            root.sessions()[0]
+        };
+        Some(SavedLayout { root, focused })
+    }
+}
+
 /// A rectangle, in whatever unit the caller's area is in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -476,6 +499,31 @@ mod tests {
         assert_eq!(go(4, Down), None);
         assert_eq!(go(9, Left), None);
         assert_eq!(Layout::Pane(1).neighbor(1, Right), None);
+    }
+
+    #[test]
+    fn saved_layouts_drop_the_sessions_that_are_gone() {
+        let saved = SavedLayout {
+            root: sample(),
+            focused: 3,
+        };
+        let all = saved.clone().retain(&|_| true).unwrap();
+        assert_eq!(all, saved);
+        // The focused pane is gone: the first one left gets the keyboard.
+        let without_3 = saved.clone().retain(&|id| id != 3).unwrap();
+        assert_eq!(
+            (without_3.root.sessions(), without_3.focused),
+            (vec![1, 2, 4], 1)
+        );
+        let only_4 = saved.clone().retain(&|id| id == 4).unwrap();
+        assert_eq!(
+            only_4,
+            SavedLayout {
+                root: Layout::Pane(4),
+                focused: 4
+            }
+        );
+        assert_eq!(saved.retain(&|_| false), None);
     }
 
     #[test]

@@ -8,6 +8,8 @@ use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::layout::SavedLayout;
+
 pub type SessionId = u64;
 
 /// Upper bound on a frame's payload, to reject garbage lengths early.
@@ -62,6 +64,13 @@ pub enum ClientMessage {
     Rename {
         id: SessionId,
         name: Option<String>,
+    },
+    /// Asks for `ServerMessage::Layout`.
+    GetLayout,
+    /// Has the daemon keep how the app divides its window, to find it again
+    /// at the next launch.
+    SetLayout {
+        layout: Option<SavedLayout>,
     },
     /// Starts the session's command again in the same tab, once its process
     /// has exited. The client attaches again afterwards.
@@ -163,6 +172,9 @@ pub enum ServerMessage {
         id: SessionId,
         status: Option<i32>,
     },
+    /// The layout last given with `SetLayout`. It may name sessions that no
+    /// longer exist.
+    Layout(Option<SavedLayout>),
     /// Claude's state changed in a session. `message` is what Claude says
     /// when it starts waiting.
     Status {
@@ -405,6 +417,13 @@ mod tests {
             },
             ClientMessage::Scroll { id: 7, delta: -3 },
             ClientMessage::Clear { id: 7 },
+            ClientMessage::GetLayout,
+            ClientMessage::SetLayout {
+                layout: Some(SavedLayout {
+                    root: crate::layout::Layout::Pane(7),
+                    focused: 7,
+                }),
+            },
             ClientMessage::Hook {
                 id: 7,
                 event: HookEvent::Notification,
@@ -450,6 +469,7 @@ mod tests {
                 state: Some(ClaudeState::Done),
                 message: None,
             },
+            ServerMessage::Layout(None),
             ServerMessage::Busy {
                 id: 2,
                 process: "vim".to_string(),

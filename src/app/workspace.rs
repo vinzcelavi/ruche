@@ -14,7 +14,7 @@ use super::notifications::{self, Notification};
 use super::terminal_view::{TerminalEvent, TerminalView};
 use crate::client::ConnectionWriter;
 use crate::daemon::DaemonConfig;
-use crate::layout::{Axis, Direction, Layout, Rect};
+use crate::layout::{Axis, Direction, Layout, Rect, SavedLayout};
 use crate::protocol::{
     ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind,
 };
@@ -77,6 +77,11 @@ pub struct Workspace {
     dragged_divider: Option<Vec<bool>>,
     /// Where the terminal area was last painted.
     main_bounds: Option<Bounds<Pixels>>,
+    /// Whether the daemon has told which layout it kept from the last run.
+    /// Until then nothing is put on screen.
+    layout_received: bool,
+    /// The layout the daemon holds, to tell it only about changes.
+    sent_layout: Option<SavedLayout>,
     /// The tab being renamed and its editor.
     pub(super) renaming: Option<(SessionId, Entity<NameEditor>)>,
     /// Posts a notification; replaced in tests, which must stay silent.
@@ -110,6 +115,8 @@ impl Workspace {
             pending_split: None,
             dragged_divider: None,
             main_bounds: None,
+            layout_received: false,
+            sent_layout: None,
             renaming: None,
             notifier: if cfg!(test) {
                 Box::new(|_| {})
@@ -129,6 +136,7 @@ impl Workspace {
         self.link = Link::Connecting;
         self.sessions.clear();
         self.clear_panes();
+        self.layout_received = false;
         self.asked_for_first_session = false;
         let mut events = link::start(self.daemon.clone());
         self.link_task = cx.spawn_in(window, async move |workspace, cx| {
@@ -149,6 +157,7 @@ impl Workspace {
             LinkEvent::Connected(writer) => {
                 self.link = Link::Connected(writer);
                 self.send(ClientMessage::List, cx);
+                self.send(ClientMessage::GetLayout, cx);
             }
             LinkEvent::Message(message) => self.on_message(message, window, cx),
             LinkEvent::Lost(reason) => {
@@ -169,8 +178,12 @@ impl Workspace {
                     .iter()
                     .position(|session| Some(session.id) == active);
                 self.sessions = sessions;
-                self.sync_panes(active_index, window, cx);
+                // The saved layout decides what goes on screen first.
+                if self.layout_received {
+                    self.sync_panes(active_index, window, cx);
+                }
             }
+            ServerMessage::Layout(saved) => self.on_saved_layout(saved, window, cx),
             ServerMessage::Created { id } => self.on_created(id, window, cx),
             ServerMessage::Snapshot { id, frame } | ServerMessage::Update { id, frame } => {
                 if let Some(terminal) = self.panes.get(&id) {
@@ -200,6 +213,45 @@ impl Workspace {
         self.dragged_divider = None;
     }
 
+    /// The daemon's answer at connection: the layout of the last run. What
+    /// is left of it (sessions may be gone) goes on screen.
+    fn on_saved_layout(
+        &mut self,
+        saved: Option<SavedLayout>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if std::mem::replace(&mut self.layout_received, true) {
+            return;
+        }
+        self.sent_layout = saved.clone();
+        let exists = |id: SessionId| self.sessions.iter().any(|session| session.id == id);
+        if let Some(saved) = saved.and_then(|saved| saved.retain(&exists)) {
+            for id in saved.root.sessions() {
+                self.show(id, window, cx);
+            }
+            self.layout = Some(saved.root);
+            self.focus_pane(saved.focused, window, cx);
+        }
+        self.sync_panes(None, window, cx);
+    }
+
+    /// Tells the daemon how the window is divided, when that changed.
+    fn save_layout(&mut self, cx: &mut Context<Self>) {
+        if !self.layout_received {
+            return;
+        }
+        let current = self
+            .layout
+            .clone()
+            .zip(self.focused)
+            .map(|(root, focused)| SavedLayout { root, focused });
+        if current != self.sent_layout {
+            self.sent_layout = current.clone();
+            self.send(ClientMessage::SetLayout { layout: current }, cx);
+        }
+    }
+
     /// Keeps the panes consistent with the session list. Panes whose session
     /// is gone close and their neighbors take the room. When nothing is left
     /// on screen, the tab now at `previous_index` (where the focused one
@@ -227,9 +279,11 @@ impl Workspace {
                 let first = layout.sessions()[0];
                 self.focus_pane(first, window, cx);
             }
+            self.save_layout(cx);
             return;
         }
         self.focused = None;
+        self.save_layout(cx);
         window.focus(&self.focus_handle);
         let neighbor = self
             .sessions
@@ -300,6 +354,7 @@ impl Workspace {
         if let Some(terminal) = self.panes.get(&id) {
             window.focus(&terminal.focus_handle(cx));
         }
+        self.save_layout(cx);
         cx.notify();
     }
 
@@ -318,6 +373,7 @@ impl Workspace {
             move |workspace, _, cx| {
                 if workspace.focused != Some(id) && workspace.panes.contains_key(&id) {
                     workspace.focused = Some(id);
+                    workspace.save_layout(cx);
                     cx.notify();
                 }
             },
@@ -845,7 +901,12 @@ impl Render for Workspace {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|workspace, _, _, _| workspace.dragged_divider = None),
+                cx.listener(|workspace, _, _, cx| {
+                    // The drag is over: its result is worth keeping.
+                    if workspace.dragged_divider.take().is_some() {
+                        workspace.save_layout(cx);
+                    }
+                }),
             )
             .children(link_status)
             .children(panes);
@@ -1623,6 +1684,89 @@ mod tests {
         cx.simulate_mouse_move(at(0.8), None, none);
         let after = workspace.read_with(cx, |workspace, _| workspace.layout.clone());
         assert!(matches!(after, Some(Layout::Split { ratio: kept, .. }) if kept == ratio));
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn relaunching_the_app_finds_the_same_split(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("relaunch-split");
+        // First run: three panes, the first tab hidden behind a new one,
+        // the keyboard in the top right pane.
+        let (layout, focused) = {
+            let (workspace, cx) = open_workspace(&config, cx);
+            wait_for_first_session(&workspace, cx);
+            cx.simulate_keystrokes("cmd-shift-t");
+            wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
+            cx.simulate_keystrokes("cmd-d");
+            wait_until(&workspace, cx, |workspace, _| workspace.panes.len() == 2);
+            cx.simulate_keystrokes("cmd-shift-d");
+            wait_until(&workspace, cx, |workspace, _| workspace.panes.len() == 3);
+            cx.simulate_keystrokes("cmd-alt-up");
+            workspace.update(cx, |workspace, cx| {
+                workspace.layout.as_mut().unwrap().set_ratio(&[], 300);
+                workspace.save_layout(cx);
+            });
+            let state = workspace.read_with(cx, |workspace, _| {
+                assert_eq!(workspace.sessions.len(), 4);
+                assert_eq!(workspace.layout.as_ref().unwrap().sessions().len(), 3);
+                (
+                    workspace.layout.clone().unwrap(),
+                    workspace.focused.unwrap(),
+                )
+            });
+            // Quit only once the daemon has it on file: it reads this
+            // window's messages on another thread than the one that will
+            // answer the next window.
+            let expected = SavedLayout {
+                root: state.0.clone(),
+                focused: state.1,
+            };
+            let sent = workspace.read_with(cx, |workspace, _| workspace.sent_layout.clone());
+            assert_eq!(sent, Some(expected.clone()));
+            let on_file = || {
+                let json = std::fs::read_to_string(config.sessions_path()).unwrap_or_default();
+                let saved: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+                serde_json::from_value::<SavedLayout>(saved["layout"].clone()).ok()
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while on_file().as_ref() != Some(&expected) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the layout never reached the file"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            cx.update(|window, _| window.remove_window());
+            state
+        };
+        cx.run_until_parked();
+
+        // Second run: same panes, same ratio, same pane with the keyboard.
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.layout.as_ref() == Some(&layout) && workspace.focused == Some(focused)
+        });
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.panes.len() == 3
+                && workspace
+                    .panes
+                    .values()
+                    .all(|pane| pane.read(cx).screen().rows > 0)
+        });
+
+        // A pane's session closed while the app was away simply is not there
+        // at the launch after that.
+        let closed = layout.sessions()[2];
+        workspace.update(cx, |workspace, cx| {
+            workspace.send(
+                ClientMessage::Close {
+                    id: closed,
+                    force: true,
+                },
+                cx,
+            );
+        });
+        wait_until(&workspace, cx, |workspace, _| workspace.panes.len() == 2);
         daemon.shutdown();
     }
 }

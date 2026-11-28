@@ -338,6 +338,19 @@
   and a split: which tabs are on screen, a click on a shown tab only moving
   the keyboard, a click on a hidden tab replacing the focused pane's
   session.
+- **M6 saved layout — done.** `src/layout.rs` (`SavedLayout`),
+  `src/protocol.rs`, `src/daemon/store.rs`, `src/daemon/server.rs`,
+  `src/app/workspace.rs`, `tests/daemon.rs`. `sessions.json` gains a
+  `layout` field: the tree and the focused pane. Restored tabs keep their
+  ids, so a layout survives a daemon restart (reboot) as well as an app
+  relaunch; panes whose session is gone are dropped when the layout is
+  applied. Tests: pruning of a saved layout; the layout through the socket,
+  on file, and after a daemon stop and start; a GPUI test quitting and
+  relaunching the app with three panes, a moved divider and a focused pane.
+  That test failed 2 runs in 40 at first: it relaunched before the daemon
+  had read the last `SetLayout` (two client threads); it now waits for the
+  layout to be on file, and 60 runs in a row pass. A real quit and relaunch
+  is far slower than that window.
 
 ### To validate
 
@@ -479,3 +492,7 @@
   muted for the other panes on screen, invisible for hidden tabs. Clicking a
   tab that is on screen moves the keyboard to its pane; clicking a hidden
   one swaps it into the focused pane.
+- The layout is the app's, kept by the daemon: the app sends it whenever
+  panes, ratios or the focused pane change (`SetLayout`), asks for it once at
+  connection (`GetLayout`) and puts nothing on screen before the answer. With
+  two app windows on one daemon, the last one to change its layout wins.

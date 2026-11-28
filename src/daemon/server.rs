@@ -18,6 +18,7 @@ use super::claude::{self, shell_quote};
 use super::log::log;
 use super::session::{Session, SessionEvent, SessionOptions};
 use super::store::{SavedSession, SavedState, write_atomically};
+use crate::layout::SavedLayout;
 use crate::paths;
 use crate::protocol::{
     ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind, read_frame,
@@ -72,6 +73,8 @@ struct State {
     /// In tab order.
     sessions: Vec<Arc<Session>>,
     next_session_id: SessionId,
+    /// How the app divides its window, kept for its next launch.
+    layout: Option<SavedLayout>,
     /// What `sessions.json` holds, to skip writes that would change nothing.
     saved_json: String,
 }
@@ -102,7 +105,7 @@ impl State {
                 claude_session_id: state.claude_session_id.clone(),
             }
         });
-        SavedState::new(sessions.collect())
+        SavedState::new(sessions.collect(), self.layout.clone())
     }
 
     fn sessions_message(&self) -> ServerMessage {
@@ -466,6 +469,15 @@ impl Inner {
                 self.announce(&mut state);
             }
             ClientMessage::Restart { id } => self.restart(id)?,
+            ClientMessage::GetLayout => {
+                let layout = self.state.lock().unwrap().layout.clone();
+                let _ = sender.send(ServerMessage::Layout(layout));
+            }
+            ClientMessage::SetLayout { layout } => {
+                let mut state = self.state.lock().unwrap();
+                state.layout = layout;
+                self.persist(&mut state);
+            }
             ClientMessage::Hook {
                 id,
                 event,
@@ -576,6 +588,7 @@ impl Inner {
             }
         };
         let mut state = self.state.lock().unwrap();
+        state.layout = saved.layout;
         for saved in saved.sessions {
             state.next_session_id = state.next_session_id.max(saved.id);
             // A directory that is gone falls back to the default one.
