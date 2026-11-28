@@ -9,17 +9,26 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, Options, Pty, Shell};
 use alacritty_terminal::vte::ansi::Processor;
 
+use super::screen;
 pub use crate::protocol::SessionId;
+use crate::protocol::{ServerMessage, SessionKind};
+
+/// Identifies a subscriber; the server uses its client ids.
+pub type SubscriberId = u64;
+
+/// How long a closed session gets to exit after SIGHUP before SIGKILL.
+const KILL_GRACE: Duration = Duration::from_secs(2);
 
 /// How long the reader waits for the child's exit status after the PTY
 /// reached end of file.
@@ -35,6 +44,16 @@ impl EventListener for Listener {
         self.0.lock().unwrap().push(event);
     }
 }
+
+/// What the session reports to its owner, from the reader thread and with no
+/// lock held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    TitleChanged,
+    Exited(Option<i32>),
+}
+
+type EventSink = Box<dyn Fn(SessionEvent) + Send + Sync>;
 
 /// What to run and where.
 #[derive(Debug, Clone)]
@@ -81,6 +100,8 @@ pub struct State {
     pub exited: Option<Option<i32>>,
     /// Bumped on every change, so that waiters can tell something happened.
     pub generation: u64,
+    /// Clients attached to this session.
+    subscribers: Vec<(SubscriberId, Sender<ServerMessage>)>,
 }
 
 impl State {
@@ -103,21 +124,30 @@ impl State {
 }
 
 struct Shared {
+    id: SessionId,
+    pid: u32,
     state: Mutex<State>,
     changed: Condvar,
     pty: Mutex<Pty>,
+    on_event: EventSink,
 }
 
 pub struct Session {
-    id: SessionId,
-    pid: u32,
+    kind: SessionKind,
+    cwd: PathBuf,
     shared: Arc<Shared>,
     writer: File,
 }
 
 impl Session {
     /// Starts the child on a new PTY and the thread that reads it.
-    pub fn spawn(id: SessionId, options: SessionOptions) -> io::Result<Session> {
+    pub fn spawn(
+        id: SessionId,
+        kind: SessionKind,
+        options: SessionOptions,
+        on_event: impl Fn(SessionEvent) + Send + Sync + 'static,
+    ) -> io::Result<Session> {
+        let cwd = options.cwd.clone();
         let size = WindowSize {
             num_cols: options.cols,
             num_lines: options.rows,
@@ -149,6 +179,9 @@ impl Session {
             listener.clone(),
         );
         let shared = Arc::new(Shared {
+            id,
+            pid,
+            on_event: Box::new(on_event),
             state: Mutex::new(State {
                 term,
                 processor: Processor::new(),
@@ -156,6 +189,7 @@ impl Session {
                 size,
                 exited: None,
                 generation: 0,
+                subscribers: Vec::new(),
             }),
             changed: Condvar::new(),
             pty: Mutex::new(pty),
@@ -166,16 +200,25 @@ impl Session {
             .name(format!("session-{id}-reader"))
             .spawn(move || read_loop(&thread_shared, &listener, reader, reply_writer))?;
 
-        Ok(Session { id, pid, shared, writer })
+        Ok(Session { kind, cwd, shared, writer })
     }
 
     pub fn id(&self) -> SessionId {
-        self.id
+        self.shared.id
     }
 
     /// Process id of the child, which is also its process group id.
     pub fn pid(&self) -> u32 {
-        self.pid
+        self.shared.pid
+    }
+
+    pub fn kind(&self) -> SessionKind {
+        self.kind
+    }
+
+    /// The directory the session was started in.
+    pub fn cwd(&self) -> &std::path::Path {
+        &self.cwd
     }
 
     pub fn state(&self) -> MutexGuard<'_, State> {
@@ -185,6 +228,69 @@ impl Session {
     /// Sends bytes to the child, as if typed.
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
         (&self.writer).write_all(bytes)
+    }
+
+    /// Typed input: like `write`, and the viewport jumps back to the bottom.
+    pub fn input(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut state = self.state();
+        if state.term.grid().display_offset() != 0 {
+            state.term.scroll_display(Scroll::Bottom);
+            state.generation += 1;
+            drop(state);
+            self.shared.changed.notify_all();
+        } else {
+            drop(state);
+        }
+        self.write(bytes)
+    }
+
+    /// Moves the viewport by `delta` lines, positive towards the history.
+    pub fn scroll(&self, delta: i32) {
+        let mut state = self.state();
+        state.term.scroll_display(Scroll::Delta(delta));
+        state.generation += 1;
+        drop(state);
+        self.shared.changed.notify_all();
+    }
+
+    /// Sends the whole screen to `sender`, then every later change until
+    /// `detach`.
+    pub fn attach(&self, subscriber: SubscriberId, sender: Sender<ServerMessage>) {
+        let mut state = self.state();
+        let frame = screen::frame(&state.term, None);
+        let _ = sender.send(ServerMessage::Snapshot { id: self.id(), frame });
+        state.subscribers.retain(|(id, _)| *id != subscriber);
+        state.subscribers.push((subscriber, sender));
+    }
+
+    pub fn detach(&self, subscriber: SubscriberId) {
+        self.state().subscribers.retain(|(id, _)| *id != subscriber);
+    }
+
+    /// Hangs up the session's process group; whatever survives the grace
+    /// period is killed.
+    pub fn close(&self) {
+        if !self.shared.signal_group(libc::SIGHUP) {
+            return;
+        }
+        let shared = self.shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("session-{}-killer", self.id()))
+            .spawn(move || {
+                let deadline = Instant::now() + KILL_GRACE;
+                let mut state = shared.state.lock().unwrap();
+                while state.exited.is_none() {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    state = shared.changed.wait_timeout(state, remaining).unwrap().0;
+                }
+                drop(state);
+                shared.signal_group(libc::SIGKILL);
+            });
+        if spawned.is_err() {
+            self.shared.signal_group(libc::SIGKILL);
+        }
     }
 
     /// Resizes the PTY and the grid. Cell sizes are in pixels.
@@ -213,6 +319,21 @@ impl Session {
             };
             state = self.shared.changed.wait_timeout(state, remaining).unwrap().0;
         }
+    }
+}
+
+impl Shared {
+    /// Signals the child's process group, unless the child was already reaped
+    /// (its pid could belong to someone else by now). Returns whether the
+    /// signal was sent.
+    fn signal_group(&self, signal: libc::c_int) -> bool {
+        let state = self.state.lock().unwrap();
+        if state.exited.is_some() {
+            return false;
+        }
+        // SAFETY: plain kill(2); the child leads its own process group.
+        unsafe { libc::kill(-(self.pid as libc::pid_t), signal) };
+        true
     }
 }
 
@@ -245,6 +366,7 @@ fn read_loop(shared: &Shared, listener: &Listener, mut reader: File, mut writer:
         // Answers the terminal owes the program (device attributes, cursor
         // position reports…).
         let mut replies = Vec::new();
+        let old_title = state.title.clone();
         for event in std::mem::take(&mut *listener.0.lock().unwrap()) {
             match event {
                 Event::Title(title) => state.title = Some(title),
@@ -256,11 +378,15 @@ fn read_loop(shared: &Shared, listener: &Listener, mut reader: File, mut writer:
                 _ => {}
             }
         }
+        let title_changed = state.title != old_title;
         state.generation += 1;
         drop(guard);
         shared.changed.notify_all();
         if !replies.is_empty() {
             let _ = writer.write_all(&replies);
+        }
+        if title_changed {
+            (shared.on_event)(SessionEvent::TitleChanged);
         }
     }
 
@@ -270,6 +396,7 @@ fn read_loop(shared: &Shared, listener: &Listener, mut reader: File, mut writer:
     state.generation += 1;
     drop(state);
     shared.changed.notify_all();
+    (shared.on_event)(SessionEvent::Exited(status));
 }
 
 /// Waits for the child's exit status once its PTY is closed.
@@ -302,7 +429,7 @@ mod tests {
             rows: 24,
             scrollback_lines: 1000,
         };
-        Session::spawn(1, options).unwrap()
+        Session::spawn(1, SessionKind::Shell, options, |_| {}).unwrap()
     }
 
     #[test]
@@ -345,6 +472,39 @@ mod tests {
         session.write(b"\n").unwrap();
         assert!(session.wait_until(TIMEOUT, |state| state.text().contains("30 100")));
         assert_eq!(session.state().term.columns(), 100);
+    }
+
+    #[test]
+    fn close_hangs_up_the_process_group() {
+        let session = sh("sleep 600 & sleep 600");
+        let pid = session.pid() as libc::pid_t;
+        assert!(session.wait_until(Duration::from_millis(200), |state| state.exited.is_none()));
+        session.close();
+        assert!(session.wait_until(TIMEOUT, |state| state.exited.is_some()));
+        // Nobody is left in the group, background job included.
+        let deadline = Instant::now() + TIMEOUT;
+        while unsafe { libc::kill(-pid, 0) } == 0 {
+            assert!(Instant::now() < deadline, "the process group survived");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn attach_sends_a_snapshot_and_scroll_moves_the_viewport() {
+        let session = sh("i=1; while [ $i -le 40 ]; do echo line$i; i=$((i+1)); done; cat");
+        assert!(session.wait_until(TIMEOUT, |state| state.text().contains("line40")));
+        session.scroll(5);
+        assert_eq!(session.state().term.grid().display_offset(), 5);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        session.attach(9, sender);
+        let Ok(ServerMessage::Snapshot { id: 1, frame }) = receiver.try_recv() else {
+            panic!("no snapshot");
+        };
+        assert_eq!((frame.rows, frame.display_offset), (24, 5));
+        assert_eq!(frame.lines.len(), 24);
+        // Typing snaps the viewport back.
+        session.input(b"x").unwrap();
+        assert_eq!(session.state().term.grid().display_offset(), 0);
     }
 
     #[test]

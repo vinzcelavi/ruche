@@ -67,6 +67,16 @@
   use directories under `target/tmp`. Two test assertions were flaky because a
   parallel test forking a child briefly holds copies of descriptors; the tests
   now tolerate that window (not a daemon bug).
+- **M1 requests — done.** `src/daemon/server.rs`, `src/daemon/session.rs`,
+  `src/daemon/screen.rs`, `tests/daemon.rs`. `Create` builds the command line
+  from the settings: `<shell> -l -i`, and for a Claude tab
+  `<shell> -l -i -c '<command>; exec <shell> -l -i'`, with `RUCHE_SESSION_ID`,
+  `TERM=xterm-256color`, `COLORTERM=truecolor`. `Attach` answers with a full
+  `Snapshot` taken under the session lock and registers the client as a
+  subscriber. `Input` snaps a scrolled-back viewport to the bottom. `Sessions`
+  is broadcast to every client when a session is created, closed, exits or
+  changes title; the title is the OSC one, else the cwd's basename. Unknown
+  ids and impossible sizes are answered with `Error`.
 
 ### To validate
 
@@ -84,3 +94,10 @@
   it (System Settings → Privacy & Security → Screen Recording) if you want
   AFK sessions to take screenshots. What was checked: the process starts with
   nothing on stderr and owns an on-screen layer-0 window.
+- The daemon reads `settings.json` itself at every `Create` (shell program,
+  `new_tab.command`, `new_tab.cwd`, scrollback) instead of receiving the
+  command from the client. It has to know them anyway to recreate tabs after a
+  reboot. Alternative: the client sends the full command line.
+- `cmd-w` semantics at daemon level: `Close` sends SIGHUP to the process
+  group, then SIGKILL to whatever is still there after 2 s. Alternative: no
+  escalation (a process ignoring SIGHUP would then linger without a tab).

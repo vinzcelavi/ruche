@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ruche::client::Connection;
 use ruche::daemon::{Daemon, DaemonConfig};
-use ruche::protocol::{ClientMessage, ServerMessage};
+use ruche::protocol::{ClientMessage, Frame, ServerMessage, SessionId, SessionKind};
 
 /// A fresh state directory under `target/tmp`, short enough for a socket path.
 fn config(name: &str) -> DaemonConfig {
@@ -21,6 +21,99 @@ fn connect(config: &DaemonConfig) -> Connection {
     let connection = Connection::connect(&config.socket_path()).unwrap();
     connection.stream().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     connection
+}
+
+/// Starts a daemon whose sessions use `/bin/sh` and, for the Claude kind, run
+/// `command` in place of the real `claude`.
+fn start(name: &str, command: &str) -> (Daemon, DaemonConfig) {
+    let config = config(name);
+    let settings = serde_json::json!({
+        "terminal": { "shell": { "program": "/bin/sh" } },
+        "new_tab": { "cwd": config.state_dir, "command": command },
+    });
+    std::fs::write(&config.settings_path, settings.to_string()).unwrap();
+    (Daemon::start(config.clone()).unwrap(), config)
+}
+
+/// Receives until `pick` returns something; panics on timeout or hang-up.
+fn recv_until<T>(connection: &mut Connection, mut pick: impl FnMut(ServerMessage) -> Option<T>) -> T {
+    loop {
+        let message = connection.recv().expect("timed out").expect("the daemon hung up");
+        if let Some(picked) = pick(message) {
+            return picked;
+        }
+    }
+}
+
+fn create(connection: &mut Connection, kind: SessionKind) -> SessionId {
+    connection
+        .send(&ClientMessage::Create { kind, cwd: None, cols: 80, rows: 24 })
+        .unwrap();
+    recv_until(connection, |message| match message {
+        ServerMessage::Created { id } => Some(id),
+        ServerMessage::Error { message } => panic!("{message}"),
+        _ => None,
+    })
+}
+
+fn frame_text(frame: &Frame) -> String {
+    let mut text = String::new();
+    for (_, line) in &frame.lines {
+        text.extend(line.cells.iter().map(|cell| cell.c));
+        text.push('\n');
+    }
+    text
+}
+
+/// Attaches again and again until the snapshot contains `needle`.
+fn snapshot_containing(connection: &mut Connection, id: SessionId, needle: &str) -> Frame {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        connection.send(&ClientMessage::Attach { id }).unwrap();
+        let frame = recv_until(connection, |message| match message {
+            ServerMessage::Snapshot { id: from, frame } if from == id => Some(frame),
+            _ => None,
+        });
+        if frame_text(&frame).contains(needle) {
+            return frame;
+        }
+        assert!(Instant::now() < deadline, "never saw {needle:?} in:\n{}", frame_text(&frame));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn create_snapshot_and_close() {
+    let (daemon, config) = start("create", "printf 'hello from the fake command\\n'");
+    let mut connection = connect(&config);
+    let mut observer = connect(&config);
+
+    let id = create(&mut connection, SessionKind::Claude);
+    // Every client hears about the new session.
+    let sessions = recv_until(&mut observer, |message| match message {
+        ServerMessage::Sessions(sessions) if !sessions.is_empty() => Some(sessions),
+        _ => None,
+    });
+    assert_eq!(sessions.len(), 1);
+    assert_eq!((sessions[0].id, sessions[0].kind), (id, SessionKind::Claude));
+    assert_eq!(sessions[0].cwd, config.state_dir.display().to_string());
+    assert_eq!(sessions[0].exited, None);
+
+    let frame = snapshot_containing(&mut connection, id, "hello from the fake command");
+    assert_eq!((frame.cols, frame.rows), (80, 24));
+
+    connection.send(&ClientMessage::Close { id }).unwrap();
+    recv_until(&mut observer, |message| match message {
+        ServerMessage::Sessions(sessions) if sessions.is_empty() => Some(()),
+        _ => None,
+    });
+    connection.send(&ClientMessage::Attach { id }).unwrap();
+    let error = recv_until(&mut connection, |message| match message {
+        ServerMessage::Error { message } => Some(message),
+        _ => None,
+    });
+    assert!(error.contains("no such session"), "{error}");
+    daemon.shutdown();
 }
 
 #[test]

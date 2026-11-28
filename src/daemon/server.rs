@@ -15,9 +15,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use super::log::log;
+use super::session::{Session, SessionEvent, SessionOptions};
 use crate::paths;
-use crate::protocol::{ClientMessage, ServerMessage, read_frame, write_frame};
-use crate::settings::Settings;
+use crate::protocol::{
+    ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind, read_frame, write_frame,
+};
+use crate::settings::{Settings, expand_tilde};
 
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
@@ -46,11 +49,51 @@ impl DaemonConfig {
 
 type ClientId = u64;
 
+struct Client {
+    sender: Sender<ServerMessage>,
+    /// Kept to hang up on the client when the daemon stops.
+    stream: UnixStream,
+}
+
 #[derive(Default)]
 struct State {
-    /// Each client's stream, kept to hang up on it when the daemon stops.
-    clients: HashMap<ClientId, UnixStream>,
+    clients: HashMap<ClientId, Client>,
     next_client_id: ClientId,
+    /// In tab order.
+    sessions: Vec<Arc<Session>>,
+    next_session_id: SessionId,
+}
+
+impl State {
+    fn session(&self, id: SessionId) -> Option<Arc<Session>> {
+        self.sessions.iter().find(|session| session.id() == id).cloned()
+    }
+
+    fn broadcast(&self, message: &ServerMessage) {
+        for client in self.clients.values() {
+            let _ = client.sender.send(message.clone());
+        }
+    }
+
+    fn sessions_message(&self) -> ServerMessage {
+        ServerMessage::Sessions(self.sessions.iter().map(|session| session_info(session)).collect())
+    }
+}
+
+fn session_info(session: &Session) -> SessionInfo {
+    let state = session.state();
+    let cwd = session.cwd();
+    // The program's title wins; otherwise the directory's name.
+    let title = state.title.clone().filter(|title| !title.is_empty()).unwrap_or_else(|| {
+        cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy().into_owned()
+    });
+    SessionInfo {
+        id: session.id(),
+        kind: session.kind(),
+        title,
+        cwd: cwd.display().to_string(),
+        exited: state.exited,
+    }
 }
 
 struct Inner {
@@ -109,14 +152,22 @@ impl Daemon {
         let _ = self.accept_thread.join();
     }
 
-    /// Stops accepting, hangs up on every client and removes the socket.
+    /// Stops accepting, hangs up on every client, closes every session and
+    /// removes the socket.
     pub fn shutdown(self) {
         self.inner.stopping.store(true, Ordering::SeqCst);
         // Wakes the accept loop so that it sees the flag.
         let _ = UnixStream::connect(self.inner.config.socket_path());
         let _ = self.accept_thread.join();
-        for stream in self.inner.state.lock().unwrap().clients.values() {
-            let _ = stream.shutdown(Shutdown::Both);
+        let sessions = {
+            let mut state = self.inner.state.lock().unwrap();
+            for client in state.clients.values() {
+                let _ = client.stream.shutdown(Shutdown::Both);
+            }
+            std::mem::take(&mut state.sessions)
+        };
+        for session in sessions {
+            session.close();
         }
         let _ = std::fs::remove_file(self.inner.config.socket_path());
         log("stopped");
@@ -188,7 +239,9 @@ fn serve_client(inner: &Arc<Inner>, stream: UnixStream) -> io::Result<()> {
         let mut state = inner.state.lock().unwrap();
         let id = state.next_client_id;
         state.next_client_id += 1;
-        state.clients.insert(id, stream.try_clone()?);
+        state
+            .clients
+            .insert(id, Client { sender: sender.clone(), stream: stream.try_clone()? });
         id
     };
 
@@ -200,18 +253,147 @@ fn serve_client(inner: &Arc<Inner>, stream: UnixStream) -> io::Result<()> {
             Err(error) => break Err(error),
         }
     };
-    inner.state.lock().unwrap().clients.remove(&id);
+    let mut state = inner.state.lock().unwrap();
+    state.clients.remove(&id);
+    for session in &state.sessions {
+        session.detach(id);
+    }
+    drop(state);
     result
 }
 
 impl Inner {
-    fn handle(&self, _client: ClientId, sender: &Sender<ServerMessage>, message: ClientMessage) {
-        let reply = match message {
-            ClientMessage::List => ServerMessage::Sessions(Vec::new()),
-            other => ServerMessage::Error { message: format!("not implemented: {other:?}") },
-        };
-        let _ = sender.send(reply);
+    fn handle(
+        self: &Arc<Self>,
+        client: ClientId,
+        sender: &Sender<ServerMessage>,
+        message: ClientMessage,
+    ) {
+        if let Err(message) = self.try_handle(client, sender, message) {
+            let _ = sender.send(ServerMessage::Error { message });
+        }
     }
+
+    fn try_handle(
+        self: &Arc<Self>,
+        client: ClientId,
+        sender: &Sender<ServerMessage>,
+        message: ClientMessage,
+    ) -> Result<(), String> {
+        let session = |id: SessionId| {
+            let found = self.state.lock().unwrap().session(id);
+            found.ok_or_else(|| format!("no such session: {id}"))
+        };
+        match message {
+            ClientMessage::List => {
+                let _ = sender.send(self.state.lock().unwrap().sessions_message());
+            }
+            ClientMessage::Create { kind, cwd, cols, rows } => {
+                let id = self.create(kind, cwd, cols, rows)?;
+                let _ = sender.send(ServerMessage::Created { id });
+            }
+            ClientMessage::Attach { id } => session(id)?.attach(client, sender.clone()),
+            ClientMessage::Detach { id } => session(id)?.detach(client),
+            ClientMessage::Input { id, bytes } => {
+                session(id)?.input(&bytes).map_err(|error| format!("input failed: {error}"))?
+            }
+            ClientMessage::Resize { id, cols, rows, cell_width, cell_height } => {
+                if cols < 2 || rows < 1 {
+                    return Err(format!("invalid size: {cols}x{rows}"));
+                }
+                session(id)?.resize(cols, rows, cell_width, cell_height)
+            }
+            ClientMessage::Scroll { id, delta } => session(id)?.scroll(delta),
+            ClientMessage::Close { id } => {
+                let session = session(id)?;
+                let mut state = self.state.lock().unwrap();
+                state.sessions.retain(|session| session.id() != id);
+                state.broadcast(&state.sessions_message());
+                drop(state);
+                session.close();
+                log(format!("session {id} closed"));
+            }
+        }
+        Ok(())
+    }
+
+    fn create(
+        self: &Arc<Self>,
+        kind: SessionKind,
+        cwd: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<SessionId, String> {
+        if cols < 2 || rows < 1 {
+            return Err(format!("invalid size: {cols}x{rows}"));
+        }
+        let settings = Settings::load_from(&self.config.settings_path);
+        let cwd = match cwd {
+            Some(cwd) => expand_tilde(&cwd, &paths::home_dir()),
+            None => settings.new_tab.cwd.clone(),
+        };
+        // The lock is held across the spawn so that ids and tab order agree.
+        let mut state = self.state.lock().unwrap();
+        state.next_session_id += 1;
+        let id = state.next_session_id;
+        let (program, args) = command_line(&settings, kind);
+        let options = SessionOptions {
+            program,
+            args,
+            cwd: PathBuf::from(&cwd),
+            env: HashMap::from([
+                ("RUCHE_SESSION_ID".to_string(), id.to_string()),
+                ("TERM".to_string(), "xterm-256color".to_string()),
+                ("COLORTERM".to_string(), "truecolor".to_string()),
+            ]),
+            cols,
+            rows,
+            scrollback_lines: settings.terminal.scrollback_lines,
+        };
+        // The session outlives this call; it must not keep the daemon alive.
+        let weak = Arc::downgrade(self);
+        let session = Session::spawn(id, kind, options, move |event| {
+            if let Some(inner) = weak.upgrade() {
+                inner.on_session_event(id, event);
+            }
+        })
+        .map_err(|error| format!("cannot start the session: {error}"))?;
+        log(format!("session {id} created ({kind:?}, pid {}, {cwd})", session.pid()));
+        state.sessions.push(Arc::new(session));
+        state.broadcast(&state.sessions_message());
+        Ok(id)
+    }
+
+    /// Called from the session's reader thread.
+    fn on_session_event(&self, id: SessionId, event: SessionEvent) {
+        let state = self.state.lock().unwrap();
+        if state.session(id).is_none() {
+            return;
+        }
+        if let SessionEvent::Exited(status) = event {
+            log(format!("session {id} exited ({status:?})"));
+            state.broadcast(&ServerMessage::Exited { id, status });
+        }
+        state.broadcast(&state.sessions_message());
+    }
+}
+
+/// The program and arguments of a new session: a login interactive shell,
+/// which for a Claude session first runs the `new_tab.command` and stays once
+/// it exits.
+fn command_line(settings: &Settings, kind: SessionKind) -> (String, Vec<String>) {
+    let shell = &settings.terminal.shell.program;
+    let mut args = vec!["-l".to_string(), "-i".to_string()];
+    if kind == SessionKind::Claude {
+        args.push("-c".to_string());
+        args.push(format!("{}; exec {} -l -i", settings.new_tab.command, shell_quote(shell)));
+    }
+    (shell.clone(), args)
+}
+
+/// Quotes `text` as one word for a POSIX shell.
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// `ruche daemon`: runs until killed. Returns the process exit code.
@@ -237,5 +419,25 @@ pub fn run() -> u8 {
             log(format!("cannot start: {error}"));
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_lines() {
+        let mut settings = Settings::default();
+        settings.terminal.shell.program = "/bin/zsh".to_string();
+        settings.new_tab.command = "claude".to_string();
+        assert_eq!(
+            command_line(&settings, SessionKind::Shell),
+            ("/bin/zsh".to_string(), vec!["-l".to_string(), "-i".to_string()])
+        );
+        let (program, args) = command_line(&settings, SessionKind::Claude);
+        assert_eq!(program, "/bin/zsh");
+        assert_eq!(args, ["-l", "-i", "-c", "claude; exec '/bin/zsh' -l -i"]);
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 }
