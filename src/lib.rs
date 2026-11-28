@@ -4,3 +4,4 @@ pub mod theme;
 pub mod settings;
 pub mod fonts;
 pub mod app;
+pub mod daemon;

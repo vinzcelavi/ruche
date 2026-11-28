@@ -38,6 +38,15 @@
   right `border`, main area in `terminal.background`. `cmd-q` and a minimal
   app menu are wired already. An unknown theme name falls back to Mocha;
   `theme.mode: "system"` is treated as dark until M7.
+- **M1 session — done.** `src/daemon/mod.rs`, `src/daemon/session.rs`,
+  `Cargo.toml` (+ `libc`). PTY from `alacritty_terminal::tty` (not
+  `portable-pty`), master switched back to blocking for a plain reader thread.
+  The thread feeds the `vte` processor under the session lock, writes back the
+  terminal's answers (cursor position report, device attributes) and reaps the
+  exit code at end of file. Title from OSC 0/2 is tracked. Tests run `/bin/sh`
+  scripts: output, exit code, cwd, env, size, input echo, resize, CPR answer.
+  Known gap, handled with the `Update` frames: a synchronized update (mode
+  2026) that the program never closes stays buffered until more bytes come.
 
 ### To validate
 

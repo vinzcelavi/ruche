@@ -4403,6 +4403,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "gpui",
+ "libc",
  "serde",
  "serde_json",
 ]
