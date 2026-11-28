@@ -30,6 +30,14 @@ impl ConnectionReader {
     }
 }
 
+/// Dropping the writer hangs up: the reader side then sees the end of the
+/// stream, and so does the daemon.
+impl Drop for ConnectionWriter {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 impl ConnectionWriter {
     pub fn send(&mut self, message: &ClientMessage) -> io::Result<()> {
         write_frame(&mut self.0, message)

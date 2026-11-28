@@ -40,7 +40,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 ## M4 — Persistence
 
-- [ ] Quit the app, relaunch → same tabs, same order, same screens, processes still running (integration test at daemon level + manual check)
+- [x] Quit the app, relaunch → same tabs, same order, same screens, processes still running (integration test at daemon level + manual check) (done in AFK — tests at daemon and app level; real binaries checked through the session dump, not by eye)
 - [ ] `sessions.json` (order, titles, kind, cwd, layout, Claude `session_id`) written atomically on every change
 - [ ] Fresh daemon with a saved `sessions.json` and no live sessions (reboot) → recreate the tabs; Claude tabs run `claude --resume <session_id>`, shells open in their last cwd
 - [ ] Menu: "Quit" (app only, `cmd-q`) and "Quit and Stop All Sessions"

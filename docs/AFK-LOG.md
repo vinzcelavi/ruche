@@ -228,6 +228,19 @@
   restart refused on a live session, plain shell closing on `exit` but
   staying on `exit 5`; GPUI test exiting a Claude tab's shell, clicking
   Restart, then Close.
+- **M4 quit and relaunch — done; the manual check is yours.**
+  `tests/daemon.rs`, `src/app/workspace.rs`, `src/client.rs`. Nothing new
+  was needed in the daemon: sessions never depended on a client. Daemon-level
+  test: a client makes three tabs, renames one, reorders, types, disconnects;
+  a new client finds the same ids, order and titles, each snapshot equals the
+  screen the first client had, the same pids are alive and still answer.
+  App-level test: a workspace window is closed and a new one opened on the
+  same daemon; same tabs, order, titles and screen, and the shell answers.
+  Dropping the connection's writer now shuts the socket down, so a closed
+  window really disconnects. With the real binaries (isolated directory): app
+  started, killed, started again; the session dump is identical all three
+  times and the daemon log shows the single process started once. Not done:
+  looking at the window before and after ("manual check" in the TODO).
 
 ### To validate
 

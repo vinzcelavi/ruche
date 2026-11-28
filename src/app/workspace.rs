@@ -896,4 +896,81 @@ mod tests {
         assert!(!cx.has_pending_prompt());
         daemon.shutdown();
     }
+
+    #[gpui::test]
+    fn relaunching_the_app_finds_the_same_tabs(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("relaunch");
+        // First run of the app: three tabs, the last one renamed and moved
+        // first, something on its screen.
+        let (titles, screen) = {
+            let (workspace, cx) = open_workspace(&config, cx);
+            wait_for_first_session(&workspace, cx);
+            cx.simulate_keystrokes("cmd-t");
+            wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
+            cx.simulate_keystrokes("cmd-t");
+            wait_until(&workspace, cx, |workspace, cx| {
+                workspace.sessions.len() == 3 && screen_text(workspace, cx).contains("fake claude")
+            });
+            cx.simulate_input("echo kept-$((20+3))");
+            cx.simulate_keystrokes("enter");
+            wait_until(&workspace, cx, |workspace, cx| {
+                screen_text(workspace, cx).contains("kept-23")
+            });
+            workspace.update(cx, |workspace, cx| {
+                let id = workspace.sessions[2].id;
+                workspace.send(
+                    ClientMessage::Rename {
+                        id,
+                        name: Some("mine".to_string()),
+                    },
+                    cx,
+                );
+                workspace.move_tab(id, 0, cx);
+            });
+            wait_until(&workspace, cx, |workspace, _| {
+                workspace.sessions[0].title == "mine"
+            });
+            let state = workspace.read_with(cx, |workspace, cx| {
+                let titles: Vec<String> = workspace
+                    .sessions
+                    .iter()
+                    .map(|session| session.title.clone())
+                    .collect();
+                (titles, screen_text(workspace, cx))
+            });
+            // Quit: the window and its workspace go away.
+            cx.update(|window, _| window.remove_window());
+            state
+        };
+        cx.run_until_parked();
+
+        // Second run: the daemon still has everything.
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 3 && screen_text(workspace, cx) == screen
+        });
+        workspace.read_with(cx, |workspace, cx| {
+            let found: Vec<String> = workspace
+                .sessions
+                .iter()
+                .map(|session| session.title.clone())
+                .collect();
+            assert_eq!(found, titles);
+            // The first tab is the one shown.
+            assert_eq!(workspace.active_session(cx), Some(workspace.sessions[0].id));
+            assert!(
+                workspace
+                    .sessions
+                    .iter()
+                    .all(|session| session.exited.is_none())
+            );
+        });
+        // And the shell in it still answers.
+        cx.simulate_input("echo alive-$((30+4))");
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains("alive-34")
+        });
+        daemon.shutdown();
+    }
 }

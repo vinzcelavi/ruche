@@ -678,3 +678,73 @@ fn a_plain_shell_that_exits_normally_takes_its_tab_away() {
     });
     daemon.shutdown();
 }
+
+#[test]
+fn sessions_survive_the_client_that_made_them() {
+    let (daemon, config) = start("survive", "echo pid=$$.; cat");
+    // A first client, standing for the app: three tabs, one renamed, one
+    // moved, something typed in each.
+    let (ids, screens) = {
+        let mut app = connect(&config);
+        let ids: Vec<SessionId> = (0..3)
+            .map(|_| create(&mut app, SessionKind::Claude))
+            .collect();
+        app.send(&ClientMessage::Rename {
+            id: ids[1],
+            name: Some("notes".to_string()),
+        })
+        .unwrap();
+        app.send(&ClientMessage::Reorder {
+            ids: vec![ids[2], ids[0], ids[1]],
+        })
+        .unwrap();
+        let screens: Vec<Screen> = ids
+            .iter()
+            .map(|id| {
+                let mut viewer = Viewer::attach(&config, *id);
+                viewer.wait_for_text("pid=");
+                viewer.type_text(&format!("typed in {id}\n"));
+                viewer.wait_for(|viewer| viewer.screen.text().matches("typed in").count() == 2);
+                viewer.screen.clone()
+            })
+            .collect();
+        (ids, screens)
+        // The app quits here: every connection it had is closed.
+    };
+
+    // The app again, later.
+    let mut app = Connection::connect(&config.socket_path()).unwrap();
+    app.stream()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    app.send(&ClientMessage::List).unwrap();
+    let sessions = recv_until(&mut app, |message| match message {
+        ServerMessage::Sessions(sessions) => Some(sessions),
+        _ => None,
+    });
+    // Same tabs, same order, same titles, all alive.
+    let order: Vec<SessionId> = sessions.iter().map(|session| session.id).collect();
+    assert_eq!(order, [ids[2], ids[0], ids[1]]);
+    assert_eq!(sessions[2].title, "notes");
+    assert!(sessions.iter().all(|session| session.exited.is_none()));
+
+    for (id, before) in ids.iter().zip(&screens) {
+        // Same screen as when the app left.
+        let mut viewer = Viewer::attach(&config, *id);
+        assert_eq!(&viewer.screen, before);
+        // Same process, still reading its terminal.
+        let pid = before
+            .text()
+            .split("pid=")
+            .nth(1)
+            .unwrap()
+            .split('.')
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(process_exists(pid.parse().unwrap()));
+        viewer.type_text("after relaunch\n");
+        viewer.wait_for(|viewer| viewer.screen.text().matches("after relaunch").count() == 2);
+    }
+    daemon.shutdown();
+}
