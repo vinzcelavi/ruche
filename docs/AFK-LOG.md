@@ -110,6 +110,20 @@
   `daemon.lock`. Tests: auto-start with the real binary, reuse by a second
   client, own session, missing or silent program. Trial run: the app started
   the daemon, which stayed alive after the app was killed.
+- **M2 rendering — done, not checked visually.** `src/app/terminal_view.rs`,
+  `src/spans.rs`, `src/theme.rs`, `src/app/workspace.rs`, `src/app/mod.rs`,
+  `Cargo.toml` (dev-dependency on `gpui` with `test-support`). The workspace
+  attaches the first session (creating one on an empty daemon) and feeds the
+  frames to a `TerminalView`, which paints on a `canvas`: merged background
+  rectangles, then text. ASCII cells of one style are shaped as one run; every
+  other character (wide, symbols, combining marks) is shaped alone at its
+  cell, so a fallback font cannot shift the rest of the row. Colors: theme
+  ANSI 0-15, xterm cube and gray ramp, truecolor; inverse, dim (theme dim
+  colors, else 70 % alpha), hidden, bold, italic, underline, strikeout. Cursor:
+  block (character redrawn in the background color), beam, underline, hollow
+  box when the view has no focus; color from `players[0].cursor`. Unit tests
+  on colors and span layout, and a paint smoke test in GPUI's test window
+  (which draws nothing). Trial run: session created, no error, no crash.
 
 ### To validate
 
@@ -137,3 +151,12 @@
 - Trial runs of the app (no screenshot possible) use a state and config
   directory under `target/tmp/` through `RUCHE_STATE_DIR` / `RUCHE_CONFIG_DIR`;
   nothing was written in `~/.config/ruche` or `~/Library/Application Support`.
+- At launch, an empty daemon gets one plain shell tab (not a Claude tab), so
+  that opening the app never spends Claude requests by itself. Alternatives:
+  open a Claude tab, or show an empty state with a hint.
+- Terminal line height is 1.618 × the font size (Zed's "comfortable" default),
+  rounded to whole pixels, with 8 px of padding around the grid. Box-drawing
+  characters therefore do not touch between rows, as in Zed with its default.
+  Alternative: a `terminal.line_height` setting (Zed has one).
+- The cursor does not blink (the TODO marks blinking as optional).
+- Ligatures of Lilex are left on for ASCII runs (toggle is in "Later").

@@ -1,6 +1,7 @@
 //! The GPUI app: one window with the tab sidebar and the terminal area.
 
 mod link;
+mod terminal_view;
 mod workspace;
 
 use gpui::{
@@ -72,8 +73,8 @@ pub fn run() {
         .detach();
 
         let options = window_options(&theme, cx);
-        cx.open_window(options, |_, cx| {
-            cx.new(|cx| Workspace::new(settings, theme, cx))
+        cx.open_window(options, |window, cx| {
+            cx.new(|cx| Workspace::new(settings, theme, window, cx))
         })
         .expect("the main window opens");
         cx.activate(true);

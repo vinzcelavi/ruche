@@ -12,6 +12,9 @@ postcard = { version = "1.2.0", features = ["use-std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
+[dev-dependencies]
+gpui = { version = "0.2", features = ["test-support"] }
+
 # Needs the real macOS platform on the main thread, which the default test
 # harness does not give.
 [[test]]

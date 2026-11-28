@@ -8,4 +8,5 @@ pub mod paths;
 pub mod protocol;
 pub mod screen;
 pub mod settings;
+pub mod spans;
 pub mod theme;
