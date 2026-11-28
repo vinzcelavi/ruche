@@ -47,6 +47,15 @@
   scripts: output, exit code, cwd, env, size, input echo, resize, CPR answer.
   Known gap, handled with the `Update` frames: a synchronized update (mode
   2026) that the program never closes stays buffered until more bytes come.
+- **M1 protocol — done.** `src/protocol.rs`, `Cargo.toml` (+ `postcard`).
+  `postcard` picked over `bincode`. Frames: u32 little-endian length, 64 MiB
+  cap. Screen content travels as rows of cells with trailing blanks trimmed;
+  colors are `Foreground` / `Background` / `Indexed` / `Rgb`, resolved against
+  the theme by the client. Differences from the brief's sketch: `Detach`
+  carries an id (several sessions can be attached at once, needed for splits);
+  `Create` carries the initial size and is answered with `Created { id }`; the
+  title travels in `Sessions` rather than in the frames. `Rename`, `Reorder`,
+  `SetLayout` and `Status` come with the milestones that use them.
 
 ### To validate
 

@@ -1,0 +1,304 @@
+//! What the app and the daemon say to each other over the Unix socket.
+//!
+//! Frames are a little-endian `u32` length followed by that many bytes of
+//! `postcard`. The client never parses terminal output: it receives rendered
+//! lines of cells.
+
+use std::io::{self, Read, Write};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+pub type SessionId = u64;
+
+/// Upper bound on a frame's payload, to reject garbage lengths early.
+const MAX_FRAME_LEN: u32 = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionKind {
+    /// Login shell that runs the `new_tab.command`, then stays.
+    Claude,
+    /// Plain login shell.
+    Shell,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientMessage {
+    /// Asks for `ServerMessage::Sessions`.
+    List,
+    /// Starts a session; answered with `Created`. `cwd` defaults to the
+    /// `new_tab.cwd` setting.
+    Create { kind: SessionKind, cwd: Option<String>, cols: u16, rows: u16 },
+    /// Answered with a `Snapshot`, then `Update`s until `Detach`.
+    Attach { id: SessionId },
+    Detach { id: SessionId },
+    Input { id: SessionId, bytes: Vec<u8> },
+    /// Cell sizes are in pixels.
+    Resize { id: SessionId, cols: u16, rows: u16, cell_width: u16, cell_height: u16 },
+    /// Moves the viewport by `delta` lines, positive towards the history.
+    Scroll { id: SessionId, delta: i32 },
+    /// Hangs up the session's process group and forgets the session.
+    Close { id: SessionId },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServerMessage {
+    /// Every session, in tab order. Sent on `List` and whenever the list or
+    /// one of its entries changes.
+    Sessions(Vec<SessionInfo>),
+    Created { id: SessionId },
+    /// The whole visible screen: `frame.lines` has every row.
+    Snapshot { id: SessionId, frame: Frame },
+    /// Only the rows that changed since the previous frame.
+    Update { id: SessionId, frame: Frame },
+    /// The session's process ended; `status` is its exit code, `None` when a
+    /// signal killed it.
+    Exited { id: SessionId, status: Option<i32> },
+    /// A request could not be honored.
+    Error { message: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub kind: SessionKind,
+    /// What the tab shows.
+    pub title: String,
+    pub cwd: String,
+    /// `None` while running, then the exit code (`None` if killed by a signal).
+    pub exited: Option<Option<i32>>,
+}
+
+/// Screen content and the state the client needs to draw it and encode input.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Frame {
+    pub cols: u16,
+    pub rows: u16,
+    /// `(row, content)`, rows counted from the top of the viewport.
+    pub lines: Vec<(u16, Line)>,
+    /// `None` when hidden or scrolled out of view.
+    pub cursor: Option<Cursor>,
+    pub mode: Mode,
+    /// How many lines the viewport is scrolled back.
+    pub display_offset: u32,
+    pub history_size: u32,
+}
+
+/// One row; trailing blank cells are left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    pub cells: Vec<Cell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cell {
+    pub c: char,
+    /// Combining characters stacked on `c`.
+    pub zerowidth: Vec<char>,
+    pub fg: Color,
+    pub bg: Color,
+    /// Bit set of the `flags` constants.
+    pub flags: u16,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Cell {
+            c: ' ',
+            zerowidth: Vec::new(),
+            fg: Color::Foreground,
+            bg: Color::Background,
+            flags: 0,
+        }
+    }
+}
+
+/// Cell attributes.
+pub mod flags {
+    pub const BOLD: u16 = 1 << 0;
+    pub const ITALIC: u16 = 1 << 1;
+    pub const UNDERLINE: u16 = 1 << 2;
+    pub const INVERSE: u16 = 1 << 3;
+    pub const DIM: u16 = 1 << 4;
+    pub const HIDDEN: u16 = 1 << 5;
+    pub const STRIKEOUT: u16 = 1 << 6;
+    /// First half of a double-width character.
+    pub const WIDE: u16 = 1 << 7;
+    /// Second half of a double-width character; draws nothing.
+    pub const WIDE_SPACER: u16 = 1 << 8;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Color {
+    /// The theme's terminal foreground.
+    Foreground,
+    /// The theme's terminal background.
+    Background,
+    /// 0-15 are the theme's ANSI colors, the rest the xterm 256-color palette.
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub row: u16,
+    pub column: u16,
+    pub shape: CursorShape,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CursorShape {
+    Block,
+    Underline,
+    Beam,
+    HollowBlock,
+}
+
+/// Terminal modes that change how the client encodes keys and mouse events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mode {
+    pub app_cursor: bool,
+    pub app_keypad: bool,
+    pub bracketed_paste: bool,
+    pub focus_in_out: bool,
+    pub alt_screen: bool,
+    /// On the alternate screen, the wheel sends arrow keys.
+    pub alternate_scroll: bool,
+    pub mouse_report_click: bool,
+    pub mouse_drag: bool,
+    pub mouse_motion: bool,
+    pub sgr_mouse: bool,
+    pub utf8_mouse: bool,
+}
+
+/// Writes one frame.
+pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, message: &T) -> io::Result<()> {
+    let payload = postcard::to_stdvec(message).map_err(io::Error::other)?;
+    let len = u32::try_from(payload.len())
+        .ok()
+        .filter(|len| *len <= MAX_FRAME_LEN)
+        .ok_or_else(|| io::Error::other("frame too large"))?;
+    writer.write_all(&len.to_le_bytes())?;
+    writer.write_all(&payload)?;
+    writer.flush()
+}
+
+/// Reads one frame; `Ok(None)` when the peer closed the stream between frames.
+pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<Option<T>> {
+    let mut len = [0u8; 4];
+    let mut filled = 0;
+    while filled < len.len() {
+        match reader.read(&mut len[filled..]) {
+            Ok(0) if filled == 0 => return Ok(None),
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let len = u32::from_le_bytes(len);
+    if len > MAX_FRAME_LEN {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+    }
+    let mut payload = vec![0u8; len as usize];
+    reader.read_exact(&mut payload)?;
+    postcard::from_bytes(&payload)
+        .map(Some)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_frame() -> Frame {
+        Frame {
+            cols: 80,
+            rows: 24,
+            lines: vec![(
+                3,
+                Line {
+                    cells: vec![
+                        Cell { c: 'é', fg: Color::Indexed(1), ..Cell::default() },
+                        Cell {
+                            c: '漢',
+                            zerowidth: vec!['\u{301}'],
+                            fg: Color::Rgb(1, 2, 3),
+                            bg: Color::Indexed(200),
+                            flags: flags::WIDE | flags::BOLD,
+                        },
+                    ],
+                },
+            )],
+            cursor: Some(Cursor { row: 3, column: 2, shape: CursorShape::Beam }),
+            mode: Mode { bracketed_paste: true, sgr_mouse: true, ..Mode::default() },
+            display_offset: 12,
+            history_size: 400,
+        }
+    }
+
+    #[test]
+    fn messages_round_trip_through_frames() {
+        let client = vec![
+            ClientMessage::List,
+            ClientMessage::Create {
+                kind: SessionKind::Claude,
+                cwd: Some("/tmp".to_string()),
+                cols: 80,
+                rows: 24,
+            },
+            ClientMessage::Attach { id: 7 },
+            ClientMessage::Detach { id: 7 },
+            ClientMessage::Input { id: 7, bytes: vec![0, 27, 255] },
+            ClientMessage::Resize { id: 7, cols: 120, rows: 40, cell_width: 8, cell_height: 17 },
+            ClientMessage::Scroll { id: 7, delta: -3 },
+            ClientMessage::Close { id: u64::MAX },
+        ];
+        let server = vec![
+            ServerMessage::Sessions(vec![SessionInfo {
+                id: 1,
+                kind: SessionKind::Shell,
+                title: "zsh".to_string(),
+                cwd: "/Users/someone/code".to_string(),
+                exited: Some(None),
+            }]),
+            ServerMessage::Created { id: 2 },
+            ServerMessage::Snapshot { id: 2, frame: sample_frame() },
+            ServerMessage::Update { id: 2, frame: Frame::default() },
+            ServerMessage::Exited { id: 2, status: Some(-1) },
+            ServerMessage::Error { message: "no such session".to_string() },
+        ];
+
+        let mut wire = Vec::new();
+        for message in &client {
+            write_frame(&mut wire, message).unwrap();
+        }
+        for message in &server {
+            write_frame(&mut wire, message).unwrap();
+        }
+        let mut reader = wire.as_slice();
+        for message in &client {
+            assert_eq!(read_frame::<_, ClientMessage>(&mut reader).unwrap().as_ref(), Some(message));
+        }
+        for message in &server {
+            assert_eq!(read_frame::<_, ServerMessage>(&mut reader).unwrap().as_ref(), Some(message));
+        }
+        assert_eq!(read_frame::<_, ServerMessage>(&mut reader).unwrap(), None);
+    }
+
+    #[test]
+    fn truncated_and_oversized_frames_are_errors() {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &ClientMessage::Attach { id: 300 }).unwrap();
+
+        let cut_in_payload = &wire[..wire.len() - 1];
+        assert!(read_frame::<_, ClientMessage>(&mut &cut_in_payload[..]).is_err());
+        let cut_in_length = &wire[..2];
+        assert!(read_frame::<_, ClientMessage>(&mut &cut_in_length[..]).is_err());
+
+        let oversized = u32::MAX.to_le_bytes();
+        assert!(read_frame::<_, ClientMessage>(&mut &oversized[..]).is_err());
+
+        let garbage = [1u8, 0, 0, 0, 0xff];
+        assert!(read_frame::<_, ClientMessage>(&mut &garbage[..]).is_err());
+    }
+}

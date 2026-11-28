@@ -19,7 +19,7 @@ use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, Options, Pty, Shell};
 use alacritty_terminal::vte::ansi::Processor;
 
-pub type SessionId = u64;
+pub use crate::protocol::SessionId;
 
 /// How long the reader waits for the child's exit status after the PTY
 /// reached end of file.
