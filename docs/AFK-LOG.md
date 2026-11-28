@@ -210,6 +210,14 @@
   manual name surviving a later OSC title, blank name restoring the
   automatic title) and a GPUI test double-clicking a tab, typing "résumé",
   cancelling with escape and clearing the name.
+- **M3 reorder — done.** `src/protocol.rs` (`Reorder`),
+  `src/daemon/server.rs`, `src/app/sidebar.rs`, `src/app/workspace.rs`,
+  `tests/daemon.rs`. The daemon owns the order: `Reorder { ids }` sorts its
+  session list (listed ids first, the rest in their previous order) and
+  broadcasts `Sessions`; the app shows whatever order comes back, without an
+  optimistic local move. Tests: permutation, partial list and unknown ids
+  through the socket, order seen by a client connecting later; GPUI test
+  dragging tabs down, up and into the empty space.
 
 ### To validate
 
@@ -281,3 +289,7 @@
   before the shell has set up its terminal, can be lost (the shell flushes
   pending input). Every terminal has it; a test tripped on it 6 times in 40
   runs until it waited for the prompt.
+- Drag and drop: the dragged tab takes the place of the tab it is dropped on
+  (after it when moving down, before it when moving up; an accent line shows
+  the side); dropped under the last tab it goes to the end. Reordering never
+  changes the tab on screen.

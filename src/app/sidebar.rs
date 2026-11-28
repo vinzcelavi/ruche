@@ -1,9 +1,9 @@
 //! The left panel: one row per session, and the button that opens a new one.
 
-use gpui::{ClickEvent, Context, Stateful, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Rgba, SharedString, Stateful, Window, div, prelude::*, px};
 
 use super::workspace::Workspace;
-use crate::protocol::{SessionInfo, SessionKind};
+use crate::protocol::{SessionId, SessionInfo, SessionKind};
 
 /// Height of the strip left free at the top of the sidebar for the traffic
 /// lights; it also serves as the window's drag handle.
@@ -14,6 +14,35 @@ const ROW_HEIGHT: f32 = 28.0;
 
 /// Panel labels are a notch smaller than the UI font size, as in Zed.
 const LABEL_SCALE: f32 = 0.875;
+
+/// A tab being dragged to another place in the list. Also the view that
+/// follows the pointer during the drag.
+#[derive(Clone)]
+struct DraggedTab {
+    id: SessionId,
+    /// Where the tab was when the drag started.
+    index: usize,
+    title: SharedString,
+    text_color: Rgba,
+    background: Rgba,
+    border: Rgba,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .h(px(ROW_HEIGHT))
+            .px(px(8.0))
+            .rounded_md()
+            .border_1()
+            .border_color(self.border)
+            .bg(self.background)
+            .text_color(self.text_color)
+            .child(self.title.clone())
+    }
+}
 
 impl Workspace {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
@@ -27,11 +56,13 @@ impl Workspace {
             .gap(px(1.0))
             .px(px(6.0))
             .overflow_y_scroll()
-            .children(
-                self.sessions
-                    .iter()
-                    .map(|session| self.render_tab(session, active == Some(session.id), cx)),
-            );
+            // Dropped below the last tab: goes to the end.
+            .on_drop(cx.listener(|workspace, dragged: &DraggedTab, _, cx| {
+                workspace.move_tab(dragged.id, usize::MAX, cx);
+            }))
+            .children(self.sessions.iter().enumerate().map(|(index, session)| {
+                self.render_tab(index, session, active == Some(session.id), cx)
+            }));
         let new_tab = div()
             .id("new-tab")
             .flex()
@@ -75,14 +106,39 @@ impl Workspace {
 
     fn render_tab(
         &self,
+        index: usize,
         session: &SessionInfo,
         active: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let theme = &self.theme;
         let id = session.id;
+        let dragged = DraggedTab {
+            id,
+            index,
+            title: session.title.clone().into(),
+            text_color: theme.text,
+            background: theme.element_selected,
+            border: theme.border,
+        };
+        let accent = theme.text_accent;
         div()
             .id(("tab", id as usize))
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            // The dragged tab takes the place of the one it is dropped on; a
+            // line shows on which side it will land.
+            .drag_over::<DraggedTab>(move |style, dragged, _, _| {
+                let style = style.border_color(accent);
+                match dragged.index.cmp(&index) {
+                    std::cmp::Ordering::Greater => style.border_t_2(),
+                    std::cmp::Ordering::Less => style.border_b_2(),
+                    std::cmp::Ordering::Equal => style,
+                }
+            })
+            .on_drop(cx.listener(move |workspace, dragged: &DraggedTab, _, cx| {
+                workspace.move_tab(dragged.id, index, cx);
+                cx.stop_propagation();
+            }))
             .flex()
             .flex_none()
             .items_center()
@@ -237,6 +293,62 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
         cx.simulate_keystrokes("backspace enter");
         title_becomes("w-rename", cx);
+        daemon.shutdown();
+    }
+
+    fn drag(
+        from: gpui::Point<gpui::Pixels>,
+        to: gpui::Point<gpui::Pixels>,
+        cx: &mut VisualTestContext,
+    ) {
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        // A first small move starts the drag, the second brings it over the
+        // target.
+        cx.simulate_mouse_move(from + point(px(0.0), px(6.0)), MouseButton::Left, none);
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+    }
+
+    #[gpui::test]
+    fn dragging_a_tab_reorders_the_list(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("drag");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        for count in [2, 3] {
+            cx.simulate_keystrokes("cmd-shift-t");
+            wait_until(&workspace, cx, |workspace, _| {
+                workspace.sessions.len() == count
+            });
+        }
+        let ids = |workspace: &Workspace| -> Vec<SessionId> {
+            workspace
+                .sessions
+                .iter()
+                .map(|session| session.id)
+                .collect()
+        };
+        let before = workspace.read_with(cx, |workspace, _| ids(workspace));
+        let active = workspace.read_with(cx, |workspace, cx| workspace.active_session(cx));
+
+        // First tab onto the third: it lands after it.
+        drag(tab_center(0), tab_center(2), cx);
+        let expected = vec![before[1], before[2], before[0]];
+        wait_until(&workspace, cx, |workspace, _| ids(workspace) == expected);
+        // Last tab onto the first: it lands before it.
+        drag(tab_center(2), tab_center(0), cx);
+        wait_until(&workspace, cx, |workspace, _| ids(workspace) == before);
+        // Dropped in the empty space under the tabs: goes last.
+        drag(tab_center(0), tab_center(6), cx);
+        let expected = vec![before[1], before[2], before[0]];
+        wait_until(&workspace, cx, |workspace, _| ids(workspace) == expected);
+        // Reordering never changes which tab is on screen.
+        assert_eq!(
+            workspace.read_with(cx, |workspace, cx| workspace.active_session(cx)),
+            active
+        );
         daemon.shutdown();
     }
 }

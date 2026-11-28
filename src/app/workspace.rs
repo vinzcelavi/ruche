@@ -297,6 +297,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Moves a tab to `target` (an index in the current order) and asks the
+    /// daemon to keep the new order.
+    pub(super) fn move_tab(&mut self, id: SessionId, target: usize, cx: &mut Context<Self>) {
+        let mut ids: Vec<SessionId> = self.sessions.iter().map(|session| session.id).collect();
+        let Some(from) = ids.iter().position(|other| *other == id) else {
+            return;
+        };
+        let target = target.min(ids.len() - 1);
+        if from == target {
+            return;
+        }
+        ids.remove(from);
+        ids.insert(target, id);
+        self.send(ClientMessage::Reorder { ids }, cx);
+    }
+
     /// Shows the tab at `index` (0-based), if there is one.
     fn activate_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.sessions.get(index).map(|session| session.id) {

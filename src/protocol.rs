@@ -63,6 +63,11 @@ pub enum ClientMessage {
         id: SessionId,
         name: Option<String>,
     },
+    /// Sets the tab order. Sessions left out keep their relative order after
+    /// the listed ones; unknown ids are ignored.
+    Reorder {
+        ids: Vec<SessionId>,
+    },
     /// Empties the screen and the scrollback, then has the program redraw.
     Clear {
         id: SessionId,
@@ -334,6 +339,7 @@ mod tests {
             },
             ClientMessage::Scroll { id: 7, delta: -3 },
             ClientMessage::Clear { id: 7 },
+            ClientMessage::Reorder { ids: vec![3, 1, 2] },
             ClientMessage::Rename {
                 id: 7,
                 name: Some("notes".to_string()),

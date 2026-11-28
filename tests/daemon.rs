@@ -573,3 +573,40 @@ fn titles_follow_the_program_until_the_user_names_the_tab() {
     title_is("second title");
     daemon.shutdown();
 }
+
+#[test]
+fn the_daemon_keeps_the_tab_order() {
+    let (daemon, config) = start("reorder", "cat");
+    let mut connection = connect(&config);
+    let ids: Vec<SessionId> = (0..4)
+        .map(|_| create(&mut connection, SessionKind::Shell))
+        .collect();
+    let order_is = |connection: &mut Connection, expected: Vec<SessionId>| {
+        recv_until(connection, |message| match message {
+            ServerMessage::Sessions(sessions) => {
+                let order: Vec<SessionId> = sessions.iter().map(|session| session.id).collect();
+                (order == expected).then_some(())
+            }
+            _ => None,
+        })
+    };
+    connection.send(&ClientMessage::List).unwrap();
+    order_is(&mut connection, ids.clone());
+
+    // A full permutation; every client hears about it.
+    let mut observer = connect(&config);
+    let reorder = |connection: &mut Connection, ids: Vec<SessionId>| {
+        connection.send(&ClientMessage::Reorder { ids }).unwrap();
+    };
+    reorder(&mut connection, vec![ids[2], ids[0], ids[3], ids[1]]);
+    order_is(&mut observer, vec![ids[2], ids[0], ids[3], ids[1]]);
+    // A partial list goes first, the rest keeps its order; unknown ids are
+    // ignored.
+    reorder(&mut connection, vec![ids[1], 999, ids[3]]);
+    order_is(&mut observer, vec![ids[1], ids[3], ids[2], ids[0]]);
+    // A client connecting later sees the same order.
+    let mut late = Connection::connect(&config.socket_path()).unwrap();
+    late.send(&ClientMessage::List).unwrap();
+    order_is(&mut late, vec![ids[1], ids[3], ids[2], ids[0]]);
+    daemon.shutdown();
+}

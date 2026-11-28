@@ -354,6 +354,17 @@ impl Inner {
                 let state = self.state.lock().unwrap();
                 state.broadcast(&state.sessions_message());
             }
+            ClientMessage::Reorder { ids } => {
+                let mut state = self.state.lock().unwrap();
+                let rank = |session: &Arc<Session>| {
+                    ids.iter()
+                        .position(|id| *id == session.id())
+                        .unwrap_or(usize::MAX)
+                };
+                // Stable: sessions not listed stay in order, after the others.
+                state.sessions.sort_by_key(rank);
+                state.broadcast(&state.sessions_message());
+            }
             ClientMessage::Clear { id } => session(id)?
                 .clear()
                 .map_err(|error| format!("clear failed: {error}"))?,
