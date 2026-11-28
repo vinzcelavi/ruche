@@ -1,6 +1,6 @@
 //! The left panel: one row per session, and the button that opens a new one.
 
-use gpui::{Context, Stateful, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Stateful, div, prelude::*, px};
 
 use super::workspace::Workspace;
 use crate::protocol::{SessionInfo, SessionKind};
@@ -98,17 +98,26 @@ impl Workspace {
                         .hover(|style| style.bg(theme.element_hover).text_color(theme.text))
                 }
             })
-            .on_click(cx.listener(move |workspace, _, window, cx| {
-                workspace.activate(id, window, cx);
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(session.title.clone()),
+            .on_click(
+                cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                    if event.click_count() >= 2 {
+                        workspace.start_rename(id, window, cx);
+                    } else {
+                        workspace.activate(id, window, cx);
+                    }
+                }),
             )
+            .map(|tab| match &self.renaming {
+                Some((renamed, editor)) if *renamed == id => tab.child(editor.clone()),
+                _ => tab.child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(session.title.clone()),
+                ),
+            })
     }
 }
 
@@ -167,6 +176,67 @@ mod tests {
             workspace.active_session(cx) == Some(second)
                 && screen_text(workspace, cx).contains("fake claude")
         });
+        daemon.shutdown();
+    }
+
+    fn double_click(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::none(),
+                click_count,
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn double_click_renames_a_tab(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("rename");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let automatic = workspace.read_with(cx, |workspace, _| workspace.sessions[0].title.clone());
+        assert_eq!(automatic, "w-rename");
+        let title_becomes = |expected: &'static str, cx: &mut VisualTestContext| {
+            wait_until(&workspace, cx, move |workspace, _| {
+                workspace.renaming.is_none() && workspace.sessions[0].title == expected
+            });
+        };
+
+        // Typing replaces the selected title; enter commits.
+        double_click(tab_center(0), cx);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.renaming.is_some()));
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_input("résumé!");
+        cx.simulate_keystrokes("backspace enter");
+        title_becomes("résumé", cx);
+        // The keyboard is back in the terminal.
+        cx.simulate_input("echo back-$((2+3))");
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains("back-5")
+        });
+
+        // Escape leaves the name alone.
+        double_click(tab_center(0), cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_input("discarded");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        title_becomes("résumé", cx);
+
+        // Emptying the name brings the automatic title back.
+        double_click(tab_center(0), cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("backspace enter");
+        title_becomes("w-rename", cx);
         daemon.shutdown();
     }
 }

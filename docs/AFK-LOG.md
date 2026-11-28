@@ -199,6 +199,17 @@
   both as written and as `cmd-{` / `cmd-}`). Tests: foreground detection on
   a real PTY, `Busy` through the socket, and two workspace tests (switching;
   cancel / confirm / idle close / last tab closed).
+- **M3 titles and rename — done.** `src/protocol.rs` (`Rename`),
+  `src/daemon/session.rs`, `src/daemon/server.rs`, `src/app/name_editor.rs`,
+  `src/app/workspace.rs`, `src/app/sidebar.rs`, `src/app/mod.rs`,
+  `tests/daemon.rs`. Title precedence in the daemon: the user's name, then
+  the program's OSC 0/2 title, then the cwd's basename. Double-clicking a tab
+  swaps its label for a small editor (GPUI has no text field; this one goes
+  through the platform text input, so accents and dead keys work) holding the
+  current title, selected. Tests: precedence through the socket (OSC title,
+  manual name surviving a later OSC title, blank name restoring the
+  automatic title) and a GPUI test double-clicking a tab, typing "résumé",
+  cancelling with escape and clearing the name.
 
 ### To validate
 
@@ -263,3 +274,6 @@
   the ninth tab, not "the last tab" as in browsers.
 - The close confirmation is the native macOS alert (GPUI `prompt`), with
   "Close" and "Cancel".
+- The rename editor is minimal: text is typed at the end, backspace deletes,
+  enter or clicking elsewhere commits, escape cancels; no caret movement
+  inside the name. An emptied name brings the automatic title back.

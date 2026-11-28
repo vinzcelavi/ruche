@@ -98,6 +98,8 @@ pub struct State {
     processor: Processor,
     /// Title set by the program (OSC 0/2), if any.
     pub title: Option<String>,
+    /// Name given by the user; wins over `title`.
+    pub name: Option<String>,
     pub size: WindowSize,
     /// `None` while the child runs; then its exit code, itself `None` when it
     /// was killed by a signal or could not be reaped.
@@ -196,6 +198,7 @@ impl Session {
                 term,
                 processor: Processor::new(),
                 title: None,
+                name: None,
                 size,
                 exited: None,
                 generation: 0,

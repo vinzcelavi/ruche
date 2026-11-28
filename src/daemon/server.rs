@@ -94,10 +94,12 @@ impl State {
 fn session_info(session: &Session) -> SessionInfo {
     let state = session.state();
     let cwd = session.cwd();
-    // The program's title wins; otherwise the directory's name.
+    // The user's name wins, then the program's title, then the directory's
+    // name.
     let title = state
-        .title
+        .name
         .clone()
+        .or_else(|| state.title.clone())
         .filter(|title| !title.is_empty())
         .unwrap_or_else(|| {
             cwd.file_name()
@@ -344,6 +346,14 @@ impl Inner {
                 session(id)?.resize(cols, rows, cell_width, cell_height)
             }
             ClientMessage::Scroll { id, delta } => session(id)?.scroll(delta),
+            ClientMessage::Rename { id, name } => {
+                let session = session(id)?;
+                session.state().name = name
+                    .map(|name| name.trim().to_string())
+                    .filter(|name| !name.is_empty());
+                let state = self.state.lock().unwrap();
+                state.broadcast(&state.sessions_message());
+            }
             ClientMessage::Clear { id } => session(id)?
                 .clear()
                 .map_err(|error| format!("clear failed: {error}"))?,

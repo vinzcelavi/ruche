@@ -526,3 +526,50 @@ fn close_without_force_spares_a_busy_session() {
     });
     daemon.shutdown();
 }
+
+#[test]
+fn titles_follow_the_program_until_the_user_names_the_tab() {
+    let (daemon, config) = start("titles", "printf '\\033]2;from the program\\007'; cat");
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+    let mut title_is = |expected: &str| {
+        recv_until(&mut connection, |message| match message {
+            ServerMessage::Sessions(sessions) if sessions[0].title == expected => Some(()),
+            _ => None,
+        })
+    };
+    // The OSC title replaces the directory's name.
+    title_is("from the program");
+
+    let rename = |connection: &mut Connection, name: Option<&str>| {
+        connection
+            .send(&ClientMessage::Rename {
+                id,
+                name: name.map(str::to_string),
+            })
+            .unwrap();
+    };
+    let mut typist = connect(&config);
+    rename(&mut typist, Some("  mine  "));
+    title_is("mine");
+    // A later OSC title does not win over the manual name: only the blank
+    // rename brings the automatic title back, by then the new one.
+    typist
+        .send(&ClientMessage::Input {
+            id,
+            bytes: b"\x04".to_vec(),
+        })
+        .unwrap();
+    typist
+        .send(&ClientMessage::Input {
+            id,
+            bytes: b"printf '\\033]0;second title\\007'\n".to_vec(),
+        })
+        .unwrap();
+    rename(&mut typist, Some("still mine"));
+    title_is("still mine");
+    std::thread::sleep(Duration::from_millis(200));
+    rename(&mut typist, Some(" "));
+    title_is("second title");
+    daemon.shutdown();
+}

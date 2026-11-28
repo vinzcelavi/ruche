@@ -1,6 +1,7 @@
 //! The GPUI app: one window with the tab sidebar and the terminal area.
 
 mod link;
+mod name_editor;
 mod sidebar;
 mod terminal_view;
 mod workspace;

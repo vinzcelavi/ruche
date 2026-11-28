@@ -57,6 +57,12 @@ pub enum ClientMessage {
         id: SessionId,
         delta: i32,
     },
+    /// Names the tab; the name then wins over the program's title. `None`
+    /// goes back to the automatic title.
+    Rename {
+        id: SessionId,
+        name: Option<String>,
+    },
     /// Empties the screen and the scrollback, then has the program redraw.
     Clear {
         id: SessionId,
@@ -328,6 +334,10 @@ mod tests {
             },
             ClientMessage::Scroll { id: 7, delta: -3 },
             ClientMessage::Clear { id: 7 },
+            ClientMessage::Rename {
+                id: 7,
+                name: Some("notes".to_string()),
+            },
             ClientMessage::Close {
                 id: u64::MAX,
                 force: true,

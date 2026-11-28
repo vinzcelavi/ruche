@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use super::link::{self, LinkEvent};
+use super::name_editor::{NameEditor, NameEditorEvent};
 use super::terminal_view::{TerminalEvent, TerminalView};
 use crate::client::ConnectionWriter;
 use crate::daemon::DaemonConfig;
@@ -52,6 +53,8 @@ pub struct Workspace {
     pub(super) sessions: Vec<SessionInfo>,
     /// The session on screen.
     terminal: Option<Entity<TerminalView>>,
+    /// The tab being renamed and its editor.
+    pub(super) renaming: Option<(SessionId, Entity<NameEditor>)>,
     /// Holds the keyboard when no terminal does, so that shortcuts still
     /// reach the workspace.
     focus_handle: FocusHandle,
@@ -76,6 +79,7 @@ impl Workspace {
             link_task: Task::ready(()),
             sessions: Vec::new(),
             terminal: None,
+            renaming: None,
             focus_handle: cx.focus_handle(),
             asked_for_first_session: false,
         };
@@ -223,6 +227,74 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Double click on a tab: its title becomes an editor holding the
+    /// current title.
+    pub(super) fn start_rename(
+        &mut self,
+        id: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
+            return;
+        };
+        let (title, text_color, selection_color) = (
+            session.title.clone(),
+            self.theme.text,
+            self.theme.terminal.selection,
+        );
+        let editor = cx.new(|cx| NameEditor::new(title, text_color, selection_color, cx));
+        cx.subscribe_in(&editor, window, move |workspace, _, event, window, cx| {
+            let name = match event {
+                NameEditorEvent::Commit(name) => Some(name.clone()),
+                NameEditorEvent::Cancel => None,
+            };
+            workspace.finish_rename(id, name, window, cx);
+        })
+        .detach();
+        // Clicking elsewhere keeps what was typed.
+        cx.on_blur(
+            &editor.focus_handle(cx),
+            window,
+            move |workspace, window, cx| {
+                let Some((renamed, editor)) = &workspace.renaming else {
+                    return;
+                };
+                if *renamed == id {
+                    let name = editor.read(cx).text().to_string();
+                    workspace.finish_rename(id, Some(name), window, cx);
+                }
+            },
+        )
+        .detach();
+        window.focus(&editor.focus_handle(cx));
+        self.renaming = Some((id, editor));
+        cx.notify();
+    }
+
+    /// Ends the rename; `name` is sent to the daemon unless the edit was
+    /// cancelled. A blank name brings the automatic title back.
+    fn finish_rename(
+        &mut self,
+        id: SessionId,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.renaming.take().is_none() {
+            return;
+        }
+        if let Some(name) = name {
+            let name = Some(name.trim().to_string()).filter(|name| !name.is_empty());
+            self.send(ClientMessage::Rename { id, name }, cx);
+        }
+        match &self.terminal {
+            Some(terminal) => window.focus(&terminal.focus_handle(cx)),
+            None => window.focus(&self.focus_handle),
+        }
+        cx.notify();
     }
 
     /// Shows the tab at `index` (0-based), if there is one.
