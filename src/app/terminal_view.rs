@@ -123,10 +123,6 @@ impl TerminalView {
         }
     }
 
-    pub fn session(&self) -> SessionId {
-        self.session
-    }
-
     /// Columns and rows last announced to the daemon.
     pub fn grid_size(&self) -> Option<(u16, u16)> {
         self.sent_size

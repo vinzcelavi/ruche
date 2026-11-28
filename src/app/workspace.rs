@@ -1,9 +1,11 @@
 //! The window's root view: sidebar on the left, terminal area on the right.
 
+use std::collections::HashMap;
+
 use futures::StreamExt;
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, PromptLevel, Task, Window, actions, div, prelude::*,
-    px,
+    AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, MouseButton, MouseMoveEvent,
+    Pixels, PromptLevel, Task, Window, actions, canvas, div, prelude::*, px, relative,
 };
 
 use super::link::{self, LinkEvent};
@@ -12,6 +14,7 @@ use super::notifications::{self, Notification};
 use super::terminal_view::{TerminalEvent, TerminalView};
 use crate::client::ConnectionWriter;
 use crate::daemon::DaemonConfig;
+use crate::layout::{Axis, Direction, Layout, Rect};
 use crate::protocol::{
     ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind,
 };
@@ -25,6 +28,12 @@ actions!(
         NewClaudeTab,
         NewShellTab,
         CloseTab,
+        SplitRight,
+        SplitDown,
+        FocusPaneLeft,
+        FocusPaneRight,
+        FocusPaneUp,
+        FocusPaneDown,
         PreviousTab,
         NextTab,
         ActivateTab1,
@@ -55,8 +64,19 @@ pub struct Workspace {
     link_task: Task<()>,
     /// The daemon's sessions, in tab order.
     pub(super) sessions: Vec<SessionInfo>,
-    /// The session on screen.
-    terminal: Option<Entity<TerminalView>>,
+    /// How the terminal area is divided between the sessions on screen.
+    layout: Option<Layout>,
+    /// One view per session on screen.
+    panes: HashMap<SessionId, Entity<TerminalView>>,
+    /// The pane that holds the keyboard, or held it last.
+    focused: Option<SessionId>,
+    /// A split asked for and not yet confirmed by the daemon: the pane to
+    /// cut and the axis. The next session created fills the new half.
+    pending_split: Option<(SessionId, Axis)>,
+    /// The divider being dragged, as its split's path in the layout.
+    dragged_divider: Option<Vec<bool>>,
+    /// Where the terminal area was last painted.
+    main_bounds: Option<Bounds<Pixels>>,
     /// The tab being renamed and its editor.
     pub(super) renaming: Option<(SessionId, Entity<NameEditor>)>,
     /// Posts a notification; replaced in tests, which must stay silent.
@@ -84,7 +104,12 @@ impl Workspace {
             link: Link::Connecting,
             link_task: Task::ready(()),
             sessions: Vec::new(),
-            terminal: None,
+            layout: None,
+            panes: HashMap::new(),
+            focused: None,
+            pending_split: None,
+            dragged_divider: None,
+            main_bounds: None,
             renaming: None,
             notifier: if cfg!(test) {
                 Box::new(|_| {})
@@ -103,7 +128,7 @@ impl Workspace {
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.link = Link::Connecting;
         self.sessions.clear();
-        self.terminal = None;
+        self.clear_panes();
         self.asked_for_first_session = false;
         let mut events = link::start(self.daemon.clone());
         self.link_task = cx.spawn_in(window, async move |workspace, cx| {
@@ -128,7 +153,7 @@ impl Workspace {
             LinkEvent::Message(message) => self.on_message(message, window, cx),
             LinkEvent::Lost(reason) => {
                 self.link = Link::Failed(reason);
-                self.terminal = None;
+                self.clear_panes();
                 window.focus(&self.focus_handle);
             }
         }
@@ -144,15 +169,11 @@ impl Workspace {
                     .iter()
                     .position(|session| Some(session.id) == active);
                 self.sessions = sessions;
-                self.sync_terminal(active_index, window, cx);
+                self.sync_panes(active_index, window, cx);
             }
-            ServerMessage::Created { id } => self.activate(id, window, cx),
+            ServerMessage::Created { id } => self.on_created(id, window, cx),
             ServerMessage::Snapshot { id, frame } | ServerMessage::Update { id, frame } => {
-                if let Some(terminal) = self
-                    .terminal
-                    .as_ref()
-                    .filter(|terminal| terminal.read(cx).session() == id)
-                {
+                if let Some(terminal) = self.panes.get(&id) {
                     terminal.update(cx, |terminal, cx| terminal.apply(frame, cx));
                 }
             }
@@ -162,28 +183,53 @@ impl Workspace {
                 state: Some(ClaudeState::Waiting),
                 message,
             } => {
-                self.notify_waiting(id, message, window, cx);
+                self.notify_waiting(id, message, window);
             }
             ServerMessage::Exited { .. } | ServerMessage::Status { .. } => {}
             ServerMessage::Error { message } => eprintln!("ruche: daemon: {message}"),
         }
     }
 
-    /// Keeps the terminal on screen consistent with the session list. When
-    /// the active session is gone, its neighbor takes over: the tab now at
-    /// `previous_index` (where the active one was), else the last one. An
-    /// empty daemon is asked for a first session, once.
-    fn sync_terminal(
+    /// Forgets everything on screen (the daemon is gone or about to be asked
+    /// again).
+    fn clear_panes(&mut self) {
+        self.layout = None;
+        self.panes.clear();
+        self.focused = None;
+        self.pending_split = None;
+        self.dragged_divider = None;
+    }
+
+    /// Keeps the panes consistent with the session list. Panes whose session
+    /// is gone close and their neighbors take the room. When nothing is left
+    /// on screen, the tab now at `previous_index` (where the focused one
+    /// was) is shown, else the last one. An empty daemon is asked for a
+    /// first session, once.
+    fn sync_panes(
         &mut self,
         previous_index: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active = self.active_session(cx);
-        if active.is_some_and(|active| self.sessions.iter().any(|session| session.id == active)) {
+        let exists = |id: SessionId| self.sessions.iter().any(|session| session.id == id);
+        self.panes.retain(|id, _| exists(*id));
+        self.layout = self.layout.take().and_then(|layout| layout.retain(&exists));
+        if self
+            .pending_split
+            .is_some_and(|(target, _)| !exists(target))
+        {
+            self.pending_split = None;
+        }
+
+        if let Some(layout) = &self.layout {
+            // The focused pane closed: the first pane left takes over.
+            if !self.focused.is_some_and(|focused| layout.contains(focused)) {
+                let first = layout.sessions()[0];
+                self.focus_pane(first, window, cx);
+            }
             return;
         }
-        self.terminal = None;
+        self.focused = None;
         window.focus(&self.focus_handle);
         let neighbor = self
             .sessions
@@ -204,6 +250,116 @@ impl Workspace {
                 cx,
             );
         }
+    }
+
+    /// The daemon confirmed a session this app asked for: it fills the half
+    /// of a pending split, or takes the focused pane.
+    fn on_created(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let split = self.pending_split.take().and_then(|(target, axis)| {
+            let layout = self.layout.as_mut()?;
+            layout.split(target, axis, id).then_some(())
+        });
+        if split.is_some() {
+            self.show(id, window, cx);
+            self.focus_pane(id, window, cx);
+        } else {
+            self.activate(id, window, cx);
+        }
+    }
+
+    /// `cmd-d` / `cmd-shift-d`: cuts the focused pane in two; a new shell
+    /// takes the new half once the daemon has started it.
+    fn split(&mut self, axis: Axis, cx: &mut Context<Self>) {
+        let Some(target) = self.focused else {
+            return;
+        };
+        self.pending_split = Some((target, axis));
+        self.new_session(SessionKind::Shell, cx);
+    }
+
+    /// Moves the keyboard to the pane next to the focused one.
+    fn focus_direction(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let neighbor = self
+            .layout
+            .as_ref()
+            .zip(self.focused)
+            .and_then(|(layout, focused)| layout.neighbor(focused, direction));
+        if let Some(neighbor) = neighbor {
+            self.focus_pane(neighbor, window, cx);
+        }
+    }
+
+    /// Gives the keyboard to a pane.
+    fn focus_pane(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.focused = Some(id);
+        if let Some(terminal) = self.panes.get(&id) {
+            window.focus(&terminal.focus_handle(cx));
+        }
+        cx.notify();
+    }
+
+    /// Creates the view of a session that just got a pane, and attaches to
+    /// it.
+    fn show(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let terminal = cx.new(|cx| TerminalView::new(id, &self.settings, &self.theme, cx));
+        cx.subscribe(&terminal, |workspace, _, event, cx| match event {
+            TerminalEvent::Request(message) => workspace.send(message.clone(), cx),
+        })
+        .detach();
+        // Clicking in a pane focuses its view; the workspace follows.
+        cx.on_focus_in(
+            &terminal.focus_handle(cx),
+            window,
+            move |workspace, _, cx| {
+                if workspace.focused != Some(id) && workspace.panes.contains_key(&id) {
+                    workspace.focused = Some(id);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.panes.insert(id, terminal);
+        self.send(ClientMessage::Attach { id }, cx);
+    }
+
+    /// Drops the view of a session that lost its pane.
+    fn hide(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if self.panes.remove(&id).is_some() {
+            self.send(ClientMessage::Detach { id }, cx);
+        }
+    }
+
+    /// A divider is being dragged: its split follows the pointer.
+    fn drag_divider(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let (Some(path), Some(bounds), Some(layout)) =
+            (&self.dragged_divider, self.main_bounds, &mut self.layout)
+        else {
+            return;
+        };
+        let area = Rect {
+            x: bounds.origin.x.into(),
+            y: bounds.origin.y.into(),
+            width: bounds.size.width.into(),
+            height: bounds.size.height.into(),
+        };
+        let Some(divider) = layout
+            .dividers(area)
+            .into_iter()
+            .find(|divider| &divider.path == path)
+        else {
+            return;
+        };
+        let share = match divider.axis {
+            Axis::Horizontal => (f32::from(position.x) - divider.area.x) / divider.area.width,
+            Axis::Vertical => (f32::from(position.y) - divider.area.y) / divider.area.height,
+        };
+        layout.set_ratio(path, (share.clamp(0.0, 1.0) * 1000.0).round() as u16);
+        cx.notify();
     }
 
     /// `cmd-w`: asks the daemon to close the tab on screen. The daemon
@@ -308,7 +464,7 @@ impl Workspace {
             let name = Some(name.trim().to_string()).filter(|name| !name.is_empty());
             self.send(ClientMessage::Rename { id, name }, cx);
         }
-        match &self.terminal {
+        match self.focused_terminal() {
             Some(terminal) => window.focus(&terminal.focus_handle(cx)),
             None => window.focus(&self.focus_handle),
         }
@@ -333,14 +489,8 @@ impl Workspace {
 
     /// Claude started waiting in a tab: tells the user, unless they are
     /// looking at that tab.
-    fn notify_waiting(
-        &mut self,
-        id: SessionId,
-        message: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let on_screen = self.active_session(cx) == Some(id);
+    fn notify_waiting(&mut self, id: SessionId, message: Option<String>, window: &mut Window) {
+        let on_screen = self.panes.contains_key(&id);
         if !notifications::should_notify(on_screen, window.is_window_active()) {
             return;
         }
@@ -365,15 +515,14 @@ impl Workspace {
         self.send(ClientMessage::Restart { id }, cx);
         // The restarted session is a new one on the daemon's side: ask for
         // its screen again.
-        if self.active_session(cx) == Some(id) {
+        if self.panes.contains_key(&id) {
             self.send(ClientMessage::Attach { id }, cx);
         }
     }
 
     /// The bar shown under a terminal whose process is gone: what happened,
     /// and the two ways out.
-    fn render_exited_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let active = self.active_session(cx)?;
+    fn render_exited_bar(&self, active: SessionId, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let session = self.sessions.iter().find(|session| session.id == active)?;
         let status = session.exited?;
         let theme = &self.theme;
@@ -381,9 +530,9 @@ impl Workspace {
             Some(code) => format!("Process exited with code {code}"),
             None => "Process ended by a signal".to_string(),
         };
-        let button = |id: &'static str, label: &'static str| {
+        let button = |name: &'static str, label: &'static str| {
             div()
-                .id(id)
+                .id((name, active as usize))
                 .px_2()
                 .rounded_md()
                 .border_1()
@@ -453,19 +602,21 @@ impl Workspace {
         );
     }
 
-    /// The session on screen, if any.
-    pub(super) fn active_session(&self, cx: &gpui::App) -> Option<SessionId> {
-        self.terminal
-            .as_ref()
-            .map(|terminal| terminal.read(cx).session())
+    /// The session in the focused pane, if any.
+    pub(super) fn active_session(&self, _cx: &gpui::App) -> Option<SessionId> {
+        self.focused
     }
 
-    /// Asks the daemon for a new session, at the size of the one on screen.
+    /// The view in the focused pane.
+    pub(super) fn focused_terminal(&self) -> Option<&Entity<TerminalView>> {
+        self.panes.get(&self.focused?)
+    }
+
+    /// Asks the daemon for a new session, at the size of the focused pane.
     /// It is shown once the daemon confirms it.
     pub(super) fn new_session(&mut self, kind: SessionKind, cx: &mut Context<Self>) {
         let (cols, rows) = self
-            .terminal
-            .as_ref()
+            .focused_terminal()
             .and_then(|terminal| terminal.read(cx).grid_size())
             .unwrap_or((80, 24));
         self.send(
@@ -479,24 +630,28 @@ impl Workspace {
         );
     }
 
-    /// Puts a session on screen and gives it the keyboard.
+    /// Gives a session the keyboard. One that is already on screen is just
+    /// focused; a hidden one takes the place of the focused pane's session.
     pub(super) fn activate(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = self.active_session(cx);
-        if previous == Some(id) {
-            return;
+        if !self.panes.contains_key(&id) {
+            let replaced = self.focused.filter(|focused| {
+                self.layout
+                    .as_mut()
+                    .is_some_and(|layout| layout.replace(*focused, id))
+            });
+            match replaced {
+                Some(previous) => self.hide(previous, cx),
+                None => {
+                    // Nothing on screen yet.
+                    for previous in self.panes.keys().copied().collect::<Vec<_>>() {
+                        self.hide(previous, cx);
+                    }
+                    self.layout = Some(Layout::Pane(id));
+                }
+            }
+            self.show(id, window, cx);
         }
-        if let Some(previous) = previous {
-            self.send(ClientMessage::Detach { id: previous }, cx);
-        }
-        let terminal = cx.new(|cx| TerminalView::new(id, &self.settings, &self.theme, cx));
-        cx.subscribe(&terminal, |workspace, _, event, cx| match event {
-            TerminalEvent::Request(message) => workspace.send(message.clone(), cx),
-        })
-        .detach();
-        window.focus(&terminal.focus_handle(cx));
-        self.terminal = Some(terminal);
-        self.send(ClientMessage::Attach { id }, cx);
-        cx.notify();
+        self.focus_pane(id, window, cx);
     }
 
     /// Sends a request; a failed write means the daemon is gone.
@@ -522,7 +677,7 @@ impl Workspace {
             .gap_2()
             .text_color(theme.text_muted);
         match &self.link {
-            Link::Connected(_) if self.terminal.is_some() => None,
+            Link::Connected(_) if self.layout.is_some() => None,
             Link::Connected(_) => Some(
                 status
                     .child("No open tab")
@@ -560,21 +715,135 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Draws a layout: panes as terminal views, splits as two parts with a
+    /// divider between them. `path` is where this node sits in the tree.
+    fn render_layout(
+        &self,
+        layout: &Layout,
+        path: &mut Vec<bool>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = &self.theme;
+        let (axis, ratio, first, second) = match layout {
+            Layout::Pane(id) => {
+                return div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .children(self.panes.get(id).cloned())
+                    .children(self.render_exited_bar(*id, cx))
+                    .into_any_element();
+            }
+            Layout::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => (*axis, *ratio, first, second),
+        };
+        path.push(false);
+        let first = self.render_layout(first, path, cx);
+        path.pop();
+        path.push(true);
+        let second = self.render_layout(second, path, cx);
+        path.pop();
+
+        // A grabbable strip with the visible line in its middle.
+        let divider_path = path.clone();
+        let divider_id = path
+            .iter()
+            .fold(1usize, |id, second| id << 1 | usize::from(*second));
+        let line = div().bg(theme.border);
+        let divider = div()
+            .id(("divider", divider_id))
+            .flex()
+            .flex_none()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workspace, _, _, cx| {
+                    workspace.dragged_divider = Some(divider_path.clone());
+                    cx.stop_propagation();
+                }),
+            );
+        let share = relative(f32::from(ratio) / 1000.0);
+        let split = div().flex().size_full();
+        let first_part = div().flex_none().overflow_hidden().child(first);
+        let second_part = div().flex_1().overflow_hidden().child(second);
+        match axis {
+            Axis::Horizontal => split
+                .flex_row()
+                .child(first_part.w(share).h_full())
+                .child(
+                    divider
+                        .w(px(DIVIDER_GRIP))
+                        .h_full()
+                        .cursor_col_resize()
+                        .child(line.w(px(1.0)).h_full()),
+                )
+                .child(second_part.h_full().min_w_0()),
+            Axis::Vertical => split
+                .flex_col()
+                .child(first_part.h(share).w_full())
+                .child(
+                    divider
+                        .h(px(DIVIDER_GRIP))
+                        .w_full()
+                        .flex_col()
+                        .cursor_row_resize()
+                        .child(line.h(px(1.0)).w_full()),
+                )
+                .child(second_part.w_full().min_h_0()),
+        }
+        .into_any_element()
+    }
+}
+
+/// Thickness of the strip that grabs a divider; the line drawn is 1 px.
+const DIVIDER_GRIP: f32 = 5.0;
+
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let link_status = self.render_link_status(cx);
-        let exited_bar = self.render_exited_bar(cx);
+        let panes = self
+            .layout
+            .as_ref()
+            .map(|layout| self.render_layout(layout, &mut Vec::new(), cx));
         let theme = &self.theme;
         let sidebar = self.render_sidebar(cx);
+        let workspace = cx.entity();
         let main_area = div()
             .id("main-area")
             .flex_1()
             .h_full()
             .relative()
+            .overflow_hidden()
             .bg(theme.terminal.background)
+            // Remembers where the area is, for dragging dividers.
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        workspace.update(cx, |workspace, _| workspace.main_bounds = Some(bounds));
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .on_mouse_move(cx.listener(|workspace, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    workspace.drag_divider(event.position, cx);
+                } else {
+                    workspace.dragged_divider = None;
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|workspace, _, _, _| workspace.dragged_divider = None),
+            )
             .children(link_status)
-            .children(self.terminal.clone())
-            .children(exited_bar);
+            .children(panes);
 
         div()
             .flex()
@@ -591,6 +860,24 @@ impl Render for Workspace {
                 workspace.new_session(SessionKind::Shell, cx);
             }))
             .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| workspace.close_active(cx)))
+            .on_action(cx.listener(|workspace, _: &SplitRight, _, cx| {
+                workspace.split(Axis::Horizontal, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &SplitDown, _, cx| {
+                workspace.split(Axis::Vertical, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &FocusPaneLeft, window, cx| {
+                workspace.focus_direction(Direction::Left, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &FocusPaneRight, window, cx| {
+                workspace.focus_direction(Direction::Right, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &FocusPaneUp, window, cx| {
+                workspace.focus_direction(Direction::Up, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &FocusPaneDown, window, cx| {
+                workspace.focus_direction(Direction::Down, window, cx);
+            }))
             .on_action(cx.listener(|workspace, _: &PreviousTab, window, cx| {
                 workspace.step_tab(-1, window, cx);
             }))
@@ -703,8 +990,7 @@ pub(super) mod test_support {
         wait_until(workspace, cx, |workspace, cx| {
             workspace.sessions.len() == 1
                 && workspace
-                    .terminal
-                    .as_ref()
+                    .focused_terminal()
                     .is_some_and(|terminal| terminal.read(cx).screen().rows > 0)
         });
     }
@@ -712,8 +998,7 @@ pub(super) mod test_support {
     /// The text on screen in the active terminal.
     pub fn screen_text(workspace: &Workspace, cx: &gpui::App) -> String {
         workspace
-            .terminal
-            .as_ref()
+            .focused_terminal()
             .map(|terminal| terminal.read(cx).screen().text())
             .unwrap_or_default()
     }
@@ -732,7 +1017,7 @@ mod tests {
         let (workspace, cx) = open_workspace(&config, cx);
         // The session is created, shown, and resized from 80x24 to what fits.
         wait_until(&workspace, cx, |workspace, cx| {
-            workspace.terminal.as_ref().is_some_and(|terminal| {
+            workspace.focused_terminal().is_some_and(|terminal| {
                 let screen = terminal.read(cx).screen();
                 screen.rows > 0 && (screen.cols, screen.rows) != (80, 24)
             })
@@ -745,7 +1030,7 @@ mod tests {
         daemon.shutdown();
         // Losing the daemon shows the error state.
         wait_until(&workspace, cx, |workspace, _| {
-            matches!(workspace.link, Link::Failed(_)) && workspace.terminal.is_none()
+            matches!(workspace.link, Link::Failed(_)) && workspace.focused_terminal().is_none()
         });
     }
 
@@ -891,13 +1176,13 @@ mod tests {
         // An idle shell closes without a question; no tab is left.
         cx.simulate_keystrokes("cmd-w");
         wait_until(&workspace, cx, |workspace, _| {
-            workspace.sessions.is_empty() && workspace.terminal.is_none()
+            workspace.sessions.is_empty() && workspace.focused_terminal().is_none()
         });
         assert!(!cx.has_pending_prompt());
         // Shortcuts still work with nothing on screen.
         cx.simulate_keystrokes("cmd-shift-t");
         wait_until(&workspace, cx, |workspace, _| {
-            workspace.sessions.len() == 1 && workspace.terminal.is_some()
+            workspace.sessions.len() == 1 && workspace.focused_terminal().is_some()
         });
         daemon.shutdown();
     }
@@ -1118,6 +1403,221 @@ mod tests {
         cx.deactivate_window();
         ask(shown, None, cx);
         assert_eq!(posted.take()[0].body, "Claude is waiting for you");
+        daemon.shutdown();
+    }
+
+    /// The text on screen in the pane showing `id`.
+    fn pane_text(workspace: &Workspace, id: SessionId, cx: &gpui::App) -> String {
+        workspace
+            .panes
+            .get(&id)
+            .map(|terminal| terminal.read(cx).screen().text())
+            .unwrap_or_default()
+    }
+
+    /// Types a command in the focused pane once its shell shows a prompt.
+    fn run_in_focused_pane(
+        workspace: &Entity<Workspace>,
+        command: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        wait_until(workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains('$')
+        });
+        cx.simulate_input(command);
+        cx.simulate_keystrokes("enter");
+    }
+
+    #[gpui::test]
+    fn splits_show_several_sessions_and_the_keyboard_moves_between_them(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("splits");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let first = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+
+        // Split right: a new shell on the right, with the keyboard.
+        cx.simulate_keystrokes("cmd-d");
+        wait_until(&workspace, cx, |workspace, _| workspace.panes.len() == 2);
+        let second = workspace.read_with(cx, |workspace, _| workspace.sessions[1].id);
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.focused, Some(second));
+            assert_eq!(
+                workspace.layout,
+                Some(Layout::Split {
+                    axis: Axis::Horizontal,
+                    ratio: 500,
+                    first: Box::new(Layout::Pane(first)),
+                    second: Box::new(Layout::Pane(second)),
+                })
+            );
+        });
+        // Split down the right pane: three panes.
+        cx.simulate_keystrokes("cmd-shift-d");
+        wait_until(&workspace, cx, |workspace, _| workspace.panes.len() == 3);
+        let third = workspace.read_with(cx, |workspace, _| workspace.sessions[2].id);
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.focused, Some(third));
+            assert_eq!(
+                workspace.layout.as_ref().unwrap().sessions(),
+                [first, second, third]
+            );
+        });
+
+        // Each pane has its own session; typing goes to the focused one only.
+        run_in_focused_pane(&workspace, "echo in-third-$((1+2))", cx);
+        wait_until(&workspace, cx, |workspace, cx| {
+            pane_text(workspace, third, cx).contains("in-third-3")
+        });
+        cx.simulate_keystrokes("cmd-alt-up");
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.focused),
+            Some(second)
+        );
+        cx.simulate_keystrokes("cmd-alt-left");
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.focused),
+            Some(first)
+        );
+        // Nothing further left.
+        cx.simulate_keystrokes("cmd-alt-left");
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.focused),
+            Some(first)
+        );
+        run_in_focused_pane(&workspace, "echo in-first-$((2+2))", cx);
+        wait_until(&workspace, cx, |workspace, cx| {
+            pane_text(workspace, first, cx).contains("in-first-4")
+        });
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(!pane_text(workspace, first, cx).contains("in-third"));
+            assert!(!pane_text(workspace, third, cx).contains("in-first"));
+            assert!(!pane_text(workspace, second, cx).contains("in-"));
+            // Narrower panes, narrower terminals.
+            let cols = |id| workspace.panes[&id].read(cx).screen().cols;
+            assert!(cols(first) > 10 && cols(second) > 10);
+        });
+
+        // Closing the focused pane gives its room back and moves the
+        // keyboard to a pane that is left.
+        cx.simulate_keystrokes("cmd-alt-right");
+        cx.simulate_keystrokes("cmd-w");
+        wait_until(&workspace, cx, |workspace, _| workspace.panes.len() == 2);
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(
+                workspace.layout.as_ref().unwrap().sessions(),
+                [first, third]
+            );
+            assert_eq!(workspace.focused, Some(first));
+        });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_new_tab_takes_the_focused_pane_and_hidden_tabs_stay_alive(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("split-replace");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_keystrokes("cmd-d");
+        wait_until(&workspace, cx, |workspace, _| workspace.panes.len() == 2);
+        let (first, second) = workspace.read_with(cx, |workspace, _| {
+            (workspace.sessions[0].id, workspace.sessions[1].id)
+        });
+
+        // cmd-t: the Claude tab replaces the focused (right) pane's shell.
+        cx.simulate_keystrokes("cmd-t");
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 3 && screen_text(workspace, cx).contains("fake claude")
+        });
+        let third = workspace.read_with(cx, |workspace, _| workspace.sessions[2].id);
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(
+                workspace.layout.as_ref().unwrap().sessions(),
+                [first, third]
+            );
+            assert_eq!(workspace.focused, Some(third));
+            // The replaced shell is off screen, not closed.
+            assert!(!workspace.panes.contains_key(&second));
+            assert!(
+                workspace
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == second)
+            );
+        });
+
+        // Going to a tab that is on screen only moves the keyboard; going to
+        // the hidden one swaps it into the focused pane.
+        cx.simulate_keystrokes("cmd-1");
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.focused, Some(first));
+            assert_eq!(
+                workspace.layout.as_ref().unwrap().sessions(),
+                [first, third]
+            );
+        });
+        cx.simulate_keystrokes("cmd-2");
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.focused, Some(second));
+            assert_eq!(
+                workspace.layout.as_ref().unwrap().sessions(),
+                [second, third]
+            );
+        });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn dragging_a_divider_resizes_the_panes(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, point};
+        let (daemon, config) = start_daemon("divider");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_keystrokes("cmd-d");
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.panes.len() == 2
+                && workspace
+                    .panes
+                    .values()
+                    .all(|pane| pane.read(cx).screen().cols > 0)
+        });
+        let (first, second) = workspace.read_with(cx, |workspace, _| {
+            (workspace.sessions[0].id, workspace.sessions[1].id)
+        });
+        let bounds = workspace.read_with(cx, |workspace, _| workspace.main_bounds.unwrap());
+        let cols = |workspace: &Workspace, id: SessionId, cx: &gpui::App| {
+            workspace.panes[&id].read(cx).grid_size().unwrap().0
+        };
+        let even = workspace.read_with(cx, |workspace, cx| cols(workspace, first, cx));
+
+        // Grab the divider in the middle of the area and pull it to a quarter.
+        let at = |share: f32| {
+            point(
+                bounds.origin.x + bounds.size.width * share + px(DIVIDER_GRIP / 2.0),
+                bounds.origin.y + bounds.size.height / 2.0,
+            )
+        };
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(at(0.5), MouseButton::Left, none);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.dragged_divider.is_some()));
+        cx.simulate_mouse_move(at(0.4), MouseButton::Left, none);
+        cx.simulate_mouse_move(at(0.25), MouseButton::Left, none);
+        cx.simulate_mouse_up(at(0.25), MouseButton::Left, none);
+        let ratio = workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.dragged_divider.is_none());
+            match workspace.layout.as_ref().unwrap() {
+                Layout::Split { ratio, .. } => *ratio,
+                Layout::Pane(_) => panic!("no split"),
+            }
+        });
+        assert!((240..=260).contains(&ratio), "ratio {ratio}");
+        // The terminals follow: the left one shrank, the right one grew.
+        wait_until(&workspace, cx, move |workspace, cx| {
+            cols(workspace, first, cx) < even && cols(workspace, second, cx) > even
+        });
+        // Moving the mouse afterwards, button up, changes nothing.
+        cx.simulate_mouse_move(at(0.8), None, none);
+        let after = workspace.read_with(cx, |workspace, _| workspace.layout.clone());
+        assert!(matches!(after, Some(Layout::Split { ratio: kept, .. }) if kept == ratio));
         daemon.shutdown();
     }
 }

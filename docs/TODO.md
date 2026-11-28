@@ -54,7 +54,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 ## M6 — Splits
 
-- [ ] Split the active area right (`cmd-d`) and down (`cmd-shift-d`); each pane shows one session; focus with click and `cmd-alt-arrows`; draggable dividers
+- [x] Split the active area right (`cmd-d`) and down (`cmd-shift-d`); each pane shows one session; focus with click and `cmd-alt-arrows`; draggable dividers (done in AFK — `src/layout.rs` + pane tree in the workspace; not checked visually)
 - [ ] Sidebar shows which sessions are on screen; selecting a hidden one replaces the focused pane
 - [ ] Layout saved with the sessions (survives quit and reboot)
 

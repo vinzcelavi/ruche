@@ -318,6 +318,21 @@
   message, one for the visible tab once the window is deactivated). Also
   fixed a test race found on the way (typing into a command before the shell
   handed it the terminal).
+- **M6 splits — done, not checked visually.** `src/layout.rs`,
+  `src/app/workspace.rs`, `src/app/terminal_view.rs`, `src/app/mod.rs`,
+  `src/lib.rs`. The layout is a binary tree (pane or split with an axis and
+  a ratio in thousandths), with pure operations: split, replace, retain,
+  pane rectangles, dividers, neighbor in a direction. The workspace keeps one
+  terminal view per pane, all attached at once, and a focused pane; clicking
+  a pane focuses it (focus-in subscription), `cmd-alt-arrows` go to the
+  nearest facing pane. A split waits for the daemon's `Created` before
+  cutting the pane. Dragging a divider recomputes the split's ratio from the
+  pointer and the recorded bounds of the terminal area; each terminal then
+  resizes its session as usual. The exited bar is now per pane. Tests: 5 on
+  the layout model; 3 GPUI tests (three panes with independent screens,
+  keyboard moving, pane closed; new tab replacing the focused pane and tab
+  shortcuts over shown/hidden tabs; divider dragged to a quarter with the
+  terminals following).
 
 ### To validate
 
@@ -444,3 +459,13 @@
   No notification was posted during this session: tests replace the poster.
 - Rule: notify when the tab is not the one on screen, or the window is not
   the active one. A tab that is on screen in the active window stays quiet.
+- `cmd-d` / `cmd-shift-d` open a **new plain shell** in the new half (as
+  iTerm does), not a Claude tab and not an existing hidden tab. To get
+  Claude in a pane: focus the pane, `cmd-t`. Alternative: split with a new
+  Claude tab, or with the next hidden tab.
+- A new tab (`cmd-t`, `cmd-shift-t`, `+`) takes the place of the focused
+  pane's session, which stays alive, hidden, in the sidebar.
+- Dividers: a 5 px strip with a 1 px line, draggable between 10 % and 90 %.
+  No keyboard resizing, no "equalize", no zoom of one pane.
+- Closing a pane's session gives its room to the sibling; the keyboard goes
+  to the first pane left.

@@ -6,6 +6,7 @@ pub mod daemon;
 pub mod fonts;
 pub mod hook;
 pub mod keys;
+pub mod layout;
 pub mod mouse;
 pub mod paths;
 pub mod protocol;
