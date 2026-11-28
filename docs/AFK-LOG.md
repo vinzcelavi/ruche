@@ -277,3 +277,7 @@
 - The rename editor is minimal: text is typed at the end, backspace deletes,
   enter or clicking elsewhere commits, escape cancels; no caret movement
   inside the name. An emptied name brings the automatic title back.
+- Known behavior, not fixed: keys typed in the first instants of a new tab,
+  before the shell has set up its terminal, can be lost (the shell flushes
+  pending input). Every terminal has it; a test tripped on it 6 times in 40
+  runs until it waited for the prompt.

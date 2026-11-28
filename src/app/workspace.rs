@@ -710,6 +710,11 @@ mod tests {
         });
         let first = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
 
+        // Keys typed before a shell has set up its terminal can be lost, as
+        // in any terminal: wait for the prompt.
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains('$')
+        });
         // Something runs in the second tab: cat, proven by its echo.
         cx.simulate_input("cat");
         cx.simulate_keystrokes("enter");
