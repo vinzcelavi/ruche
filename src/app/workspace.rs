@@ -138,16 +138,36 @@ impl Workspace {
         workspace
     }
 
-    /// Looks at the settings file twice a second and applies what changed.
+    /// Looks at the settings file and the themes directory twice a second
+    /// and applies what changed.
     /// Polling one small file costs nothing and needs no file-event
     /// machinery.
     fn watch_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.daemon.settings_path.clone();
+        // The settings by content; the theme files by name, size and date.
+        let fingerprint = move || {
+            let mut themes: Vec<_> = std::fs::read_dir(super::themes_dir(&path))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| {
+                    let metadata = entry.metadata().ok()?;
+                    Some((entry.file_name(), metadata.len(), metadata.modified().ok()))
+                })
+                .collect();
+            themes.sort();
+            (std::fs::read_to_string(&path).ok(), themes)
+        };
+        // macOS switching between light and dark matters to "system".
+        cx.observe_window_appearance(window, |workspace, window, cx| {
+            workspace.reload_settings(window, cx);
+        })
+        .detach();
         self.settings_task = cx.spawn_in(window, async move |workspace, cx| {
-            let mut seen = std::fs::read_to_string(&path).ok();
+            let mut seen = fingerprint();
             loop {
                 cx.background_executor().timer(SETTINGS_POLL_INTERVAL).await;
-                let current = std::fs::read_to_string(&path).ok();
+                let current = fingerprint();
                 if current == seen {
                     continue;
                 }
@@ -165,7 +185,11 @@ impl Workspace {
     /// Reads the settings again and applies them to everything on screen.
     fn reload_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = Settings::load_from(&self.daemon.settings_path);
-        let theme = Theme::for_settings(&settings);
+        let theme = Theme::resolve(
+            &settings,
+            super::system_appearance(window.appearance()),
+            &super::themes_dir(&self.daemon.settings_path),
+        );
         if settings == self.settings && theme == self.theme {
             return;
         }
@@ -1883,6 +1907,62 @@ mod tests {
             workspace.read_with(cx, |workspace, _| workspace.settings.sidebar.width),
             220.0
         );
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_theme_file_dropped_in_the_themes_directory_can_be_used_at_once(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("live-theme");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        // Lets the watcher's timer (on the test clock) see the files.
+        let wait_for_theme = |name: &'static str, cx: &mut gpui::VisualTestContext| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while workspace.read_with(cx, |workspace, _| workspace.theme.name != name) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "theme {name} never applied"
+                );
+                cx.executor().advance_clock(SETTINGS_POLL_INTERVAL);
+                cx.update(|window, cx| window.draw(cx).clear());
+                cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let write_settings = |theme: &str| {
+            let settings = serde_json::json!({
+                "terminal": { "shell": { "program": "/bin/sh" } },
+                "new_tab": { "cwd": config.state_dir, "command": "echo fake claude", "status_hooks": false },
+                "theme": { "mode": "dark", "dark": theme },
+            });
+            std::fs::write(&config.settings_path, settings.to_string()).unwrap();
+        };
+
+        // The settings name a theme that does not exist yet: the default
+        // stays. Then the file appears.
+        write_settings("Dropped In");
+        for _ in 0..3 {
+            cx.executor().advance_clock(SETTINGS_POLL_INTERVAL);
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.theme.name.clone()),
+            Theme::DEFAULT
+        );
+        let themes = config.state_dir.join("themes");
+        std::fs::create_dir(&themes).unwrap();
+        let family = r##"{ "name": "Mine", "themes": [{ "name": "Dropped In", "appearance": "dark",
+            "style": { "background": "#101010", "text": "#e0e0e0", "terminal.background": "#000000" } }] }"##;
+        std::fs::write(themes.join("mine.json"), family).unwrap();
+        wait_for_theme("Dropped In", cx);
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.theme.terminal.background, gpui::rgb(0x000000));
+            assert_eq!(workspace.theme.text, gpui::rgb(0xe0e0e0));
+        });
+
+        // Removing the file goes back to the default.
+        std::fs::remove_file(themes.join("mine.json")).unwrap();
+        wait_for_theme(Theme::DEFAULT, cx);
         daemon.shutdown();
     }
 }

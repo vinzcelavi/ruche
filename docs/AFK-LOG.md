@@ -360,12 +360,28 @@
   rewriting the file: sidebar width, UI and buffer font sizes and the light
   theme arrive, the terminal gets fewer columns, and a broken file falls back
   to the defaults without stopping the app.
+- **M7 themes — done, not checked visually.** `src/theme.rs`,
+  `src/app/mod.rs`, `src/app/workspace.rs`. `Theme::resolve(settings,
+  system appearance, themes dir)` picks the light or dark name ("system"
+  from the window's appearance, observed for changes) and looks it up in the
+  user's theme files, then in the built-in family; an unknown name gives the
+  default theme and a line on stderr. Loading a theme no longer fails on a
+  missing key (see "To validate"). Tests: fallbacks on a five-key theme with
+  a comment and trailing commas, mode resolution, user directory lookup with
+  a broken file beside, override of a built-in name, missing directory; a
+  GPUI test dropping a theme file while the app runs, then removing it. The
+  switch of macOS between light and dark is wired but not exercised by a
+  test.
 
 ### To validate
 
-- Theme keys are all required: a theme file missing one of the keys Ruche reads
-  is rejected. Alternative: per-key fallbacks so that sparse third-party themes
-  still load (matters for M7, extra themes).
+- Theme keys: only `background` and `text` are required (changed with M7;
+  everything was required at first). Missing keys fall back to neighbors:
+  panel and title bar to the background, borders and hovers to faded text,
+  terminal colors to the editor ones, ANSI colors to xterm's, bright and dim
+  variants to their base color, cursor to the text color. A sparse
+  third-party Zed theme therefore loads, but may look plainer than in Zed,
+  which has richer defaults.
 - `RUCHE_CONFIG_DIR` overrides `~/.config/ruche` (not in the brief). Added so
   that AFK trial runs and tests never write in the real home. Alternative: no
   override, tests only go through `load_from(path)`.
@@ -511,3 +527,9 @@
 - Reloaded live: theme, fonts and sizes, sidebar width, `option_as_meta`.
   Read at the next use, by the daemon: shell, `new_tab.*`, scrollback (new
   tabs only).
+- Extra themes: `*.json` in `themes/` next to `settings.json` (so
+  `~/.config/ruche/themes/`), read in file name order **before** the built-in
+  family, so a file can replace a built-in theme of the same name. Comments
+  and trailing commas are accepted. The directory is watched like the
+  settings (name, size, date of each file).
+- `theme.mode: "system"` follows the window's macOS appearance, live.

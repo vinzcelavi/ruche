@@ -8,7 +8,7 @@ mod terminal_view;
 mod workspace;
 
 use gpui::{
-    App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions,
+    App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
 };
 use workspace::Workspace;
@@ -16,9 +16,22 @@ use workspace::Workspace;
 use crate::daemon::DaemonConfig;
 use crate::fonts;
 use crate::settings::Settings;
-use crate::theme::{BackgroundAppearance, Theme};
+use crate::theme::{Appearance, BackgroundAppearance, Theme};
 
 actions!(ruche, [Quit]);
+
+/// macOS's light or dark appearance, in the theme's terms.
+fn system_appearance(appearance: WindowAppearance) -> Appearance {
+    match appearance {
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Appearance::Light,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
+    }
+}
+
+/// Where extra themes live: `themes/` next to the settings file.
+fn themes_dir(settings_path: &std::path::Path) -> std::path::PathBuf {
+    settings_path.with_file_name("themes")
+}
 
 /// How the window is composited for a theme.
 fn window_background(theme: &Theme) -> WindowBackgroundAppearance {
@@ -86,7 +99,11 @@ pub fn run() {
             eprintln!("ruche: cannot register the embedded fonts: {error}");
         }
         let settings = Settings::load();
-        let theme = Theme::for_settings(&settings);
+        let theme = Theme::resolve(
+            &settings,
+            system_appearance(cx.window_appearance()),
+            &themes_dir(&Settings::default_path()),
+        );
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         bind_keys(cx);

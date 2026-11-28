@@ -4,6 +4,8 @@
 //! family holding several themes, each with a flat `style` map. Only the keys
 //! Ruche uses are read; everything else (syntax, players, editor) is ignored.
 
+use std::path::{Path, PathBuf};
+
 use gpui::Rgba;
 use serde_json::Value;
 
@@ -119,59 +121,121 @@ impl Theme {
     /// The theme used when the settings name one that does not exist.
     pub const DEFAULT: &str = "Catppuccin Mocha (Blue Blur+)";
 
-    /// The theme the settings ask for. An unknown name falls back to the
-    /// built-in default, with a word on stderr.
-    pub fn for_settings(settings: &Settings) -> Theme {
-        // "system" follows the macOS appearance from M7's second item on;
-        // dark until then.
-        let name = match settings.theme.mode {
-            ThemeMode::Light => &settings.theme.light,
-            ThemeMode::Dark | ThemeMode::System => &settings.theme.dark,
+    /// The theme the settings ask for: the light or dark one, "system"
+    /// following `system`. Themes in `themes_dir` come before the built-in
+    /// ones, so a file can also replace a built-in theme. An unknown name
+    /// falls back to the built-in default, with a word on stderr.
+    pub fn resolve(settings: &Settings, system: Appearance, themes_dir: &Path) -> Theme {
+        let light = match settings.theme.mode {
+            ThemeMode::Light => true,
+            ThemeMode::Dark => false,
+            ThemeMode::System => system == Appearance::Light,
         };
-        Theme::builtin(name).unwrap_or_else(|error| {
-            eprintln!("ruche: {error}; using the default theme");
+        let name = if light {
+            &settings.theme.light
+        } else {
+            &settings.theme.dark
+        };
+        Theme::find(name, themes_dir).unwrap_or_else(|| {
+            eprintln!("ruche: theme `{name}` not found; using the default theme");
             Theme::builtin(Theme::DEFAULT).expect("the default theme is built in")
         })
     }
 
+    /// Looks for a theme by name in the `*.json` files of `themes_dir`
+    /// (Zed theme families, in file name order), then in the built-in
+    /// family.
+    fn find(name: &str, themes_dir: &Path) -> Option<Theme> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(themes_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .collect();
+        files.sort();
+        for file in files {
+            let loaded = std::fs::read_to_string(&file)
+                .map_err(|error| ThemeError::Invalid(error.to_string()))
+                .and_then(|json| Theme::from_family_json(&json, name));
+            match loaded {
+                Ok(theme) => return Some(theme),
+                Err(ThemeError::NotFound) => {}
+                Err(error) => eprintln!("ruche: {}: {error}", file.display()),
+            }
+        }
+        Theme::builtin(name).ok()
+    }
+
     /// Loads a theme of the built-in family.
-    pub fn builtin(name: &str) -> Result<Theme, String> {
+    pub fn builtin(name: &str) -> Result<Theme, ThemeError> {
         Theme::from_family_json(BUILTIN_FAMILY, name)
     }
 
     /// Picks the theme called `name` in a Zed theme family file.
-    pub fn from_family_json(json: &str, name: &str) -> Result<Theme, String> {
-        let family: Value =
-            serde_json::from_str(json).map_err(|error| format!("invalid theme JSON: {error}"))?;
+    ///
+    /// Only `background` and `text` are required. Zed themes leave out keys
+    /// freely (Zed has its own defaults); each missing key falls back to a
+    /// neighbor: panel and title bar to the background, terminal colors to
+    /// the editor ones, ANSI colors to the xterm palette, bright and dim
+    /// variants to their base color.
+    pub fn from_family_json(json: &str, name: &str) -> Result<Theme, ThemeError> {
+        let family = crate::settings::parse_jsonc(json)
+            .map_err(|error| ThemeError::Invalid(format!("invalid theme JSON: {error}")))?;
         let theme = family["themes"]
             .as_array()
-            .ok_or("theme family has no `themes` array")?
+            .ok_or_else(|| ThemeError::Invalid("no `themes` array".to_string()))?
             .iter()
             .find(|theme| theme["name"] == name)
-            .ok_or_else(|| format!("theme `{name}` not found"))?;
+            .ok_or(ThemeError::NotFound)?;
         let style = &theme["style"];
-        let color = |key: &str| -> Result<Rgba, String> {
-            let hex = style[key]
-                .as_str()
-                .ok_or_else(|| format!("theme `{name}`: missing `{key}`"))?;
-            parse_hex(hex).ok_or_else(|| format!("theme `{name}`: `{key}` is not a color: {hex}"))
+        // A key that is absent or null is `None`; one that is not a color is
+        // an error.
+        let optional = |value: &Value, key: &str| -> Result<Option<Rgba>, ThemeError> {
+            match value.as_str() {
+                None => Ok(None),
+                Some(hex) => parse_hex(hex).map(Some).ok_or_else(|| {
+                    ThemeError::Invalid(format!("theme `{name}`: `{key}` is not a color: {hex}"))
+                }),
+            }
+        };
+        let color = |key: &str| optional(&style[key], key);
+        let required = |key: &str| {
+            color(key)?
+                .ok_or_else(|| ThemeError::Invalid(format!("theme `{name}`: missing `{key}`")))
+        };
+        let faded = |color: Rgba, alpha: f32| Rgba {
+            a: color.a * alpha,
+            ..color
         };
 
-        let player_color = |key: &str| -> Result<Rgba, String> {
-            let hex = style["players"][0][key]
-                .as_str()
-                .ok_or_else(|| format!("theme `{name}`: missing `players[0].{key}`"))?;
-            parse_hex(hex)
-                .ok_or_else(|| format!("theme `{name}`: `players[0].{key}` is not a color: {hex}"))
-        };
+        let background = required("background")?;
+        let text = required("text")?;
+        let text_muted = color("text.muted")?.unwrap_or(text);
+        let text_accent = color("text.accent")?.unwrap_or(text);
+        let border = color("border")?.unwrap_or(faded(text, 0.15));
+        let foreground = color("terminal.foreground")?.unwrap_or(text);
 
         let mut ansi = [Rgba::default(); 16];
         let mut dim_ansi = [Rgba::default(); 8];
         for (index, ansi_name) in ANSI_NAMES.iter().enumerate() {
-            ansi[index] = color(&format!("terminal.ansi.{ansi_name}"))?;
-            ansi[index + 8] = color(&format!("terminal.ansi.bright_{ansi_name}"))?;
-            dim_ansi[index] = color(&format!("terminal.ansi.dim_{ansi_name}"))?;
+            let base = color(&format!("terminal.ansi.{ansi_name}"))?
+                .unwrap_or(gpui::rgb(XTERM_ANSI[index]));
+            ansi[index] = base;
+            ansi[index + 8] = match color(&format!("terminal.ansi.bright_{ansi_name}"))? {
+                Some(bright) => bright,
+                // A theme that sets the base color wants its own shade for
+                // the bright one too; otherwise xterm's.
+                None if style[format!("terminal.ansi.{ansi_name}")].is_string() => base,
+                None => gpui::rgb(XTERM_ANSI[index + 8]),
+            };
+            dim_ansi[index] =
+                color(&format!("terminal.ansi.dim_{ansi_name}"))?.unwrap_or(faded(base, 0.7));
         }
+        let player = &style["players"][0];
 
         Ok(Theme {
             name: name.to_string(),
@@ -184,34 +248,61 @@ impl Theme {
                 Some("transparent") => BackgroundAppearance::Transparent,
                 _ => BackgroundAppearance::Opaque,
             },
-            background: color("background")?,
-            title_bar_background: color("title_bar.background")?,
-            panel_background: color("panel.background")?,
-            border: color("border")?,
-            border_variant: color("border.variant")?,
-            element_hover: color("element.hover")?,
-            element_active: color("element.active")?,
-            element_selected: color("element.selected")?,
-            text: color("text")?,
-            text_muted: color("text.muted")?,
-            text_accent: color("text.accent")?,
-            icon_muted: color("icon.muted")?,
-            warning: color("warning")?,
-            error: color("error")?,
-            success: color("success")?,
+            background,
+            title_bar_background: color("title_bar.background")?.unwrap_or(background),
+            panel_background: color("panel.background")?.unwrap_or(background),
+            border,
+            border_variant: color("border.variant")?.unwrap_or(border),
+            element_hover: color("element.hover")?.unwrap_or(faded(text, 0.08)),
+            element_active: color("element.active")?.unwrap_or(faded(text, 0.14)),
+            element_selected: color("element.selected")?.unwrap_or(faded(text, 0.11)),
+            text,
+            text_muted,
+            text_accent,
+            icon_muted: color("icon.muted")?.unwrap_or(text_muted),
+            warning: color("warning")?.unwrap_or(ansi[3]),
+            error: color("error")?.unwrap_or(ansi[1]),
+            success: color("success")?.unwrap_or(ansi[2]),
             terminal: TerminalColors {
-                background: color("terminal.background")?,
-                foreground: color("terminal.foreground")?,
-                dim_foreground: color("terminal.dim_foreground")?,
-                bright_foreground: color("terminal.bright_foreground")?,
+                background: color("terminal.background")?.unwrap_or(Rgba {
+                    a: 1.0,
+                    ..background
+                }),
+                foreground,
+                dim_foreground: color("terminal.dim_foreground")?.unwrap_or(faded(foreground, 0.7)),
+                bright_foreground: color("terminal.bright_foreground")?.unwrap_or(foreground),
                 ansi,
                 dim_ansi,
-                cursor: player_color("cursor")?,
-                selection: player_color("selection")?,
+                cursor: optional(&player["cursor"], "players[0].cursor")?.unwrap_or(text),
+                selection: optional(&player["selection"], "players[0].selection")?
+                    .unwrap_or(faded(text_accent, 0.3)),
             },
         })
     }
 }
+
+/// Why a theme could not be loaded from a family file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThemeError {
+    /// The file is fine but holds no theme of that name.
+    NotFound,
+    Invalid(String),
+}
+
+impl std::fmt::Display for ThemeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ThemeError::NotFound => write!(formatter, "theme not found"),
+            ThemeError::Invalid(reason) => write!(formatter, "{reason}"),
+        }
+    }
+}
+
+/// The xterm colors for the 16 ANSI slots, used where a theme sets none.
+const XTERM_ANSI: [u32; 16] = [
+    0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5, 0x7f7f7f,
+    0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
+];
 
 /// Parses `#rrggbb` or `#rrggbbaa`.
 fn parse_hex(hex: &str) -> Option<Rgba> {
@@ -277,9 +368,143 @@ mod tests {
 
     #[test]
     fn unknown_theme_and_bad_colors_are_errors() {
-        assert!(Theme::builtin("Nope").is_err());
+        assert_eq!(Theme::builtin("Nope"), Err(ThemeError::NotFound));
         assert_eq!(parse_hex("#fff"), None);
         assert_eq!(parse_hex("1e1e2e"), None);
         assert_eq!(parse_hex("#zzzzzz"), None);
+        assert!(matches!(
+            Theme::from_family_json("{ nope", "x"),
+            Err(ThemeError::Invalid(_))
+        ));
+        let bad_color = r##"{ "themes": [{ "name": "x", "style": { "background": "#000000", "text": "red" } }] }"##;
+        assert!(matches!(
+            Theme::from_family_json(bad_color, "x"),
+            Err(ThemeError::Invalid(_))
+        ));
+        let no_text = r##"{ "themes": [{ "name": "x", "style": { "background": "#000000" } }] }"##;
+        assert!(matches!(
+            Theme::from_family_json(no_text, "x"),
+            Err(ThemeError::Invalid(_))
+        ));
+    }
+
+    /// A theme as sparse as third-party Zed themes can be, with a comment
+    /// and a trailing comma as hand-edited files have.
+    const SPARSE_FAMILY: &str = r##"{
+        // A family with one theme.
+        "name": "Sparse",
+        "themes": [{
+            "name": "Sparse Light",
+            "appearance": "light",
+            "style": {
+                "background": "#fafafaee",
+                "text": "#202020",
+                "text.accent": "#0055cc",
+                "border": null,
+                "terminal.ansi.red": "#aa0000",
+            },
+        }],
+    }"##;
+
+    #[test]
+    fn missing_keys_fall_back_to_neighbors() {
+        let theme = Theme::from_family_json(SPARSE_FAMILY, "Sparse Light").unwrap();
+        assert_eq!(theme.appearance, Appearance::Light);
+        assert_eq!(theme.background_appearance, BackgroundAppearance::Opaque);
+        assert_eq!(theme.panel_background, theme.background);
+        assert_eq!(theme.title_bar_background, theme.background);
+        assert_eq!(theme.text_muted, theme.text);
+        assert_eq!(
+            theme.border,
+            Rgba {
+                a: 0.15,
+                ..theme.text
+            }
+        );
+        // The terminal is opaque even under a translucent window background.
+        assert_eq!(theme.terminal.background, gpui::rgb(0xfafafa));
+        assert_eq!(theme.terminal.foreground, theme.text);
+        assert_eq!(theme.terminal.cursor, theme.text);
+        assert_eq!(
+            theme.terminal.selection,
+            Rgba {
+                a: 0.3,
+                ..theme.text_accent
+            }
+        );
+        // The one ANSI color set carries to its bright variant; the others
+        // are xterm's.
+        assert_eq!(theme.terminal.ansi[1], gpui::rgb(0xaa0000));
+        assert_eq!(theme.terminal.ansi[9], gpui::rgb(0xaa0000));
+        assert_eq!(theme.terminal.ansi[2], gpui::rgb(0x00cd00));
+        assert_eq!(theme.terminal.ansi[10], gpui::rgb(0x00ff00));
+        assert_eq!(theme.error, theme.terminal.ansi[1]);
+        assert!(theme.terminal.dim_ansi[1].a < 1.0);
+    }
+
+    fn themes_dir(name: &str) -> PathBuf {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp"))
+            .join(format!("themes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_mode_picks_light_or_dark_and_system_follows_macos() {
+        let dir = themes_dir("mode");
+        let mut settings = Settings::default();
+        let resolve = |settings: &Settings, system| Theme::resolve(settings, system, &dir).name;
+        assert_eq!(
+            resolve(&settings, Appearance::Light),
+            "Catppuccin Mocha (Blue Blur+)"
+        );
+        settings.theme.mode = ThemeMode::Light;
+        assert_eq!(
+            resolve(&settings, Appearance::Dark),
+            "Catppuccin Latte (Blue Blur+)"
+        );
+        settings.theme.mode = ThemeMode::System;
+        assert_eq!(
+            resolve(&settings, Appearance::Dark),
+            "Catppuccin Mocha (Blue Blur+)"
+        );
+        assert_eq!(
+            resolve(&settings, Appearance::Light),
+            "Catppuccin Latte (Blue Blur+)"
+        );
+        // A name nobody knows: the default.
+        settings.theme.dark = "Nope".to_string();
+        assert_eq!(resolve(&settings, Appearance::Dark), Theme::DEFAULT);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn themes_in_the_user_directory_are_found_first() {
+        let dir = themes_dir("extra");
+        std::fs::write(dir.join("sparse.json"), SPARSE_FAMILY).unwrap();
+        std::fs::write(dir.join("broken.json"), "{ not a theme").unwrap();
+        std::fs::write(dir.join("notes.txt"), "not even json").unwrap();
+        let mut settings = Settings::default();
+        settings.theme.mode = ThemeMode::Light;
+        settings.theme.light = "Sparse Light".to_string();
+        let theme = Theme::resolve(&settings, Appearance::Dark, &dir);
+        assert_eq!(
+            (theme.name.as_str(), theme.text),
+            ("Sparse Light", gpui::rgb(0x202020))
+        );
+
+        // A file may replace a built-in theme.
+        let replacement = SPARSE_FAMILY.replace("Sparse Light", "Catppuccin Latte (Blue Blur+)");
+        std::fs::write(dir.join("a-override.json"), replacement).unwrap();
+        settings.theme.light = "Catppuccin Latte (Blue Blur+)".to_string();
+        assert_eq!(
+            Theme::resolve(&settings, Appearance::Dark, &dir).text,
+            gpui::rgb(0x202020)
+        );
+        // A directory that does not exist is just empty.
+        let theme = Theme::resolve(&settings, Appearance::Dark, &dir.join("missing"));
+        assert_ne!(theme.text, gpui::rgb(0x202020));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
