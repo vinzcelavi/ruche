@@ -144,6 +144,19 @@
   count differs from the last one sent, so the first paint after attaching
   always announces the size. Tests: the cell count, silence on a repaint at
   the same size, a new `Resize` after the window is resized.
+- **M2 wheel, mouse, selection, copy — done.** `src/mouse.rs`,
+  `src/selection.rs`, `src/app/terminal_view.rs`, `src/app/mod.rs`,
+  `src/protocol.rs` (`Line.wrapped`), `src/daemon/screen.rs`, and the test
+  fixtures of `src/spans.rs` / `src/screen.rs`. Wheel: whole lines
+  (fractions accumulate) go to `Scroll`; on the alternate screen with
+  alternate scroll they become arrow keys; a program tracking the mouse gets
+  wheel reports. Mouse reports: SGR and legacy encodings, press / release /
+  drag / motion according to the modes, one report per cell crossed. Selection
+  by drag, double click (word, extends by words) and triple click (line),
+  painted with `players[0].selection`; `cmd-c` copies, joining soft-wrapped
+  rows without a line break (the daemon now flags them). Tests: 3 on
+  selection text, 3 on mouse encoding, 5 GPUI tests simulating drags, clicks,
+  wheel and `cmd-c`.
 
 ### To validate
 
@@ -189,3 +202,10 @@
 - Extra key conventions not listed in the TODO: shift-enter sends a line feed
   (new line without submitting in Claude Code), cmd-left / cmd-right send
   ctrl-a / ctrl-e, cmd-backspace sends ctrl-u.
+- Selection lives in the client, on the visible rows only (the brief allows
+  it). Consequences: it is dropped as soon as the selected text scrolls or is
+  rewritten, so selecting while a program is printing is hard, and a drag
+  cannot extend past the viewport. Alternative for later: selection kept by
+  the daemon in the `Term`, which follows the scrollback.
+- Shift held forces a local selection when a program tracks the mouse; no
+  copy-on-select; right and middle clicks do nothing outside mouse tracking.

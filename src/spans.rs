@@ -142,6 +142,7 @@ mod tests {
             ..Cell::default()
         };
         let line = Line {
+            wrapped: false,
             cells: vec![
                 cell('a'),
                 cell('b'),
@@ -181,6 +182,7 @@ mod tests {
             ..Cell::default()
         };
         let line = Line {
+            wrapped: false,
             cells: vec![
                 cell('a'),
                 wide,
@@ -229,6 +231,7 @@ mod tests {
             ..Cell::default()
         };
         let line = Line {
+            wrapped: false,
             cells: vec![cell('a'), on_blue.clone(), blank_on_blue, on_blue, inverse],
         };
         let (backgrounds, texts) = layout_line(&line, &colors);
@@ -277,6 +280,7 @@ mod tests {
         assert_eq!(cell_colors(&hidden, &colors).0, colors.background);
 
         let line = Line {
+            wrapped: false,
             cells: vec![underlined_blank, bold_italic],
         };
         let (_, texts) = layout_line(&line, &colors);

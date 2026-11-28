@@ -127,6 +127,9 @@ pub struct Frame {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
     pub cells: Vec<Cell>,
+    /// The row continues on the next one (soft wrap), so copying both must
+    /// not insert a line break.
+    pub wrapped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,6 +263,7 @@ mod tests {
             lines: vec![(
                 3,
                 Line {
+                    wrapped: false,
                     cells: vec![
                         Cell {
                             c: 'é',

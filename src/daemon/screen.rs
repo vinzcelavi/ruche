@@ -25,7 +25,12 @@ pub fn frame<T>(term: &Term<T>, rows: Option<&[usize]>) -> Frame {
         while cells.last() == Some(&blank) {
             cells.pop();
         }
-        (row as u16, Line { cells })
+        // The terminal marks a soft-wrapped row on its last cell.
+        let wrapped = term.columns() > 0
+            && grid_line[Column(term.columns() - 1)]
+                .flags
+                .contains(Flags::WRAPLINE);
+        (row as u16, Line { cells, wrapped })
     };
     let lines = match rows {
         Some(rows) => rows
@@ -229,6 +234,15 @@ mod tests {
                 shape: CursorShape::Block
             })
         );
+    }
+
+    #[test]
+    fn soft_wrapped_rows_are_marked() {
+        let term = term(b"0123456789abc\r\nshort");
+        let frame = frame(&term, None);
+        assert!(frame.lines[0].1.wrapped);
+        assert!(!frame.lines[1].1.wrapped);
+        assert!(!frame.lines[2].1.wrapped);
     }
 
     #[test]

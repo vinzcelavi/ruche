@@ -51,6 +51,7 @@ mod tests {
 
     fn line(text: &str) -> Line {
         Line {
+            wrapped: false,
             cells: text
                 .chars()
                 .map(|c| Cell {

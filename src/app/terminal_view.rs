@@ -4,20 +4,22 @@ use std::ops::Range;
 
 use gpui::{
     App, Bounds, ContentMask, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, Font, FontStyle, FontWeight, KeyDownEvent, Pixels, SharedString,
+    FocusHandle, Focusable, Font, FontStyle, FontWeight, KeyDownEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, SharedString,
     StrikethroughStyle, TextRun, UTF16Selection, UnderlineStyle, Window, actions, canvas, div,
     fill, font, outline, point, prelude::*, px, size,
 };
 
 use crate::keys::{encode_keystroke, encode_paste};
-
+use crate::mouse::{Button, MouseAction, MouseModifiers, encode_mouse, reports_mouse};
 use crate::protocol::{ClientMessage, Cursor, CursorShape, Frame, Line, SessionId};
 use crate::screen::Screen;
+use crate::selection::{CellPoint, Granularity, Selection};
 use crate::settings::Settings;
 use crate::spans::{TextSpan, TextStyle, layout_line};
 use crate::theme::{TerminalColors, Theme};
 
-actions!(terminal, [Paste, Clear]);
+actions!(terminal, [Copy, Paste, Clear]);
 
 /// The key context terminal shortcuts are bound in.
 pub const KEY_CONTEXT: &str = "Terminal";
@@ -85,6 +87,13 @@ pub struct TerminalView {
     layout: Option<(Bounds<Pixels>, CellMetrics)>,
     /// The grid size the daemon was last told about.
     sent_size: Option<(u16, u16)>,
+    selection: Option<Selection>,
+    /// Where the left button went down, while a selection drag is possible.
+    drag_origin: Option<CellPoint>,
+    /// The last cell reported to a program tracking the mouse.
+    reported_cell: Option<CellPoint>,
+    /// Wheel movement not yet turned into whole lines.
+    scroll_remainder: f32,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -107,6 +116,10 @@ impl TerminalView {
             marked_text: None,
             layout: None,
             sent_size: None,
+            selection: None,
+            drag_origin: None,
+            reported_cell: None,
+            scroll_remainder: 0.0,
         }
     }
 
@@ -116,8 +129,211 @@ impl TerminalView {
 
     /// Applies a `Snapshot` or an `Update` from the daemon.
     pub fn apply(&mut self, frame: Frame, cx: &mut Context<Self>) {
+        if self.selection_is_stale(&frame) {
+            self.selection = None;
+            self.drag_origin = None;
+        }
         self.screen.apply(frame);
         cx.notify();
+    }
+
+    /// Whether `frame` moves or rewrites what the selection covers. The
+    /// selection lives on the rows the client holds, so it cannot follow text
+    /// that scrolls.
+    fn selection_is_stale(&self, frame: &Frame) -> bool {
+        let Some(selection) = &self.selection else {
+            return false;
+        };
+        let screen = &self.screen;
+        if (frame.cols, frame.rows, frame.display_offset)
+            != (screen.cols, screen.rows, screen.display_offset)
+        {
+            return true;
+        }
+        let (start, end) = selection.range(&screen.lines, screen.cols as usize);
+        frame.lines.iter().any(|(row, line)| {
+            let row = *row as usize;
+            (start.row..=end.row).contains(&row) && screen.lines.get(row) != Some(line)
+        })
+    }
+
+    /// The cell under a window position, clamped to the grid.
+    fn cell_at(&self, position: gpui::Point<Pixels>) -> Option<CellPoint> {
+        let (bounds, metrics) = self.layout?;
+        let clamp = |offset: Pixels, cell: Pixels, count: u16| {
+            ((offset / cell).floor().max(0.0) as usize).min(count.saturating_sub(1) as usize)
+        };
+        Some(CellPoint {
+            row: clamp(
+                position.y - bounds.origin.y,
+                metrics.height,
+                self.screen.rows,
+            ),
+            column: clamp(
+                position.x - bounds.origin.x,
+                metrics.width,
+                self.screen.cols,
+            ),
+        })
+    }
+
+    /// Whether mouse events go to the program rather than to the selection.
+    /// Holding shift always keeps them for the selection.
+    fn mouse_goes_to_program(&self, modifiers: &Modifiers) -> bool {
+        reports_mouse(&self.screen.mode) && !modifiers.shift
+    }
+
+    fn report_mouse(
+        &mut self,
+        action: MouseAction,
+        cell: CellPoint,
+        modifiers: &Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let modifiers = MouseModifiers {
+            shift: false,
+            alt: modifiers.alt,
+            control: modifiers.control,
+        };
+        let report = encode_mouse(action, cell.column, cell.row, modifiers, &self.screen.mode);
+        if let Some(bytes) = report {
+            self.input(bytes, cx);
+        }
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle);
+        let (Some(cell), Some(button)) = (self.cell_at(event.position), button(event.button))
+        else {
+            return;
+        };
+        if self.mouse_goes_to_program(&event.modifiers) {
+            self.reported_cell = Some(cell);
+            self.report_mouse(MouseAction::Press(button), cell, &event.modifiers, cx);
+            return;
+        }
+        if button != Button::Left {
+            return;
+        }
+        // One click arms a drag, two select a word, three a line.
+        self.drag_origin = Some(cell);
+        self.selection = match event.click_count {
+            0 | 1 => None,
+            2 => Some(Selection::new(cell, Granularity::Word)),
+            _ => Some(Selection::new(cell, Granularity::Line)),
+        };
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(cell) = self.cell_at(event.position) else {
+            return;
+        };
+        if self.mouse_goes_to_program(&event.modifiers) {
+            // Programs want one report per cell crossed, not per pixel.
+            if self.reported_cell != Some(cell) {
+                self.reported_cell = Some(cell);
+                let held = event.pressed_button.and_then(button);
+                self.report_mouse(MouseAction::Move(held), cell, &event.modifiers, cx);
+            }
+            return;
+        }
+        let Some(origin) = self.drag_origin else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag_origin = None;
+            return;
+        }
+        match &mut self.selection {
+            Some(selection) => selection.head = cell,
+            None if cell != origin => {
+                self.selection = Some(Selection {
+                    anchor: origin,
+                    head: cell,
+                    granularity: Granularity::Cell,
+                });
+            }
+            None => return,
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.drag_origin = None;
+        let (Some(cell), Some(button)) = (self.cell_at(event.position), button(event.button))
+        else {
+            return;
+        };
+        if self.mouse_goes_to_program(&event.modifiers) {
+            self.report_mouse(MouseAction::Release(button), cell, &event.modifiers, cx);
+        }
+    }
+
+    /// The wheel scrolls the history, unless the program tracks the mouse
+    /// (it gets wheel reports) or sits on the alternate screen (it gets arrow
+    /// keys, as there is no history to scroll there).
+    fn on_scroll_wheel(
+        &mut self,
+        event: &ScrollWheelEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, metrics)) = self.layout else {
+            return;
+        };
+        let delta = event.delta.pixel_delta(metrics.height).y / metrics.height;
+        self.scroll_remainder += delta;
+        let lines = self.scroll_remainder.trunc();
+        if lines == 0.0 {
+            return;
+        }
+        self.scroll_remainder -= lines;
+        let (lines, count) = (lines as i32, lines.abs() as usize);
+        let mode = self.screen.mode;
+
+        if self.mouse_goes_to_program(&event.modifiers) {
+            let Some(cell) = self.cell_at(event.position) else {
+                return;
+            };
+            let action = if lines > 0 {
+                MouseAction::WheelUp
+            } else {
+                MouseAction::WheelDown
+            };
+            for _ in 0..count {
+                self.report_mouse(action, cell, &event.modifiers, cx);
+            }
+        } else if mode.alt_screen {
+            if mode.alternate_scroll {
+                let arrow = match (lines > 0, mode.app_cursor) {
+                    (true, false) => "\x1b[A",
+                    (true, true) => "\x1bOA",
+                    (false, false) => "\x1b[B",
+                    (false, true) => "\x1bOB",
+                };
+                self.input(arrow.repeat(count).into_bytes(), cx);
+            }
+        } else {
+            cx.emit(TerminalEvent::Request(ClientMessage::Scroll {
+                id: self.session,
+                delta: lines,
+            }));
+        }
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(selection) = &self.selection {
+            let text = selection.text(&self.screen.lines, self.screen.cols as usize);
+            if !text.is_empty() {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+        }
     }
 
     /// Records where the grid is painted and tells the daemon when the number
@@ -171,6 +387,15 @@ impl TerminalView {
         cx.emit(TerminalEvent::Request(ClientMessage::Clear {
             id: self.session,
         }));
+    }
+}
+
+fn button(button: MouseButton) -> Option<Button> {
+    match button {
+        MouseButton::Left => Some(Button::Left),
+        MouseButton::Middle => Some(Button::Middle),
+        MouseButton::Right => Some(Button::Right),
+        MouseButton::Navigate(_) => None,
     }
 }
 
@@ -276,6 +501,8 @@ impl Render for TerminalView {
             lines: self.screen.lines.clone(),
             cursor: self.screen.cursor,
             marked_text: self.marked_text.clone(),
+            selection: self.selection,
+            cols: self.screen.cols as usize,
             colors: self.colors.clone(),
             font: self.font.clone(),
             font_size: self.font_size,
@@ -289,6 +516,16 @@ impl Render for TerminalView {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::clear))
             .child(
@@ -319,6 +556,8 @@ struct Grid {
     lines: Vec<Line>,
     cursor: Option<Cursor>,
     marked_text: Option<String>,
+    selection: Option<Selection>,
+    cols: usize,
     colors: TerminalColors,
     font: Font,
     font_size: Pixels,
@@ -347,6 +586,16 @@ impl Grid {
                     window.paint_quad(fill(
                         Bounds::new(cell_origin(row, span.start), size(width, metrics.height)),
                         span.color,
+                    ));
+                }
+                let selected = self
+                    .selection
+                    .and_then(|selection| selection.columns_on_row(row, &self.lines, self.cols));
+                if let Some(columns) = selected {
+                    let width = metrics.width * columns.len() as f32;
+                    window.paint_quad(fill(
+                        Bounds::new(cell_origin(row, columns.start), size(width, metrics.height)),
+                        self.colors.selection,
                     ));
                 }
                 for span in &texts {
@@ -497,7 +746,10 @@ mod tests {
     use crate::protocol::{Cell, Color, flags};
 
     fn line(cells: Vec<Cell>) -> Line {
-        Line { cells }
+        Line {
+            cells,
+            wrapped: false,
+        }
     }
 
     /// A focused view in a test window, and the requests it emits.
@@ -515,6 +767,7 @@ mod tests {
         let sink = requests.clone();
         cx.update(|window, cx| {
             cx.bind_keys([
+                gpui::KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-v", Paste, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-k", Clear, Some(KEY_CONTEXT)),
             ]);
@@ -576,6 +829,265 @@ mod tests {
                 ClientMessage::Clear { id: 7 }
             ]
         );
+    }
+
+    fn text_line(text: &str) -> Line {
+        line(
+            text.chars()
+                .map(|c| Cell {
+                    c,
+                    ..Cell::default()
+                })
+                .collect(),
+        )
+    }
+
+    /// A 20x3 screen showing three rows of text.
+    fn show_text(
+        view: &gpui::Entity<TerminalView>,
+        mode: crate::protocol::Mode,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let frame = Frame {
+            cols: 20,
+            rows: 3,
+            lines: vec![
+                (0, text_line("hello brave world")),
+                (1, text_line("second row")),
+                (2, text_line("third row")),
+            ],
+            mode,
+            ..Frame::default()
+        };
+        view.update(cx, |view, cx| view.apply(frame, cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    /// The middle of a cell, in window coordinates.
+    fn cell_center(
+        view: &gpui::Entity<TerminalView>,
+        row: usize,
+        column: usize,
+        cx: &gpui::VisualTestContext,
+    ) -> gpui::Point<Pixels> {
+        view.read_with(cx, |view, _| {
+            let (bounds, metrics) = view.layout.unwrap();
+            point(
+                bounds.origin.x + metrics.width * (column as f32 + 0.5),
+                bounds.origin.y + metrics.height * (row as f32 + 0.5),
+            )
+        })
+    }
+
+    fn selected_text(
+        view: &gpui::Entity<TerminalView>,
+        cx: &gpui::VisualTestContext,
+    ) -> Option<String> {
+        view.read_with(cx, |view, _| {
+            view.selection
+                .map(|selection| selection.text(&view.screen.lines, view.screen.cols as usize))
+        })
+    }
+
+    #[gpui::test]
+    fn dragging_selects_and_cmd_c_copies(cx: &mut TestAppContext) {
+        let (view, requests, cx) = focused_view(cx);
+        show_text(&view, Default::default(), cx);
+        requests.take();
+        let none = Modifiers::none();
+
+        // A plain click selects nothing.
+        let start = cell_center(&view, 0, 6, cx);
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_up(start, MouseButton::Left, none);
+        assert_eq!(selected_text(&view, cx), None);
+
+        // Press, drag across two rows, release.
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(cell_center(&view, 1, 5, cx), MouseButton::Left, none);
+        cx.simulate_mouse_up(cell_center(&view, 1, 5, cx), MouseButton::Left, none);
+        assert_eq!(
+            selected_text(&view, cx).as_deref(),
+            Some("brave world\nsecond")
+        );
+        cx.update(|window, cx| window.draw(cx).clear());
+        // Moving without the button held changes nothing.
+        cx.simulate_mouse_move(cell_center(&view, 2, 2, cx), None, none);
+        assert_eq!(
+            selected_text(&view, cx).as_deref(),
+            Some("brave world\nsecond")
+        );
+
+        cx.simulate_keystrokes("cmd-c");
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(clipboard.as_deref(), Some("brave world\nsecond"));
+        // Selecting never talks to the session.
+        assert!(requests.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn double_and_triple_clicks_select_words_and_lines(cx: &mut TestAppContext) {
+        let (view, _, cx) = focused_view(cx);
+        show_text(&view, Default::default(), cx);
+        let click = |count: usize, position| MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count: count,
+            first_mouse: false,
+        };
+        let on_brave = cell_center(&view, 0, 8, cx);
+        cx.simulate_event(click(2, on_brave));
+        assert_eq!(selected_text(&view, cx).as_deref(), Some("brave"));
+        // Dragging after the double click extends by whole words.
+        cx.simulate_mouse_move(
+            cell_center(&view, 1, 8, cx),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert_eq!(
+            selected_text(&view, cx).as_deref(),
+            Some("brave world\nsecond row")
+        );
+        cx.simulate_mouse_up(on_brave, MouseButton::Left, Modifiers::none());
+
+        cx.simulate_event(click(3, cell_center(&view, 2, 1, cx)));
+        assert_eq!(selected_text(&view, cx).as_deref(), Some("third row"));
+    }
+
+    #[gpui::test]
+    fn the_selection_drops_when_its_text_changes(cx: &mut TestAppContext) {
+        let (view, _, cx) = focused_view(cx);
+        show_text(&view, Default::default(), cx);
+        let select_first_row = |view: &mut TerminalView| {
+            view.selection = Some(Selection::new(
+                CellPoint { row: 0, column: 0 },
+                Granularity::Line,
+            ));
+        };
+        let update = |row: u16, text: &str, display_offset: u32| Frame {
+            cols: 20,
+            rows: 3,
+            lines: vec![(row, text_line(text))],
+            display_offset,
+            ..Frame::default()
+        };
+        view.update(cx, |view, cx| {
+            select_first_row(view);
+            // Another row changes, or the same row is sent again unchanged.
+            view.apply(update(2, "new third row", 0), cx);
+            view.apply(update(0, "hello brave world", 0), cx);
+            assert!(view.selection.is_some());
+            // The selected row is rewritten.
+            view.apply(update(0, "something else", 0), cx);
+            assert!(view.selection.is_none());
+
+            select_first_row(view);
+            // The viewport scrolls.
+            view.apply(update(2, "new third row", 4), cx);
+            assert!(view.selection.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn the_wheel_scrolls_history_or_talks_to_the_program(cx: &mut TestAppContext) {
+        use crate::protocol::Mode;
+        let (view, requests, cx) = focused_view(cx);
+        let wheel = |lines: f32, position| ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Lines(point(0.0, lines)),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+        };
+
+        show_text(&view, Mode::default(), cx);
+        requests.take();
+        let position = cell_center(&view, 1, 3, cx);
+        cx.simulate_event(wheel(3.0, position));
+        cx.simulate_event(wheel(-1.0, position));
+        // Fractions add up to whole lines.
+        cx.simulate_event(wheel(0.5, position));
+        cx.simulate_event(wheel(0.5, position));
+        assert_eq!(
+            requests.take(),
+            [
+                ClientMessage::Scroll { id: 7, delta: 3 },
+                ClientMessage::Scroll { id: 7, delta: -1 },
+                ClientMessage::Scroll { id: 7, delta: 1 },
+            ]
+        );
+
+        // A full-screen program without mouse tracking gets arrow keys.
+        show_text(
+            &view,
+            Mode {
+                alt_screen: true,
+                alternate_scroll: true,
+                ..Mode::default()
+            },
+            cx,
+        );
+        cx.simulate_event(wheel(2.0, position));
+        assert_eq!(requests.take(), [input("\x1b[A\x1b[A")]);
+
+        // A program tracking the mouse gets wheel reports at the pointer.
+        show_text(
+            &view,
+            Mode {
+                mouse_report_click: true,
+                sgr_mouse: true,
+                ..Mode::default()
+            },
+            cx,
+        );
+        cx.simulate_event(wheel(-2.0, position));
+        assert_eq!(
+            requests.take(),
+            [input("\x1b[<65;4;2M"), input("\x1b[<65;4;2M")]
+        );
+    }
+
+    #[gpui::test]
+    fn mouse_tracking_programs_get_reports_instead_of_a_selection(cx: &mut TestAppContext) {
+        use crate::protocol::Mode;
+        let (view, requests, cx) = focused_view(cx);
+        show_text(
+            &view,
+            Mode {
+                mouse_drag: true,
+                sgr_mouse: true,
+                ..Mode::default()
+            },
+            cx,
+        );
+        requests.take();
+        let none = Modifiers::none();
+        let (from, to) = (cell_center(&view, 0, 0, cx), cell_center(&view, 1, 2, cx));
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        // Still in the same cell: no second report.
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        assert_eq!(
+            requests.take(),
+            [
+                input("\x1b[<0;1;1M"),
+                input("\x1b[<32;3;2M"),
+                input("\x1b[<0;3;2m")
+            ]
+        );
+        assert_eq!(selected_text(&view, cx), None);
+
+        // Shift takes the mouse back for selecting.
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        };
+        cx.simulate_mouse_down(from, MouseButton::Left, shift);
+        cx.simulate_mouse_move(cell_center(&view, 0, 4, cx), MouseButton::Left, shift);
+        cx.simulate_mouse_up(to, MouseButton::Left, shift);
+        assert_eq!(selected_text(&view, cx).as_deref(), Some("hello"));
+        assert!(requests.borrow().is_empty());
     }
 
     #[test]

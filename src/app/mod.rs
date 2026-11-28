@@ -62,6 +62,11 @@ pub fn run() {
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new(
+                "cmd-c",
+                terminal_view::Copy,
+                Some(terminal_view::KEY_CONTEXT),
+            ),
+            KeyBinding::new(
                 "cmd-v",
                 terminal_view::Paste,
                 Some(terminal_view::KEY_CONTEXT),

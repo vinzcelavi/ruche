@@ -26,7 +26,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 - [x] Render the attached session's lines: cell grid in Lilex at `buffer_font_size`, 16 ANSI + 256 + truecolor, bold/italic/underline/inverse/dim, wide chars, cursor shapes, blinking optional (done in AFK — `src/app/terminal_view.rs`, `src/spans.rs`; not checked visually)
 - [x] Keyboard input → bytes (honor app cursor mode, alt as meta, `cmd-c` / `cmd-v` with bracketed paste, `cmd-k` clears); IME composition if cheap, otherwise log it as later (done in AFK — `src/keys.rs`, input handler with dead keys / IME; `cmd-c` comes with selection)
 - [x] Resize on window/layout change → `Resize` with the cell metrics (done in AFK — computed at prepaint, sent only when cols or rows change)
-- [ ] Scroll wheel → scrollback (or mouse reporting when the app asked for it); mouse selection, double-click word, triple-click line; copy
+- [x] Scroll wheel → scrollback (or mouse reporting when the app asked for it); mouse selection, double-click word, triple-click line; copy (done in AFK — `src/mouse.rs`, `src/selection.rs`, handlers in the terminal view)
 - [ ] Visual check: screenshot the window if possible (`screencapture -l <window id>`), save it in `docs/`; otherwise write "not checked visually" in the log
 
 ## M3 — Sidebar and tabs
