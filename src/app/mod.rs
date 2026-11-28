@@ -10,6 +10,7 @@ use gpui::{
 };
 use workspace::Workspace;
 
+use crate::daemon::DaemonConfig;
 use crate::fonts;
 use crate::settings::{Settings, ThemeMode};
 use crate::theme::{BackgroundAppearance, Theme};
@@ -91,7 +92,7 @@ pub fn run() {
 
         let options = window_options(&theme, cx);
         cx.open_window(options, |window, cx| {
-            cx.new(|cx| Workspace::new(settings, theme, window, cx))
+            cx.new(|cx| Workspace::new(settings, theme, DaemonConfig::from_env(), window, cx))
         })
         .expect("the main window opens");
         cx.activate(true);

@@ -27,7 +27,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 - [x] Keyboard input → bytes (honor app cursor mode, alt as meta, `cmd-c` / `cmd-v` with bracketed paste, `cmd-k` clears); IME composition if cheap, otherwise log it as later (done in AFK — `src/keys.rs`, input handler with dead keys / IME; `cmd-c` comes with selection)
 - [x] Resize on window/layout change → `Resize` with the cell metrics (done in AFK — computed at prepaint, sent only when cols or rows change)
 - [x] Scroll wheel → scrollback (or mouse reporting when the app asked for it); mouse selection, double-click word, triple-click line; copy (done in AFK — `src/mouse.rs`, `src/selection.rs`, handlers in the terminal view)
-- [ ] Visual check: screenshot the window if possible (`screencapture -l <window id>`), save it in `docs/`; otherwise write "not checked visually" in the log
+- [x] Visual check: screenshot the window if possible (`screencapture -l <window id>`), save it in `docs/`; otherwise write "not checked visually" in the log (done in AFK — not checked visually: no Screen Recording permission; checked through `examples/dump_sessions.rs`)
 
 ## M3 — Sidebar and tabs
 

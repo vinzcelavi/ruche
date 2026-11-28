@@ -127,6 +127,11 @@ impl TerminalView {
         self.session
     }
 
+    #[cfg(test)]
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
     /// Applies a `Snapshot` or an `Update` from the daemon.
     pub fn apply(&mut self, frame: Frame, cx: &mut Context<Self>) {
         if self.selection_is_stale(&frame) {

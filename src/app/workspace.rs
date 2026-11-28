@@ -42,13 +42,14 @@ impl Workspace {
     pub fn new(
         settings: Settings,
         theme: Theme,
+        daemon: DaemonConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Workspace {
         let mut workspace = Workspace {
             settings,
             theme,
-            daemon: DaemonConfig::from_env(),
+            daemon,
             link: Link::Connecting,
             link_task: Task::ready(()),
             sessions: Vec::new(),
@@ -145,11 +146,14 @@ impl Workspace {
 
     /// Puts a session on screen and gives it the keyboard.
     fn activate(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(previous) = self.terminal.take() {
-            let previous = previous.read(cx).session();
-            if previous == id {
-                return;
-            }
+        let previous = self
+            .terminal
+            .as_ref()
+            .map(|terminal| terminal.read(cx).session());
+        if previous == Some(id) {
+            return;
+        }
+        if let Some(previous) = previous {
             self.send(ClientMessage::Detach { id: previous }, cx);
         }
         let terminal = cx.new(|cx| TerminalView::new(id, &self.settings, &self.theme, cx));
@@ -251,5 +255,88 @@ impl Render for Workspace {
             .text_size(px(self.settings.ui_font_size))
             .child(sidebar)
             .child(main_area)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::daemon::Daemon;
+
+    /// A daemon on a fresh directory under `target/tmp`, whose sessions run
+    /// `/bin/sh`; never the real `claude`.
+    fn start_daemon(name: &str) -> (Daemon, DaemonConfig) {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp"))
+            .join(format!("w-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = serde_json::json!({
+            "terminal": { "shell": { "program": "/bin/sh" } },
+            "new_tab": { "cwd": dir, "command": "echo fake claude" },
+        });
+        let config = DaemonConfig {
+            settings_path: dir.join("settings.json"),
+            state_dir: dir,
+        };
+        std::fs::write(&config.settings_path, settings.to_string()).unwrap();
+        (Daemon::start(config.clone()).unwrap(), config)
+    }
+
+    fn open_workspace<'a>(
+        config: &DaemonConfig,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+        // The link thread wakes the app from outside the test scheduler.
+        cx.executor().allow_parking();
+        let settings = Settings::load_from(&config.settings_path);
+        let theme = Theme::builtin(Theme::DEFAULT).unwrap();
+        let config = config.clone();
+        cx.add_window_view(|window, cx| Workspace::new(settings, theme, config, window, cx))
+    }
+
+    /// Redraws and lets the app run until `done` holds.
+    fn wait_until(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+        done: impl Fn(&Workspace, &gpui::App) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.run_until_parked();
+            if workspace.read_with(cx, |workspace, cx| done(workspace, cx)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the workspace never got there");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
+    fn an_empty_daemon_gets_one_shell_shown_at_the_view_size(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("first");
+        let (workspace, cx) = open_workspace(&config, cx);
+        // The session is created, shown, and resized from 80x24 to what fits.
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.terminal.as_ref().is_some_and(|terminal| {
+                let screen = terminal.read(cx).screen();
+                screen.rows > 0 && (screen.cols, screen.rows) != (80, 24)
+            })
+        });
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.sessions.len(), 1);
+            assert_eq!(workspace.sessions[0].kind, SessionKind::Shell);
+            assert!(matches!(workspace.link, Link::Connected(_)));
+        });
+        daemon.shutdown();
+        // Losing the daemon shows the error state.
+        wait_until(&workspace, cx, |workspace, _| {
+            matches!(workspace.link, Link::Failed(_)) && workspace.terminal.is_none()
+        });
     }
 }

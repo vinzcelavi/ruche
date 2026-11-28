@@ -157,6 +157,20 @@
   rows without a line break (the daemon now flags them). Tests: 3 on
   selection text, 3 on mouse encoding, 5 GPUI tests simulating drags, clicks,
   wheel and `cmd-c`.
+- **M2 visual check — not checked visually.** `examples/dump_sessions.rs`,
+  `src/app/workspace.rs`, `src/app/terminal_view.rs`, `src/app/mod.rs`.
+  `CGPreflightScreenCaptureAccess()` answers false for the terminal running
+  Claude Code (screen unlocked, display awake), so no screenshot was taken and
+  nothing was saved in `docs/`. Instead, `cargo run --example dump_sessions`
+  prints what the daemon holds for each session (size, title, screen text).
+  Run next to the real app it showed the session stuck at 80x24, which
+  exposed a bug: `Created` arriving after `Sessions` made `activate` drop the
+  view it had just shown, leaving the terminal area empty. Fixed, with a
+  workspace test against an in-process daemon (session created, shown,
+  resized from 80x24; error state when the daemon stops). After the fix the
+  real app negotiates 119x37 for its 1100x720 window, which matches the cell
+  metrics (7.2 x 19 px), and the dump shows the shell prompt. What nobody has
+  looked at yet: colors, blur, font rendering, cursor, selection highlight.
 
 ### To validate
 
