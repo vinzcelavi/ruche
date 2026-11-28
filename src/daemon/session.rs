@@ -100,6 +100,10 @@ pub struct State {
     pub title: Option<String>,
     /// Name given by the user; wins over `title`.
     pub name: Option<String>,
+    /// The shell's working directory, as last observed.
+    pub cwd: PathBuf,
+    /// Claude Code's own session id, once its hooks reported it.
+    pub claude_session_id: Option<String>,
     pub size: WindowSize,
     /// `None` while the child runs; then its exit code, itself `None` when it
     /// was killed by a signal or could not be reaped.
@@ -140,7 +144,6 @@ struct Shared {
 
 pub struct Session {
     kind: SessionKind,
-    cwd: PathBuf,
     shared: Arc<Shared>,
     writer: File,
 }
@@ -199,6 +202,8 @@ impl Session {
                 processor: Processor::new(),
                 title: None,
                 name: None,
+                cwd,
+                claude_session_id: None,
                 size,
                 exited: None,
                 generation: 0,
@@ -219,7 +224,6 @@ impl Session {
 
         Ok(Session {
             kind,
-            cwd,
             shared,
             writer,
         })
@@ -238,9 +242,20 @@ impl Session {
         self.kind
     }
 
-    /// The directory the session was started in.
-    pub fn cwd(&self) -> &std::path::Path {
-        &self.cwd
+    /// Asks the system for the shell's current working directory and
+    /// records it. Returns whether it changed.
+    pub fn refresh_cwd(&self) -> bool {
+        let mut state = self.state();
+        if state.exited.is_some() {
+            return false;
+        }
+        match process_cwd(self.pid()) {
+            Some(cwd) if cwd != state.cwd => {
+                state.cwd = cwd;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn state(&self) -> MutexGuard<'_, State> {
@@ -406,6 +421,29 @@ impl Shared {
         // SAFETY: plain kill(2); the child leads its own process group.
         unsafe { libc::kill(-(self.pid as libc::pid_t), signal) };
         true
+    }
+}
+
+/// The working directory of a process, from the kernel's process table.
+fn process_cwd(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: proc_pidinfo fills at most `size` bytes of `info`, which is
+    // plain data; the path it holds is NUL-terminated on success.
+    unsafe {
+        let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        let written = libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        );
+        if written != size {
+            return None;
+        }
+        let path = std::ffi::CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast());
+        (!path.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
     }
 }
 
@@ -816,6 +854,18 @@ mod tests {
         session.close();
         assert!(session.wait_until(TIMEOUT, |state| state.exited.is_some()));
         assert_eq!(session.foreground_process(), None);
+    }
+
+    #[test]
+    fn the_shell_working_directory_is_followed() {
+        let session = sh("cd /usr/share && echo moved && cat");
+        let start = std::env::temp_dir();
+        assert_eq!(session.state().cwd, start);
+        assert!(session.wait_until(TIMEOUT, |state| state.text().contains("moved")));
+        assert!(session.refresh_cwd());
+        assert_eq!(session.state().cwd, PathBuf::from("/usr/share"));
+        // Nothing moved since.
+        assert!(!session.refresh_cwd());
     }
 
     #[test]

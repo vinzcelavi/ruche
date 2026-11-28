@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 
 use super::log::log;
 use super::session::{Session, SessionEvent, SessionOptions};
+use super::store::{SavedSession, SavedState, write_atomically};
 use crate::paths;
 use crate::protocol::{
     ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind, read_frame, write_frame,
@@ -45,6 +46,10 @@ impl DaemonConfig {
         self.state_dir.join("daemon.lock")
     }
 
+    pub fn sessions_path(&self) -> PathBuf {
+        self.state_dir.join("sessions.json")
+    }
+
     pub fn log_path(&self) -> PathBuf {
         self.state_dir.join("daemon.log")
     }
@@ -65,6 +70,8 @@ struct State {
     /// In tab order.
     sessions: Vec<Arc<Session>>,
     next_session_id: SessionId,
+    /// What `sessions.json` holds, to skip writes that would change nothing.
+    saved_json: String,
 }
 
 impl State {
@@ -81,6 +88,21 @@ impl State {
         }
     }
 
+    /// The tabs as they go to `sessions.json`.
+    fn saved_state(&self) -> SavedState {
+        let sessions = self.sessions.iter().map(|session| {
+            let state = session.state();
+            SavedSession {
+                id: session.id(),
+                kind: session.kind(),
+                cwd: state.cwd.display().to_string(),
+                name: state.name.clone(),
+                claude_session_id: state.claude_session_id.clone(),
+            }
+        });
+        SavedState::new(sessions.collect())
+    }
+
     fn sessions_message(&self) -> ServerMessage {
         ServerMessage::Sessions(
             self.sessions
@@ -93,7 +115,7 @@ impl State {
 
 fn session_info(session: &Session) -> SessionInfo {
     let state = session.state();
-    let cwd = session.cwd();
+    let cwd = &state.cwd;
     // The user's name wins, then the program's title, then the directory's
     // name.
     let title = state
@@ -156,6 +178,10 @@ impl Daemon {
             state: Mutex::new(State::default()),
             stopping: AtomicBool::new(false),
         });
+        let ticker_inner = Arc::downgrade(&inner);
+        std::thread::Builder::new()
+            .name("ticker".to_string())
+            .spawn(move || tick_loop(&ticker_inner))?;
         let accept_inner = inner.clone();
         let accept_thread = std::thread::Builder::new()
             .name("accept".to_string())
@@ -217,6 +243,30 @@ fn acquire_lock(config: &DaemonConfig) -> io::Result<File> {
     lock.set_len(0)?;
     writeln!(lock, "{}", std::process::id())?;
     Ok(lock)
+}
+
+/// How often the daemon looks at what no event announces: the shells'
+/// working directories.
+const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn tick_loop(inner: &std::sync::Weak<Inner>) {
+    loop {
+        std::thread::sleep(TICK_INTERVAL);
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        let mut state = inner.state.lock().unwrap();
+        if inner.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut moved = false;
+        for session in &state.sessions {
+            moved |= session.refresh_cwd();
+        }
+        if moved {
+            inner.announce(&mut state);
+        }
+    }
 }
 
 fn accept_loop(inner: &Arc<Inner>, listener: &UnixListener) {
@@ -294,6 +344,24 @@ fn serve_client(inner: &Arc<Inner>, stream: UnixStream) -> io::Result<()> {
 }
 
 impl Inner {
+    /// After any change to the tabs: saves them, then tells every client.
+    fn announce(&self, state: &mut State) {
+        self.persist(state);
+        state.broadcast(&state.sessions_message());
+    }
+
+    /// Writes `sessions.json` if the tabs differ from what it holds.
+    fn persist(&self, state: &mut State) {
+        let json = state.saved_state().to_json();
+        if json == state.saved_json {
+            return;
+        }
+        match write_atomically(&self.config.sessions_path(), &json) {
+            Ok(()) => state.saved_json = json,
+            Err(error) => log(format!("cannot save the sessions: {error}")),
+        }
+    }
+
     fn handle(
         self: &Arc<Self>,
         client: ClientId,
@@ -351,8 +419,8 @@ impl Inner {
                 session.state().name = name
                     .map(|name| name.trim().to_string())
                     .filter(|name| !name.is_empty());
-                let state = self.state.lock().unwrap();
-                state.broadcast(&state.sessions_message());
+                let mut state = self.state.lock().unwrap();
+                self.announce(&mut state);
             }
             ClientMessage::Restart { id } => self.restart(id)?,
             ClientMessage::Reorder { ids } => {
@@ -364,7 +432,7 @@ impl Inner {
                 };
                 // Stable: sessions not listed stay in order, after the others.
                 state.sessions.sort_by_key(rank);
-                state.broadcast(&state.sessions_message());
+                self.announce(&mut state);
             }
             ClientMessage::Clear { id } => session(id)?
                 .clear()
@@ -377,7 +445,7 @@ impl Inner {
                 }
                 let mut state = self.state.lock().unwrap();
                 state.sessions.retain(|session| session.id() != id);
-                state.broadcast(&state.sessions_message());
+                self.announce(&mut state);
                 drop(state);
                 session.close();
                 log(format!("session {id} closed"));
@@ -403,7 +471,7 @@ impl Inner {
         let id = state.next_session_id;
         let session = self.spawn_session(id, kind, cwd, cols, rows)?;
         state.sessions.push(Arc::new(session));
-        state.broadcast(&state.sessions_message());
+        self.announce(&mut state);
         Ok(id)
     }
 
@@ -417,23 +485,22 @@ impl Inner {
             .position(|session| session.id() == id)
             .ok_or_else(|| format!("no such session: {id}"))?;
         let old = state.sessions[index].clone();
-        let (name, size) = {
+        let (name, size, cwd) = {
             let old_state = old.state();
             if old_state.exited.is_none() {
                 return Err(format!("session {id} is still running"));
             }
-            (old_state.name.clone(), old_state.size)
+            (
+                old_state.name.clone(),
+                old_state.size,
+                old_state.cwd.clone(),
+            )
         };
-        let session = self.spawn_session(
-            id,
-            old.kind(),
-            Some(old.cwd().to_path_buf()),
-            size.num_cols,
-            size.num_lines,
-        )?;
+        let session =
+            self.spawn_session(id, old.kind(), Some(cwd), size.num_cols, size.num_lines)?;
         session.state().name = name;
         state.sessions[index] = Arc::new(session);
-        state.broadcast(&state.sessions_message());
+        self.announce(&mut state);
         Ok(())
     }
 
@@ -499,7 +566,7 @@ impl Inner {
                 state.sessions.retain(|session| session.id() != id);
             }
         }
-        state.broadcast(&state.sessions_message());
+        self.announce(&mut state);
     }
 }
 

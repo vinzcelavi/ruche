@@ -241,6 +241,16 @@
   started, killed, started again; the session dump is identical all three
   times and the daemon log shows the single process started once. Not done:
   looking at the window before and after ("manual check" in the TODO).
+- **M4 sessions.json — done.** `src/daemon/store.rs`,
+  `src/daemon/server.rs`, `src/daemon/session.rs`, `src/daemon/mod.rs`,
+  `tests/daemon.rs`. Every change to the tabs (create, close, rename,
+  reorder, restart, exit, title, directory) goes through one `announce`,
+  which writes the file (temporary file + rename, skipped when the JSON is
+  unchanged) and then broadcasts `Sessions`. A ticker thread refreshes each
+  shell's working directory every second (`proc_pidinfo`). Tests: file round
+  trip, damaged / foreign-version files, the directory being followed on a
+  real PTY, and an integration test reading `sessions.json` after create,
+  rename, reorder, `cd`, close and daemon shutdown.
 
 ### To validate
 
@@ -323,3 +333,11 @@
   Alternative: every exited tab stays until closed by hand.
 - Restart runs the tab's original command again (for a Claude tab, the
   `new_tab.command`, not yet `claude --resume`; that comes with M4).
+- `sessions.json` holds, per tab in order: id, kind, cwd, the user's name
+  and Claude's session id (filled by M5). Not saved: the program's own OSC
+  title (the program sets it again) and the layout (it does not exist before
+  M6). Stopping the daemon leaves the file as it is: stopped is not closed.
+- The cwd saved, and the one behind a tab's automatic title, is the shell's
+  current directory, read from the kernel once a second (no shell
+  integration needed). So `cd ruche` renames the tab "ruche" within a second.
+  Alternative: keep the directory the tab was opened in.

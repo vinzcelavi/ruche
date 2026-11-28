@@ -4,5 +4,6 @@ pub mod log;
 pub mod screen;
 pub mod server;
 pub mod session;
+pub mod store;
 
 pub use server::{Daemon, DaemonConfig, run};

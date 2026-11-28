@@ -748,3 +748,97 @@ fn sessions_survive_the_client_that_made_them() {
     }
     daemon.shutdown();
 }
+
+/// Polls `sessions.json` until `accept` likes what it holds.
+fn saved_sessions(
+    config: &DaemonConfig,
+    accept: impl Fn(&[serde_json::Value]) -> bool,
+) -> Vec<serde_json::Value> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let saved: serde_json::Value = std::fs::read_to_string(config.sessions_path())
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        let sessions = saved["sessions"].as_array().cloned().unwrap_or_default();
+        if accept(&sessions) {
+            return sessions;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "sessions.json never matched: {saved}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn sessions_json_follows_every_change() {
+    let (daemon, config) = start("saved", "cat");
+    let mut connection = connect(&config);
+    let claude = create(&mut connection, SessionKind::Claude);
+    let shell = create(&mut connection, SessionKind::Shell);
+    let dir = config.state_dir.display().to_string();
+    let ids = |sessions: &[serde_json::Value]| -> Vec<u64> {
+        sessions
+            .iter()
+            .map(|session| session["id"].as_u64().unwrap())
+            .collect()
+    };
+
+    let sessions = saved_sessions(&config, |sessions| sessions.len() == 2);
+    assert_eq!(ids(&sessions), [claude, shell]);
+    assert_eq!(sessions[0]["kind"], "Claude");
+    assert_eq!(sessions[1]["kind"], "Shell");
+    assert_eq!(sessions[0]["cwd"], dir.as_str());
+    assert_eq!(sessions[0]["name"], serde_json::Value::Null);
+
+    connection
+        .send(&ClientMessage::Rename {
+            id: shell,
+            name: Some("scratch".to_string()),
+        })
+        .unwrap();
+    connection
+        .send(&ClientMessage::Reorder {
+            ids: vec![shell, claude],
+        })
+        .unwrap();
+    let sessions = saved_sessions(&config, |sessions| {
+        ids(sessions) == [shell, claude] && sessions[0]["name"] == "scratch"
+    });
+    assert_eq!(sessions[1]["name"], serde_json::Value::Null);
+
+    // The shell moves: the file and the tab title follow within a tick.
+    std::fs::create_dir(config.state_dir.join("inner")).unwrap();
+    connection
+        .send(&ClientMessage::Rename {
+            id: shell,
+            name: None,
+        })
+        .unwrap();
+    let mut viewer = Viewer::attach(&config, shell);
+    viewer.wait_for_text("$");
+    viewer.type_text("cd inner\n");
+    let inner = format!("{dir}/inner");
+    saved_sessions(&config, |sessions| sessions[0]["cwd"] == inner.as_str());
+    recv_until(&mut connection, |message| match message {
+        ServerMessage::Sessions(sessions) if sessions[0].title == "inner" => Some(()),
+        _ => None,
+    });
+
+    connection
+        .send(&ClientMessage::Close {
+            id: claude,
+            force: true,
+        })
+        .unwrap();
+    saved_sessions(&config, |sessions| ids(sessions) == [shell]);
+    // No temporary file is left behind.
+    assert!(!config.state_dir.join("sessions.json.tmp").exists());
+
+    // Stopping the daemon is not closing the tabs: the file keeps them.
+    daemon.shutdown();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(ids(&saved_sessions(&config, |_| true)), [shell]);
+}
