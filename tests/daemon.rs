@@ -21,12 +21,19 @@ fn config(name: &str) -> DaemonConfig {
     }
 }
 
+/// Connects and waits for the daemon to answer once: from then on the client
+/// is registered and misses no broadcast.
 fn connect(config: &DaemonConfig) -> Connection {
-    let connection = Connection::connect(&config.socket_path()).unwrap();
+    let mut connection = Connection::connect(&config.socket_path()).unwrap();
     connection
         .stream()
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
+    connection.send(&ClientMessage::List).unwrap();
+    assert!(matches!(
+        connection.recv().unwrap(),
+        Some(ServerMessage::Sessions(_))
+    ));
     connection
 }
 

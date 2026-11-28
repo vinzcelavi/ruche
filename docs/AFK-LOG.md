@@ -94,8 +94,10 @@
   socket: output in the snapshot, input echoed by `cat`, the shell staying
   after the command ends, resize seen by `stty size`, close ending the
   process, a second client and a reattach seeing the same screen, silence
-  while detached, exit code broadcast. Whole suite run 15 times in a row
-  without a failure.
+  while detached, exit code broadcast. One run in 15 failed at first: a test
+  client that had just connected could miss a broadcast sent before the daemon
+  registered it. Test clients now do a `List` round trip right after
+  connecting (the app should do the same); 60 runs in a row then passed.
 
 ### To validate
 
