@@ -347,8 +347,12 @@ impl Inner {
             ClientMessage::Clear { id } => session(id)?
                 .clear()
                 .map_err(|error| format!("clear failed: {error}"))?,
-            ClientMessage::Close { id } => {
+            ClientMessage::Close { id, force } => {
                 let session = session(id)?;
+                if !force && let Some(process) = session.foreground_process() {
+                    let _ = sender.send(ServerMessage::Busy { id, process });
+                    return Ok(());
+                }
                 let mut state = self.state.lock().unwrap();
                 state.sessions.retain(|session| session.id() != id);
                 state.broadcast(&state.sessions_message());

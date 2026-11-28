@@ -301,6 +301,28 @@ impl Session {
         self.state().subscribers.retain(|(id, _)| *id != subscriber);
     }
 
+    /// The name of the process in the foreground of the terminal, when it is
+    /// not the session's own shell: what the user would lose by closing.
+    pub fn foreground_process(&self) -> Option<String> {
+        if self.state().exited.is_some() {
+            return None;
+        }
+        // SAFETY: tcgetpgrp only reads from a descriptor we own.
+        let group = unsafe { libc::tcgetpgrp(self.writer.as_raw_fd()) };
+        if group <= 0 || group as u32 == self.pid() {
+            return None;
+        }
+        let mut name = [0u8; 256];
+        // SAFETY: proc_name writes at most `name.len()` bytes.
+        let len = unsafe { libc::proc_name(group, name.as_mut_ptr().cast(), name.len() as u32) };
+        let name = String::from_utf8_lossy(&name[..len.max(0) as usize]).into_owned();
+        Some(if name.is_empty() {
+            format!("process {group}")
+        } else {
+            name
+        })
+    }
+
     /// Hangs up the session's process group; whatever survives the grace
     /// period is killed.
     pub fn close(&self) {
@@ -752,6 +774,45 @@ mod tests {
         drop(state);
         // The program got the form feed.
         assert!(session.wait_until(TIMEOUT, |state| state.text().contains("\\f")));
+    }
+
+    #[test]
+    fn foreground_process_is_whatever_the_shell_runs() {
+        let options = SessionOptions {
+            program: "/bin/sh".to_string(),
+            args: vec!["-i".to_string()],
+            cwd: std::env::temp_dir(),
+            env: HashMap::new(),
+            cols: 80,
+            rows: 24,
+            scrollback_lines: 100,
+        };
+        let session = Session::spawn(1, SessionKind::Shell, options, |_| {}).unwrap();
+        session.write(b"echo ready\n").unwrap();
+        assert!(session.wait_until(TIMEOUT, |state| state.text().contains("\nready")));
+        // At the prompt, only the shell is there.
+        assert_eq!(session.foreground_process(), None);
+
+        session.write(b"sleep 600\n").unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        while session.foreground_process().as_deref() != Some("sleep") {
+            assert!(
+                Instant::now() < deadline,
+                "{:?}",
+                session.foreground_process()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // ctrl-c gives the terminal back to the shell.
+        session.write(&[3]).unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        while session.foreground_process().is_some() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.close();
+        assert!(session.wait_until(TIMEOUT, |state| state.exited.is_some()));
+        assert_eq!(session.foreground_process(), None);
     }
 
     #[test]

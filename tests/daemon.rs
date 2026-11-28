@@ -239,7 +239,9 @@ fn close_ends_the_process() {
         .unwrap();
     assert!(process_exists(pid));
 
-    connection.send(&ClientMessage::Close { id }).unwrap();
+    connection
+        .send(&ClientMessage::Close { id, force: true })
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while process_exists(pid) {
         assert!(
@@ -331,7 +333,9 @@ fn create_snapshot_and_close() {
     let frame = snapshot_containing(&mut connection, id, "hello from the fake command");
     assert_eq!((frame.cols, frame.rows), (80, 24));
 
-    connection.send(&ClientMessage::Close { id }).unwrap();
+    connection
+        .send(&ClientMessage::Close { id, force: true })
+        .unwrap();
     recv_until(&mut observer, |message| match message {
         ServerMessage::Sessions(sessions) if sessions.is_empty() => Some(()),
         _ => None,
@@ -493,4 +497,32 @@ fn a_daemon_that_never_comes_up_is_an_error() {
     };
     assert!(error.to_string().contains("did not come up"), "{error}");
     assert!(started.elapsed() >= timeout);
+}
+
+#[test]
+fn close_without_force_spares_a_busy_session() {
+    let (daemon, config) = start("busy", "cat");
+    let id = create(&mut connect(&config), SessionKind::Claude);
+    let mut viewer = Viewer::attach(&config, id);
+    // The fake command holds the terminal.
+    viewer.type_text("marker\n");
+    viewer.wait_for(|viewer| viewer.screen.text().matches("marker").count() == 2);
+    viewer.send(ClientMessage::Close { id, force: false });
+    let process = recv_until(&mut viewer.connection, |message| match message {
+        ServerMessage::Busy { id: busy, process } if busy == id => Some(process),
+        _ => None,
+    });
+    assert_eq!(process, "cat");
+
+    // Once the command is over only the shell is left: nothing to confirm.
+    viewer.type_text("\u{4}");
+    viewer.type_text("echo idle-$((1+1))\n");
+    viewer.wait_for_text("idle-2");
+    viewer.send(ClientMessage::Close { id, force: false });
+    recv_until(&mut viewer.connection, |message| match message {
+        ServerMessage::Sessions(sessions) if sessions.is_empty() => Some(()),
+        ServerMessage::Busy { process, .. } => panic!("still busy with {process}"),
+        _ => None,
+    });
+    daemon.shutdown();
 }

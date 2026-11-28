@@ -61,9 +61,12 @@ pub enum ClientMessage {
     Clear {
         id: SessionId,
     },
-    /// Hangs up the session's process group and forgets the session.
+    /// Hangs up the session's process group and forgets the session. Without
+    /// `force`, a session whose shell is running something is left alone and
+    /// the answer is `Busy`.
     Close {
         id: SessionId,
+        force: bool,
     },
 }
 
@@ -90,6 +93,11 @@ pub enum ServerMessage {
     Exited {
         id: SessionId,
         status: Option<i32>,
+    },
+    /// `Close` without `force` was refused: `process` runs in the session.
+    Busy {
+        id: SessionId,
+        process: String,
     },
     /// A request could not be honored.
     Error {
@@ -320,7 +328,10 @@ mod tests {
             },
             ClientMessage::Scroll { id: 7, delta: -3 },
             ClientMessage::Clear { id: 7 },
-            ClientMessage::Close { id: u64::MAX },
+            ClientMessage::Close {
+                id: u64::MAX,
+                force: true,
+            },
         ];
         let server = vec![
             ServerMessage::Sessions(vec![SessionInfo {
@@ -342,6 +353,10 @@ mod tests {
             ServerMessage::Exited {
                 id: 2,
                 status: Some(-1),
+            },
+            ServerMessage::Busy {
+                id: 2,
+                process: "vim".to_string(),
             },
             ServerMessage::Error {
                 message: "no such session".to_string(),

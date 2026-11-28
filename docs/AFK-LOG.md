@@ -188,6 +188,17 @@
   states too. Test with `new_tab.command = "echo fake claude"` and `/bin/sh`:
   `cmd-t` adds a Claude tab showing the fake output, typing in it reaches the
   shell that stays afterwards, `cmd-shift-t` adds a plain shell tab.
+- **M3 close and switch — done.** `src/protocol.rs` (`Close.force`, `Busy`),
+  `src/daemon/session.rs`, `src/daemon/server.rs`, `src/app/workspace.rs`,
+  `src/app/mod.rs`, `tests/daemon.rs`. The daemon decides whether a tab is
+  busy: the terminal's foreground process group (`tcgetpgrp` on the PTY) is
+  not the session's shell; the process name comes from `proc_name`. `cmd-w`
+  sends a non-forced `Close`; on `Busy` the app asks "Close ‹title›? ‹process›
+  is still running in this tab and will be stopped." and forces the close
+  on confirmation. `cmd-1`…`cmd-9`, `cmd-shift-[` / `cmd-shift-]` (bound
+  both as written and as `cmd-{` / `cmd-}`). Tests: foreground detection on
+  a real PTY, `Busy` through the socket, and two workspace tests (switching;
+  cancel / confirm / idle close / last tab closed).
 
 ### To validate
 
@@ -243,3 +254,12 @@
 - The sidebar's `+` button opens a Claude tab, like `cmd-t`. Tabs show the
   title only for now (no icon; the status dot comes with M5). Labels are
   0.875 × `ui_font_size`, rows 28 px high with 6 px radius, as Zed's panels.
+- Closing the last tab leaves the window open with a hint ("No open tab",
+  the two shortcuts) instead of quitting or opening a new tab.
+- After a tab closes, the tab that takes its place in the list is shown
+  (else the last one).
+- Next / previous tab are also on `ctrl-tab` / `ctrl-shift-tab`, because
+  `cmd-shift-[` and `cmd-shift-]` are awkward on non-US layouts. `cmd-9` is
+  the ninth tab, not "the last tab" as in browsers.
+- The close confirmation is the native macOS alert (GPUI `prompt`), with
+  "Close" and "Cancel".

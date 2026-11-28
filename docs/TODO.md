@@ -33,7 +33,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 - [x] Sidebar lists the daemon's sessions in order, active one highlighted (`element.selected`), Zed panel styling, `+` button at the bottom (done in AFK — `src/app/sidebar.rs`; not checked visually)
 - [x] `cmd-t` → Claude session (`new_tab.command` in `new_tab.cwd`, then zsh stays); `cmd-shift-t` → plain zsh. Test with a fake command, never the real `claude` (done in AFK — actions `NewClaudeTab` / `NewShellTab`, tested with a fake command)
-- [ ] `cmd-w` with confirmation when a non-shell process runs; `cmd-1`…`cmd-9`; `cmd-shift-[` / `cmd-shift-]`
+- [x] `cmd-w` with confirmation when a non-shell process runs; `cmd-1`…`cmd-9`; `cmd-shift-[` / `cmd-shift-]` (done in AFK — daemon answers `Busy` when the shell runs something; native confirmation)
 - [ ] Auto titles from OSC 0/2, falling back to the cwd basename; double-click to rename (manual name wins over OSC)
 - [ ] Drag and drop to reorder; order kept by the daemon
 - [ ] Session exit: Claude tab whose zsh also exited shows "exited" and can be closed or restarted

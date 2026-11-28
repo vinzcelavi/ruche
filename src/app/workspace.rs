@@ -1,7 +1,10 @@
 //! The window's root view: sidebar on the left, terminal area on the right.
 
 use futures::StreamExt;
-use gpui::{Context, Entity, FocusHandle, Focusable, Task, Window, actions, div, prelude::*, px};
+use gpui::{
+    Context, Entity, FocusHandle, Focusable, PromptLevel, Task, Window, actions, div, prelude::*,
+    px,
+};
 
 use super::link::{self, LinkEvent};
 use super::terminal_view::{TerminalEvent, TerminalView};
@@ -11,7 +14,25 @@ use crate::protocol::{ClientMessage, ServerMessage, SessionId, SessionInfo, Sess
 use crate::settings::Settings;
 use crate::theme::Theme;
 
-actions!(workspace, [NewClaudeTab, NewShellTab]);
+actions!(
+    workspace,
+    [
+        NewClaudeTab,
+        NewShellTab,
+        CloseTab,
+        PreviousTab,
+        NextTab,
+        ActivateTab1,
+        ActivateTab2,
+        ActivateTab3,
+        ActivateTab4,
+        ActivateTab5,
+        ActivateTab6,
+        ActivateTab7,
+        ActivateTab8,
+        ActivateTab9,
+    ]
+);
 
 enum Link {
     Connecting,
@@ -102,8 +123,13 @@ impl Workspace {
     fn on_message(&mut self, message: ServerMessage, window: &mut Window, cx: &mut Context<Self>) {
         match message {
             ServerMessage::Sessions(sessions) => {
+                let active = self.active_session(cx);
+                let active_index = self
+                    .sessions
+                    .iter()
+                    .position(|session| Some(session.id) == active);
                 self.sessions = sessions;
-                self.sync_terminal(window, cx);
+                self.sync_terminal(active_index, window, cx);
             }
             ServerMessage::Created { id } => self.activate(id, window, cx),
             ServerMessage::Snapshot { id, frame } | ServerMessage::Update { id, frame } => {
@@ -115,23 +141,35 @@ impl Workspace {
                     terminal.update(cx, |terminal, cx| terminal.apply(frame, cx));
                 }
             }
+            ServerMessage::Busy { id, process } => self.confirm_close(id, &process, window, cx),
             ServerMessage::Exited { .. } => {}
             ServerMessage::Error { message } => eprintln!("ruche: daemon: {message}"),
         }
     }
 
-    /// Keeps the terminal on screen consistent with the session list: shows
-    /// the first session when the active one is gone, and asks an empty
-    /// daemon for a first session.
-    fn sync_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keeps the terminal on screen consistent with the session list. When
+    /// the active session is gone, its neighbor takes over: the tab now at
+    /// `previous_index` (where the active one was), else the last one. An
+    /// empty daemon is asked for a first session, once.
+    fn sync_terminal(
+        &mut self,
+        previous_index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let active = self.active_session(cx);
         if active.is_some_and(|active| self.sessions.iter().any(|session| session.id == active)) {
             return;
         }
         self.terminal = None;
         window.focus(&self.focus_handle);
-        if let Some(first) = self.sessions.first() {
-            self.activate(first.id, window, cx);
+        let neighbor = self
+            .sessions
+            .get(previous_index.unwrap_or(0))
+            .or(self.sessions.last())
+            .map(|session| session.id);
+        if let Some(neighbor) = neighbor {
+            self.activate(neighbor, window, cx);
         } else if !self.asked_for_first_session {
             self.asked_for_first_session = true;
             self.send(
@@ -144,6 +182,72 @@ impl Workspace {
                 cx,
             );
         }
+    }
+
+    /// `cmd-w`: asks the daemon to close the tab on screen. The daemon
+    /// answers `Busy` instead when something still runs in it.
+    fn close_active(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_session(cx) {
+            self.send(ClientMessage::Close { id, force: false }, cx);
+        }
+    }
+
+    /// Asks before closing a tab that still runs `process`.
+    fn confirm_close(
+        &mut self,
+        id: SessionId,
+        process: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = self
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map(|session| session.title.clone())
+            .unwrap_or_default();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Close “{title}”?"),
+            Some(&format!(
+                "{process} is still running in this tab and will be stopped."
+            )),
+            &["Close", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |workspace, cx| {
+            if answer.await == Ok(0) {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.send(ClientMessage::Close { id, force: true }, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Shows the tab at `index` (0-based), if there is one.
+    fn activate_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.sessions.get(index).map(|session| session.id) {
+            self.activate(id, window, cx);
+        }
+    }
+
+    /// Shows the next (`step` 1) or previous (`step` -1) tab, wrapping around.
+    fn step_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active_session(cx);
+        let Some(index) = self
+            .sessions
+            .iter()
+            .position(|session| Some(session.id) == active)
+        else {
+            return;
+        };
+        let count = self.sessions.len() as isize;
+        self.activate_index(
+            (index as isize + step).rem_euclid(count) as usize,
+            window,
+            cx,
+        );
     }
 
     /// The session on screen, if any.
@@ -215,7 +319,12 @@ impl Workspace {
             .gap_2()
             .text_color(theme.text_muted);
         match &self.link {
-            Link::Connected(_) => None,
+            Link::Connected(_) if self.terminal.is_some() => None,
+            Link::Connected(_) => Some(
+                status
+                    .child("No open tab")
+                    .child("cmd-t opens Claude, cmd-shift-t a shell"),
+            ),
             Link::Connecting => Some(status.child("Connecting to the daemon…")),
             Link::Failed(reason) => {
                 Some(
@@ -270,6 +379,40 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|workspace, _: &NewShellTab, _, cx| {
                 workspace.new_session(SessionKind::Shell, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| workspace.close_active(cx)))
+            .on_action(cx.listener(|workspace, _: &PreviousTab, window, cx| {
+                workspace.step_tab(-1, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &NextTab, window, cx| {
+                workspace.step_tab(1, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ActivateTab1, window, cx| {
+                workspace.activate_index(0, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ActivateTab2, window, cx| {
+                workspace.activate_index(1, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ActivateTab3, window, cx| {
+                workspace.activate_index(2, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ActivateTab4, window, cx| {
+                workspace.activate_index(3, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ActivateTab5, window, cx| {
+                workspace.activate_index(4, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ActivateTab6, window, cx| {
+                workspace.activate_index(5, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ActivateTab7, window, cx| {
+                workspace.activate_index(6, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ActivateTab8, window, cx| {
+                workspace.activate_index(7, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ActivateTab9, window, cx| {
+                workspace.activate_index(8, window, cx);
             }))
             .bg(theme.background)
             .text_color(theme.text)
@@ -425,6 +568,116 @@ mod tests {
         workspace.read_with(cx, |workspace, cx| {
             assert_eq!(workspace.sessions[2].kind, SessionKind::Shell);
             assert!(!screen_text(workspace, cx).contains("fake claude"));
+        });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn tab_shortcuts_switch_tabs(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("switch");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_keystrokes("cmd-shift-t");
+        wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
+        cx.simulate_keystrokes("cmd-shift-t");
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 3
+                && workspace.active_session(cx) == Some(workspace.sessions[2].id)
+        });
+        let active_index = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                let active = workspace.active_session(cx);
+                workspace
+                    .sessions
+                    .iter()
+                    .position(|session| Some(session.id) == active)
+            })
+        };
+
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(active_index(&workspace, cx), Some(0));
+        cx.simulate_keystrokes("cmd-3");
+        assert_eq!(active_index(&workspace, cx), Some(2));
+        // No ninth tab: nothing happens.
+        cx.simulate_keystrokes("cmd-9");
+        assert_eq!(active_index(&workspace, cx), Some(2));
+        // Next and previous wrap around.
+        cx.simulate_keystrokes("cmd-}");
+        assert_eq!(active_index(&workspace, cx), Some(0));
+        cx.simulate_keystrokes("cmd-{");
+        assert_eq!(active_index(&workspace, cx), Some(2));
+        cx.simulate_keystrokes("cmd-{");
+        assert_eq!(active_index(&workspace, cx), Some(1));
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(active_index(&workspace, cx), Some(2));
+        daemon.shutdown();
+    }
+
+    /// Lets the app run until a confirmation dialog is up.
+    fn wait_for_prompt(cx: &mut gpui::VisualTestContext) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !cx.has_pending_prompt() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no confirmation was asked"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn cmd_w_closes_idle_tabs_and_asks_for_busy_ones(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("close-tab");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_keystrokes("cmd-shift-t");
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 2
+                && workspace.active_session(cx) == Some(workspace.sessions[1].id)
+        });
+        let first = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+
+        // Something runs in the second tab: cat, proven by its echo.
+        cx.simulate_input("cat");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("ping");
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).matches("ping").count() == 2
+        });
+        cx.simulate_keystrokes("cmd-w");
+        wait_for_prompt(cx);
+        let (message, detail) = cx.pending_prompt().unwrap();
+        assert!(message.starts_with("Close"), "{message}");
+        assert!(detail.contains("cat is still running"), "{detail}");
+
+        // Cancel keeps the tab.
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.sessions.len()),
+            2
+        );
+
+        // Confirming closes it; the neighbor takes the screen.
+        cx.simulate_keystrokes("cmd-w");
+        wait_for_prompt(cx);
+        cx.simulate_prompt_answer("Close");
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 1 && workspace.active_session(cx) == Some(first)
+        });
+
+        // An idle shell closes without a question; no tab is left.
+        cx.simulate_keystrokes("cmd-w");
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.sessions.is_empty() && workspace.terminal.is_none()
+        });
+        assert!(!cx.has_pending_prompt());
+        // Shortcuts still work with nothing on screen.
+        cx.simulate_keystrokes("cmd-shift-t");
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.sessions.len() == 1 && workspace.terminal.is_some()
         });
         daemon.shutdown();
     }
