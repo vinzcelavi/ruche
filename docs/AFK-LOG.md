@@ -372,6 +372,21 @@
   GPUI test dropping a theme file while the app runs, then removing it. The
   switch of macOS between light and dark is wired but not exercised by a
   test.
+- **M8 bundle — done; notifications from the bundle never posted.**
+  `scripts/bundle.sh`, `assets/icon/placeholder.png`,
+  `src/app/bundle_notifications.rs`, `src/app/notifications.rs`,
+  `src/app/workspace.rs`, `src/app/mod.rs`, `Cargo.toml` (+ `objc2`,
+  `objc2-foundation`, `objc2-user-notifications`, `block2`). The script was
+  run: release build, `Ruche.app` assembled, `plutil -lint` OK, identifier
+  `dev.ruche.Ruche`, `codesign --verify` valid (ad hoc). Nothing was copied
+  outside the repository. When the process has a bundle identifier,
+  notifications go through `UNUserNotificationCenter` and a delegate turns a
+  click into "activate the app and show that tab"; otherwise `osascript`
+  as before. The bundle's binary was launched once in an isolated directory:
+  it started, installed the delegate, connected and created its session
+  without a word on stderr. What has not run at all: the permission request,
+  the posting, the click (they need a real notification, which the tests are
+  forbidden to post and which would have shown on your screen).
 
 ### To validate
 
@@ -533,3 +548,23 @@
   and trailing commas are accepted. The directory is watched like the
   settings (name, size, date of each file).
 - `theme.mode: "system"` follows the window's macOS appearance, live.
+- Bundle: ad-hoc signed, version from `Cargo.toml`, minimum macOS 13,
+  placeholder icon `assets/icon/placeholder.png` (a generated hexagon on a
+  honey square, to be replaced). The script overwrites a previous bundle in
+  place rather than deleting it first.
+- From the bundle, the system asks for the notification permission at the
+  first notification, not at launch. A notification's title is the tab's
+  title; a newer one for the same tab replaces the older one; they are shown
+  even when Ruche is the front app (the tab concerned is not the visible
+  one).
+- No protocol version between app and daemon: after a rebuild, an old daemon
+  still running may not understand the new app ("connection lost"). The
+  README says to use "Quit and Stop All Sessions" once after rebuilding.
+  A version handshake would be the proper fix.
+- **Real-window check missing since the splits.** The last trial runs where
+  the app really painted (session resized to 119x37) were at 10:28 and 10:46,
+  before M6. At 11:45 the screen was locked and the display asleep, so macOS
+  drew no frame and the session stayed at 80x24, with the debug binary as
+  with the bundle. The pane layout, dividers, sidebar bars, status dot, live
+  theme change and bundle notifications have therefore only run in GPUI's
+  test window, which lays out and dispatches events but draws nothing.

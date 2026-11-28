@@ -67,6 +67,8 @@ pub struct Workspace {
     link_task: Task<()>,
     /// Watches the settings file.
     settings_task: Task<()>,
+    /// Shows the tab of a notification the user clicked.
+    notification_task: Task<()>,
     /// The daemon's sessions, in tab order.
     pub(super) sessions: Vec<SessionInfo>,
     /// How the terminal area is divided between the sessions on screen.
@@ -114,6 +116,7 @@ impl Workspace {
             link: Link::Connecting,
             link_task: Task::ready(()),
             settings_task: Task::ready(()),
+            notification_task: Task::ready(()),
             sessions: Vec::new(),
             layout: None,
             panes: HashMap::new(),
@@ -134,6 +137,7 @@ impl Workspace {
         };
         window.focus(&workspace.focus_handle);
         workspace.watch_settings(window, cx);
+        workspace.watch_notification_clicks(window, cx);
         workspace.connect(window, cx);
         workspace
     }
@@ -176,6 +180,29 @@ impl Workspace {
                     workspace.reload_settings(window, cx)
                 });
                 if reloaded.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// From the app bundle, a click on a notification brings the app to the
+    /// front with that notification's tab.
+    fn watch_notification_clicks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cfg!(test) || !super::bundle_notifications::available() {
+            return;
+        }
+        let mut clicks = super::bundle_notifications::clicks();
+        self.notification_task = cx.spawn_in(window, async move |workspace, cx| {
+            while let Some(session) = clicks.next().await {
+                let shown = workspace.update_in(cx, |workspace, window, cx| {
+                    cx.activate(true);
+                    window.activate_window();
+                    if workspace.sessions.iter().any(|known| known.id == session) {
+                        workspace.activate(session, window, cx);
+                    }
+                });
+                if shown.is_err() {
                     break;
                 }
             }
@@ -630,7 +657,11 @@ impl Workspace {
             .map(|session| session.title.clone())
             .unwrap_or_default();
         let body = message.unwrap_or_else(|| "Claude is waiting for you".to_string());
-        (self.notifier)(Notification { subtitle, body });
+        (self.notifier)(Notification {
+            session: id,
+            subtitle,
+            body,
+        });
     }
 
     /// Asks the daemon to stop every session and itself. The tabs stay on
@@ -1533,6 +1564,7 @@ mod tests {
         assert_eq!(
             posted.take(),
             [Notification {
+                session: hidden,
                 subtitle: title,
                 body: "Claude needs your permission to use Bash".to_string(),
             }]

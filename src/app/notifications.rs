@@ -1,12 +1,15 @@
-//! macOS notifications. Until Ruche runs from an app bundle (which
-//! `UNUserNotificationCenter` requires), they go through `osascript`.
+//! macOS notifications. From the app bundle they go through
+//! `UNUserNotificationCenter` (see `bundle_notifications`); a bare binary,
+//! which that API refuses, falls back to `osascript`.
 
 use std::process::{Command, Stdio};
 
 /// What a notification shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
-    /// The tab it is about.
+    /// The session it is about.
+    pub session: crate::protocol::SessionId,
+    /// That session's tab title.
     pub subtitle: String,
     pub body: String,
 }
@@ -48,12 +51,20 @@ fn quote(text: &str) -> String {
     quoted
 }
 
-/// Posts the notification, without waiting for it and without ever failing
-/// the caller.
+/// Posts the notification the best way available, without waiting for it
+/// and without ever failing the caller.
 pub fn post(notification: Notification) {
+    if super::bundle_notifications::available() {
+        super::bundle_notifications::post(notification);
+    } else {
+        post_with_osascript(&notification);
+    }
+}
+
+fn post_with_osascript(notification: &Notification) {
     let spawned = Command::new("/usr/bin/osascript")
         .arg("-e")
-        .arg(script(&notification))
+        .arg(script(notification))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -86,6 +97,7 @@ mod tests {
     #[test]
     fn the_script_survives_quotes_and_line_breaks() {
         let notification = Notification {
+            session: 1,
             subtitle: "my \"tab\"".to_string(),
             body: "Claude needs your permission\nto use C:\\path".to_string(),
         };

@@ -65,7 +65,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 ## M8 — App bundle
 
-- [ ] `scripts/bundle.sh` builds `target/release/Ruche.app` (Info.plist, bundle id `dev.ruche.Ruche`, placeholder icon); notifications use `UNUserNotificationCenter` from the bundle. Do not install it outside the repo
+- [x] `scripts/bundle.sh` builds `target/release/Ruche.app` (Info.plist, bundle id `dev.ruche.Ruche`, placeholder icon); notifications use `UNUserNotificationCenter` from the bundle. Do not install it outside the repo (done in AFK — bundle built and verified under `target/release`; `UNUserNotificationCenter` code never posted for real)
 - [ ] README: install, settings reference, shortcuts, architecture in a few lines
 
 ## Later

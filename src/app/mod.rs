@@ -1,5 +1,6 @@
 //! The GPUI app: one window with the tab sidebar and the terminal area.
 
+mod bundle_notifications;
 mod link;
 mod name_editor;
 mod notifications;
