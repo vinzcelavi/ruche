@@ -460,7 +460,7 @@ impl Workspace {
     }
 
     /// Sends a request; a failed write means the daemon is gone.
-    fn send(&mut self, message: ClientMessage, cx: &mut Context<Self>) {
+    pub(super) fn send(&mut self, message: ClientMessage, cx: &mut Context<Self>) {
         let Link::Connected(writer) = &mut self.link else {
             return;
         };

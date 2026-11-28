@@ -49,7 +49,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 - [x] Write Ruche's hooks file and launch Claude with `--settings <path>`; `ruche hook <event>` reads stdin + `RUCHE_SESSION_ID`, sends to the daemon, exits fast and silently when the daemon is down. Unit test the stdin parsing with captured payload shapes (done in AFK — `src/hook.rs`, `src/daemon/claude.rs`; payload shapes from the docs, not captured)
 - [x] `SessionStart` stores the `session_id`; `UserPromptSubmit` / `Notification` / `Stop` set working / waiting / done; daemon broadcasts `Status` (done in AFK — state machine in `ClaudeState::after`; `Status` + `Sessions` broadcasts)
-- [ ] Sidebar dot per state, theme colors
+- [x] Sidebar dot per state, theme colors (done in AFK — accent (breathing) / warning / muted; not checked visually)
 - [ ] Notification when a tab turns "waiting" and is not visible or the window is not focused; click focuses it if feasible
 
 ## M6 — Splits

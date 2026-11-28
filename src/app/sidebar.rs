@@ -1,9 +1,15 @@
 //! The left panel: one row per session, and the button that opens a new one.
 
-use gpui::{ClickEvent, Context, Rgba, SharedString, Stateful, Window, div, prelude::*, px};
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, Rgba, SharedString, Stateful, Window,
+    div, prelude::*, pulsating_between, px,
+};
 
 use super::workspace::Workspace;
-use crate::protocol::{SessionId, SessionInfo, SessionKind};
+use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
+use crate::theme::Theme;
 
 /// Height of the strip left free at the top of the sidebar for the traffic
 /// lights; it also serves as the window's drag handle.
@@ -14,6 +20,40 @@ const ROW_HEIGHT: f32 = 28.0;
 
 /// Panel labels are a notch smaller than the UI font size, as in Zed.
 const LABEL_SCALE: f32 = 0.875;
+
+/// Diameter of the dot showing what Claude is doing in a tab.
+const STATUS_DOT_SIZE: f32 = 8.0;
+
+/// The dot's color: the accent while Claude works, the warning color when
+/// it waits for the user, a muted one when it is done.
+fn status_color(theme: &Theme, state: ClaudeState) -> Rgba {
+    match state {
+        ClaudeState::Working => theme.text_accent,
+        ClaudeState::Waiting => theme.warning,
+        ClaudeState::Done => theme.icon_muted,
+    }
+}
+
+/// The dot itself; it breathes while Claude works.
+fn status_dot(theme: &Theme, id: SessionId, state: ClaudeState) -> AnyElement {
+    let dot = div()
+        .flex_none()
+        .ml(px(6.0))
+        .size(px(STATUS_DOT_SIZE))
+        .rounded_full()
+        .bg(status_color(theme, state));
+    if state != ClaudeState::Working {
+        return dot.into_any_element();
+    }
+    dot.with_animation(
+        ("working", id as usize),
+        Animation::new(Duration::from_millis(1600))
+            .repeat()
+            .with_easing(pulsating_between(0.35, 1.0)),
+        |dot, opacity| dot.opacity(opacity),
+    )
+    .into_any_element()
+}
 
 /// A tab being dragged to another place in the list. Also the view that
 /// follows the pointer during the drag.
@@ -174,6 +214,11 @@ impl Workspace {
                         .child(session.title.clone()),
                 ),
             })
+            .children(
+                session
+                    .claude_state
+                    .map(|state| status_dot(theme, id, state)),
+            )
             // A session whose process is gone says so.
             .when(session.exited.is_some(), |tab| {
                 tab.child(
@@ -360,6 +405,57 @@ mod tests {
             workspace.read_with(cx, |workspace, cx| workspace.active_session(cx)),
             active
         );
+        daemon.shutdown();
+    }
+
+    #[test]
+    fn each_state_has_its_theme_color() {
+        let theme = Theme::builtin(Theme::DEFAULT).unwrap();
+        assert_eq!(
+            status_color(&theme, ClaudeState::Working),
+            theme.text_accent
+        );
+        assert_eq!(status_color(&theme, ClaudeState::Waiting), theme.warning);
+        assert_eq!(status_color(&theme, ClaudeState::Done), theme.icon_muted);
+        // Three states the eye can tell apart.
+        assert_ne!(theme.text_accent, theme.warning);
+        assert_ne!(theme.warning, theme.icon_muted);
+        assert_ne!(theme.text_accent, theme.icon_muted);
+    }
+
+    #[gpui::test]
+    fn the_sidebar_follows_the_claude_state(cx: &mut TestAppContext) {
+        use crate::protocol::{ClientMessage, HookEvent};
+        let (daemon, config) = start_daemon("dot");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let id = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.sessions[0].claude_state),
+            None
+        );
+
+        // Stand in for `ruche hook`, then let the sidebar draw each state
+        // (the working dot is animated).
+        for (event, expected) in [
+            (HookEvent::UserPromptSubmit, Some(ClaudeState::Working)),
+            (HookEvent::Notification, Some(ClaudeState::Waiting)),
+            (HookEvent::Stop, Some(ClaudeState::Done)),
+            (HookEvent::SessionEnd, None),
+        ] {
+            workspace.update(cx, |workspace, cx| {
+                let hook = ClientMessage::Hook {
+                    id,
+                    event,
+                    claude_session_id: None,
+                    message: None,
+                };
+                workspace.send(hook, cx);
+            });
+            wait_until(&workspace, cx, |workspace, _| {
+                workspace.sessions[0].claude_state == expected
+            });
+        }
         daemon.shutdown();
     }
 }

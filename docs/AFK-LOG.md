@@ -304,6 +304,9 @@
   Tests: the state machine, and an integration test firing the real
   `ruche hook` for a whole turn and reading the broadcasts as a second
   client.
+- **M5 sidebar dot — done, not checked visually.** `src/app/sidebar.rs`,
+  `src/app/workspace.rs`. Tests: the color of each state, and a GPUI test
+  sending the hook messages and drawing the sidebar in each state.
 
 ### To validate
 
@@ -419,3 +422,6 @@
   "Claude conversation known".
 - A starting daemon now waits up to 300 ms for the lock before concluding
   that another daemon runs.
+- Status dot: 8 px, at the right of the title. Working: `text.accent`,
+  breathing (opacity 0.35 ↔ 1 over 1.6 s). Waiting: `warning`. Done:
+  `icon.muted`. No dot when Claude has said nothing yet or has exited.
