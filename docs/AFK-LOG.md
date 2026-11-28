@@ -251,6 +251,17 @@
   trip, damaged / foreign-version files, the directory being followed on a
   real PTY, and an integration test reading `sessions.json` after create,
   rename, reorder, `cd`, close and daemon shutdown.
+- **M4 restore — done.** `src/daemon/server.rs`, `tests/daemon.rs`. At start
+  the daemon reads `sessions.json` and spawns each saved tab again under its
+  saved id, in order, with its name and directory; new ids continue after
+  the highest restored one. For a Claude tab with a known conversation the
+  command becomes `<new_tab.command> --resume '<id>'`; `Restart` of an
+  exited Claude tab does the same. Tests (fake command only): a hand-written
+  file restored with ids, order, kinds, names, `--resume abc-123` on screen,
+  the shell back in its directory, the fallback for a missing directory;
+  tabs coming back with new processes after a daemon stop and start; an
+  unreadable file set aside. The conversation ids themselves only exist once
+  M5's hooks report them.
 
 ### To validate
 
@@ -341,3 +352,13 @@
   current directory, read from the kernel once a second (no shell
   integration needed). So `cd ruche` renames the tab "ruche" within a second.
   Alternative: keep the directory the tab was opened in.
+- Restored tabs start their processes as soon as the daemon starts, at 80x24
+  until the app attaches and resizes them. So after a reboot, the first
+  launch of Ruche starts one `claude --resume <id>` per saved Claude tab at
+  once. Alternative: start each restored tab only when it is first shown.
+- A Claude tab whose conversation id is unknown (hooks never reported it)
+  is restored with the plain `new_tab.command`, i.e. a new conversation, not
+  `claude --continue`.
+- A saved directory that no longer exists falls back to `new_tab.cwd`. An
+  unreadable `sessions.json` is moved to `sessions.json.unreadable` and the
+  daemon starts empty.

@@ -842,3 +842,142 @@ fn sessions_json_follows_every_change() {
     std::thread::sleep(Duration::from_millis(1200));
     assert_eq!(ids(&saved_sessions(&config, |_| true)), [shell]);
 }
+
+/// Writes a `sessions.json` as a previous daemon would have left it.
+fn write_saved_sessions(config: &DaemonConfig, sessions: serde_json::Value) {
+    let saved = serde_json::json!({ "version": 1, "sessions": sessions });
+    std::fs::write(config.sessions_path(), saved.to_string()).unwrap();
+}
+
+#[test]
+fn a_fresh_daemon_recreates_the_saved_tabs() {
+    // The settings are written by hand: the daemon must not be running yet.
+    let config = config("restore");
+    let settings = serde_json::json!({
+        "terminal": { "shell": { "program": "/bin/sh" } },
+        "new_tab": { "cwd": config.state_dir, "command": "echo fake claude" },
+    });
+    std::fs::write(&config.settings_path, settings.to_string()).unwrap();
+    let dir = config.state_dir.display().to_string();
+    std::fs::create_dir(config.state_dir.join("project")).unwrap();
+    write_saved_sessions(
+        &config,
+        serde_json::json!([
+            { "id": 7, "kind": "Claude", "cwd": dir, "name": "notes", "claude_session_id": "abc-123" },
+            { "id": 3, "kind": "Shell", "cwd": format!("{dir}/project"), "name": null },
+            { "id": 5, "kind": "Claude", "cwd": format!("{dir}/gone"), "name": null },
+        ]),
+    );
+
+    let daemon = Daemon::start(config.clone()).unwrap();
+    let mut connection = Connection::connect(&config.socket_path()).unwrap();
+    connection
+        .stream()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    connection.send(&ClientMessage::List).unwrap();
+    let sessions = recv_until(&mut connection, |message| match message {
+        ServerMessage::Sessions(sessions) => Some(sessions),
+        _ => None,
+    });
+    // Same ids, order, kinds and names; all running again.
+    let summary: Vec<(SessionId, SessionKind, &str)> = sessions
+        .iter()
+        .map(|session| (session.id, session.kind, session.title.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (7, SessionKind::Claude, "notes"),
+            (3, SessionKind::Shell, "project"),
+            // Its directory is gone: back to the default one.
+            (5, SessionKind::Claude, "d-restore"),
+        ]
+    );
+    assert!(sessions.iter().all(|session| session.exited.is_none()));
+
+    // The Claude tab resumes its conversation; one without a known
+    // conversation just runs the command.
+    snapshot_containing(&mut connection, 7, "fake claude --resume abc-123");
+    let fresh = frame_text(&snapshot_containing(&mut connection, 5, "fake claude"));
+    assert!(!fresh.contains("--resume"), "{fresh}");
+    // The shell is back where it was.
+    let mut shell = Viewer::attach(&config, 3);
+    shell.wait_for_text("$");
+    shell.type_text("pwd\n");
+    shell.wait_for_text(&format!("{dir}/project\n"));
+
+    // New tabs get ids past the restored ones.
+    assert_eq!(create(&mut connection, SessionKind::Shell), 8);
+    daemon.shutdown();
+}
+
+#[test]
+fn tabs_come_back_after_the_daemon_was_stopped() {
+    let (daemon, config) = start("stop-start", "echo pid=$$.; cat");
+    let mut connection = connect(&config);
+    let first = create(&mut connection, SessionKind::Claude);
+    let second = create(&mut connection, SessionKind::Shell);
+    connection
+        .send(&ClientMessage::Rename {
+            id: second,
+            name: Some("scratch".to_string()),
+        })
+        .unwrap();
+    connection
+        .send(&ClientMessage::Reorder {
+            ids: vec![second, first],
+        })
+        .unwrap();
+    let pid_of = |connection: &mut Connection| {
+        let text = frame_text(&snapshot_containing(connection, first, "pid="));
+        text.split("pid=")
+            .nth(1)
+            .unwrap()
+            .split('.')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let old_pid = pid_of(&mut connection);
+    saved_sessions(&config, |sessions| {
+        sessions.len() == 2 && sessions[0]["name"] == "scratch"
+    });
+    daemon.shutdown();
+
+    let daemon = Daemon::start(config.clone()).unwrap();
+    let mut connection = Connection::connect(&config.socket_path()).unwrap();
+    connection
+        .stream()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    connection.send(&ClientMessage::List).unwrap();
+    let sessions = recv_until(&mut connection, |message| match message {
+        ServerMessage::Sessions(sessions) => Some(sessions),
+        _ => None,
+    });
+    let summary: Vec<(SessionId, &str)> = sessions
+        .iter()
+        .map(|session| (session.id, session.title.as_str()))
+        .collect();
+    assert_eq!(summary, [(second, "scratch"), (first, "d-stop-start")]);
+    // The tab is the same, the process is a new one.
+    assert_ne!(pid_of(&mut connection), old_pid);
+    daemon.shutdown();
+}
+
+#[test]
+fn an_unreadable_sessions_json_is_set_aside() {
+    let config = config("unreadable");
+    std::fs::write(config.sessions_path(), "{ not json").unwrap();
+    let daemon = Daemon::start(config.clone()).unwrap();
+    let mut connection = connect(&config);
+    connection.send(&ClientMessage::List).unwrap();
+    assert_eq!(
+        connection.recv().unwrap(),
+        Some(ServerMessage::Sessions(Vec::new()))
+    );
+    let aside = config.state_dir.join("sessions.json.unreadable");
+    assert_eq!(std::fs::read_to_string(aside).unwrap(), "{ not json");
+    daemon.shutdown();
+}

@@ -178,6 +178,7 @@ impl Daemon {
             state: Mutex::new(State::default()),
             stopping: AtomicBool::new(false),
         });
+        inner.restore();
         let ticker_inner = Arc::downgrade(&inner);
         std::thread::Builder::new()
             .name("ticker".to_string())
@@ -469,10 +470,51 @@ impl Inner {
         let mut state = self.state.lock().unwrap();
         state.next_session_id += 1;
         let id = state.next_session_id;
-        let session = self.spawn_session(id, kind, cwd, cols, rows)?;
+        let session = self.spawn_session(id, kind, cwd, cols, rows, None)?;
         state.sessions.push(Arc::new(session));
         self.announce(&mut state);
         Ok(id)
+    }
+
+    /// Recreates the tabs saved in `sessions.json`. Runs once, on a daemon
+    /// that has no session yet: after a reboot, or after the previous daemon
+    /// was stopped. The processes are new; ids, order, names and directories
+    /// are the saved ones, and Claude tabs resume their conversation.
+    fn restore(self: &Arc<Self>) {
+        let path = self.config.sessions_path();
+        let saved = match SavedState::load(&path) {
+            Ok(saved) => saved,
+            Err(error) => {
+                // Kept aside for inspection: the next change would overwrite it.
+                let aside = path.with_extension("json.unreadable");
+                log(format!(
+                    "cannot read {}: {error}; moved to {}",
+                    path.display(),
+                    aside.display()
+                ));
+                let _ = std::fs::rename(&path, &aside);
+                return;
+            }
+        };
+        let mut state = self.state.lock().unwrap();
+        for saved in saved.sessions {
+            state.next_session_id = state.next_session_id.max(saved.id);
+            // A directory that is gone falls back to the default one.
+            let cwd = Some(PathBuf::from(&saved.cwd)).filter(|cwd| cwd.is_dir());
+            let spawned =
+                self.spawn_session(saved.id, saved.kind, cwd, 80, 24, saved.claude_session_id);
+            match spawned {
+                Ok(session) => {
+                    session.state().name = saved.name;
+                    state.sessions.push(Arc::new(session));
+                }
+                Err(error) => log(format!("session {} not restored: {error}", saved.id)),
+            }
+        }
+        if !state.sessions.is_empty() {
+            log(format!("restored {} session(s)", state.sessions.len()));
+        }
+        self.persist(&mut state);
     }
 
     /// Runs the session's command again in the same tab: same id, kind,
@@ -485,7 +527,7 @@ impl Inner {
             .position(|session| session.id() == id)
             .ok_or_else(|| format!("no such session: {id}"))?;
         let old = state.sessions[index].clone();
-        let (name, size, cwd) = {
+        let (name, size, cwd, resume) = {
             let old_state = old.state();
             if old_state.exited.is_none() {
                 return Err(format!("session {id} is still running"));
@@ -494,10 +536,17 @@ impl Inner {
                 old_state.name.clone(),
                 old_state.size,
                 old_state.cwd.clone(),
+                old_state.claude_session_id.clone(),
             )
         };
-        let session =
-            self.spawn_session(id, old.kind(), Some(cwd), size.num_cols, size.num_lines)?;
+        let session = self.spawn_session(
+            id,
+            old.kind(),
+            Some(cwd),
+            size.num_cols,
+            size.num_lines,
+            resume,
+        )?;
         session.state().name = name;
         state.sessions[index] = Arc::new(session);
         self.announce(&mut state);
@@ -505,7 +554,8 @@ impl Inner {
     }
 
     /// Starts a session's process from the current settings. `cwd` defaults
-    /// to `new_tab.cwd`.
+    /// to `new_tab.cwd`. `resume` is the Claude conversation a Claude tab
+    /// picks up again.
     fn spawn_session(
         self: &Arc<Self>,
         id: SessionId,
@@ -513,10 +563,11 @@ impl Inner {
         cwd: Option<PathBuf>,
         cols: u16,
         rows: u16,
+        resume: Option<String>,
     ) -> Result<Session, String> {
         let settings = Settings::load_from(&self.config.settings_path);
         let cwd = cwd.unwrap_or_else(|| PathBuf::from(&settings.new_tab.cwd));
-        let (program, args) = command_line(&settings, kind);
+        let (program, args) = command_line(&settings, kind, resume.as_deref());
         let options = SessionOptions {
             program,
             args,
@@ -538,6 +589,7 @@ impl Inner {
             }
         })
         .map_err(|error| format!("cannot start the session: {error}"))?;
+        session.state().claude_session_id = resume;
         log(format!(
             "session {id} started ({kind:?}, pid {}, {})",
             session.pid(),
@@ -571,18 +623,23 @@ impl Inner {
 }
 
 /// The program and arguments of a new session: a login interactive shell,
-/// which for a Claude session first runs the `new_tab.command` and stays once
-/// it exits.
-fn command_line(settings: &Settings, kind: SessionKind) -> (String, Vec<String>) {
+/// which for a Claude session first runs the `new_tab.command` (resuming the
+/// conversation `resume` when there is one) and stays once it exits.
+fn command_line(
+    settings: &Settings,
+    kind: SessionKind,
+    resume: Option<&str>,
+) -> (String, Vec<String>) {
     let shell = &settings.terminal.shell.program;
     let mut args = vec!["-l".to_string(), "-i".to_string()];
     if kind == SessionKind::Claude {
+        let mut command = settings.new_tab.command.clone();
+        if let Some(conversation) = resume {
+            command.push_str(" --resume ");
+            command.push_str(&shell_quote(conversation));
+        }
         args.push("-c".to_string());
-        args.push(format!(
-            "{}; exec {} -l -i",
-            settings.new_tab.command,
-            shell_quote(shell)
-        ));
+        args.push(format!("{command}; exec {} -l -i", shell_quote(shell)));
     }
     (shell.clone(), args)
 }
@@ -631,15 +688,17 @@ mod tests {
         settings.terminal.shell.program = "/bin/zsh".to_string();
         settings.new_tab.command = "claude".to_string();
         assert_eq!(
-            command_line(&settings, SessionKind::Shell),
+            command_line(&settings, SessionKind::Shell, Some("ignored")),
             (
                 "/bin/zsh".to_string(),
                 vec!["-l".to_string(), "-i".to_string()]
             )
         );
-        let (program, args) = command_line(&settings, SessionKind::Claude);
+        let (program, args) = command_line(&settings, SessionKind::Claude, None);
         assert_eq!(program, "/bin/zsh");
         assert_eq!(args, ["-l", "-i", "-c", "claude; exec '/bin/zsh' -l -i"]);
+        let (_, args) = command_line(&settings, SessionKind::Claude, Some("abc-123"));
+        assert_eq!(args[3], "claude --resume 'abc-123'; exec '/bin/zsh' -l -i");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 }

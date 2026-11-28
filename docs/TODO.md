@@ -42,7 +42,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 - [x] Quit the app, relaunch → same tabs, same order, same screens, processes still running (integration test at daemon level + manual check) (done in AFK — tests at daemon and app level; real binaries checked through the session dump, not by eye)
 - [x] `sessions.json` (order, titles, kind, cwd, layout, Claude `session_id`) written atomically on every change (done in AFK — `src/daemon/store.rs`; layout joins with M6, Claude ids with M5)
-- [ ] Fresh daemon with a saved `sessions.json` and no live sessions (reboot) → recreate the tabs; Claude tabs run `claude --resume <session_id>`, shells open in their last cwd
+- [x] Fresh daemon with a saved `sessions.json` and no live sessions (reboot) → recreate the tabs; Claude tabs run `claude --resume <session_id>`, shells open in their last cwd (done in AFK — restored at daemon start; `--resume` tested with a fake command)
 - [ ] Menu: "Quit" (app only, `cmd-q`) and "Quit and Stop All Sessions"
 
 ## M5 — Claude status
