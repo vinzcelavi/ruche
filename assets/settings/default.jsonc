@@ -15,7 +15,10 @@
   "buffer_font_size": 12,
   "terminal": {
     "shell": { "program": "/bin/zsh" },
-    "scrollback_lines": 10000
+    "scrollback_lines": 10000,
+    // true: option-letter sends ESC + letter (meta). false: option types the
+    // character your keyboard layout puts there, such as { } [ ] | on AZERTY.
+    "option_as_meta": false
   },
   // cmd-t: run `command` in a login shell started in `cwd`; the shell stays
   // when the command exits. cmd-shift-t opens the shell alone.

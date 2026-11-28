@@ -4,6 +4,7 @@ pub mod app;
 pub mod client;
 pub mod daemon;
 pub mod fonts;
+pub mod keys;
 pub mod paths;
 pub mod protocol;
 pub mod screen;

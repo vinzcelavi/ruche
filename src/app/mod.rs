@@ -59,7 +59,19 @@ pub fn run() {
         let theme = load_theme(&settings);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new(
+                "cmd-v",
+                terminal_view::Paste,
+                Some(terminal_view::KEY_CONTEXT),
+            ),
+            KeyBinding::new(
+                "cmd-k",
+                terminal_view::Clear,
+                Some(terminal_view::KEY_CONTEXT),
+            ),
+        ]);
         cx.set_menus(vec![Menu {
             name: "Ruche".into(),
             items: vec![MenuItem::action("Quit Ruche", Quit)],

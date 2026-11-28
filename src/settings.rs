@@ -35,6 +35,9 @@ pub struct Shell {
 pub struct TerminalSettings {
     pub shell: Shell,
     pub scrollback_lines: usize,
+    /// Option-letter sends ESC + letter instead of typing the layout's
+    /// character.
+    pub option_as_meta: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

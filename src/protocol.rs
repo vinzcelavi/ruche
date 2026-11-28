@@ -57,6 +57,10 @@ pub enum ClientMessage {
         id: SessionId,
         delta: i32,
     },
+    /// Empties the screen and the scrollback, then has the program redraw.
+    Clear {
+        id: SessionId,
+    },
     /// Hangs up the session's process group and forgets the session.
     Close {
         id: SessionId,
@@ -311,6 +315,7 @@ mod tests {
                 cell_height: 17,
             },
             ClientMessage::Scroll { id: 7, delta: -3 },
+            ClientMessage::Clear { id: 7 },
             ClientMessage::Close { id: u64::MAX },
         ];
         let server = vec![

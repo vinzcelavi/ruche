@@ -124,6 +124,20 @@
   box when the view has no focus; color from `players[0].cursor`. Unit tests
   on colors and span layout, and a paint smoke test in GPUI's test window
   (which draws nothing). Trial run: session created, no error, no crash.
+- **M2 keyboard — done.** `src/keys.rs`, `src/app/terminal_view.rs`,
+  `src/app/workspace.rs`, `src/app/mod.rs`, `src/protocol.rs` (+ `Clear`),
+  `src/daemon/session.rs`, `src/daemon/server.rs`, `src/settings.rs`,
+  `assets/settings/default.jsonc`. Special keys are encoded by a pure function
+  (xterm sequences, application cursor mode, modifier parameters, control
+  characters). Printable keys are not handled on key down: their text arrives
+  through GPUI's text input handler, which gives dead keys, option characters
+  and input methods; text being composed is drawn underlined at the cursor.
+  IME was cheap, so it is in. `cmd-v` pastes (bracketed when the program asked
+  for it, escape characters stripped), `cmd-k` asks the daemon to clear screen
+  and scrollback and to send a form feed. `cmd-c` is wired with the selection
+  item. The view emits requests as GPUI events; the workspace owns the
+  socket. Tests: 6 on the encoding, 2 GPUI tests simulating keystrokes, typed
+  text, paste, clear and a dead-key composition.
 
 ### To validate
 
@@ -160,3 +174,12 @@
   Alternative: a `terminal.line_height` setting (Zed has one).
 - The cursor does not blink (the TODO marks blinking as optional).
 - Ligatures of Lilex are left on for ASCII runs (toggle is in "Later").
+- "alt as meta" is a setting, `terminal.option_as_meta`, **off by default** as
+  in Zed: option then types the character of the keyboard layout (needed for
+  `{ } [ ] | \ ~` on AZERTY). Whatever the setting, option-left/right send
+  ESC b / ESC f (word motion), option-backspace ESC DEL, option-enter ESC CR.
+  Alternative: meta on by default, which breaks those characters on layouts
+  that need option.
+- Extra key conventions not listed in the TODO: shift-enter sends a line feed
+  (new line without submitting in Claude Code), cmd-left / cmd-right send
+  ctrl-a / ctrl-e, cmd-backspace sends ctrl-u.

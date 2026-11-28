@@ -18,7 +18,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::{Config, Term, TermDamage};
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, Options, Pty, Shell};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 
 use super::screen;
 pub use crate::protocol::SessionId;
@@ -270,6 +270,18 @@ impl Session {
         state.generation += 1;
         drop(state);
         self.shared.changed.notify_all();
+    }
+
+    /// Empties the screen and the scrollback, then sends a form feed so that
+    /// the shell redraws its prompt at the top.
+    pub fn clear(&self) -> io::Result<()> {
+        let mut state = self.state();
+        state.term.clear_screen(ClearMode::All);
+        state.term.clear_screen(ClearMode::Saved);
+        state.generation += 1;
+        drop(state);
+        self.shared.changed.notify_all();
+        self.write(b"\x0c")
     }
 
     /// Sends the whole screen to `sender`, then every later change until
@@ -724,6 +736,22 @@ mod tests {
         viewer.pump_until(|screen| screen.text().contains("before"));
         // Nothing else comes from the program; the timeout alone frees it.
         viewer.pump_until(|screen| screen.text().contains("held back"));
+    }
+
+    #[test]
+    fn clear_empties_screen_and_scrollback() {
+        let session = sh(
+            "i=1; while [ $i -le 60 ]; do echo row$i; i=$((i+1)); done; stty raw -echo; dd bs=1 count=1 2>/dev/null | od -c",
+        );
+        assert!(session.wait_until(TIMEOUT, |state| state.text().contains("row60")));
+        assert!(session.state().term.grid().history_size() > 0);
+        session.clear().unwrap();
+        let state = session.state();
+        assert_eq!(state.term.grid().history_size(), 0);
+        assert!(!state.text().contains("row"), "{:?}", state.text());
+        drop(state);
+        // The program got the form feed.
+        assert!(session.wait_until(TIMEOUT, |state| state.text().contains("\\f")));
     }
 
     #[test]

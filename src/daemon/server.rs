@@ -344,6 +344,9 @@ impl Inner {
                 session(id)?.resize(cols, rows, cell_width, cell_height)
             }
             ClientMessage::Scroll { id, delta } => session(id)?.scroll(delta),
+            ClientMessage::Clear { id } => session(id)?
+                .clear()
+                .map_err(|error| format!("clear failed: {error}"))?,
             ClientMessage::Close { id } => {
                 let session = session(id)?;
                 let mut state = self.state.lock().unwrap();

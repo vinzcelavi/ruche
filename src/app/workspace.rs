@@ -4,7 +4,7 @@ use futures::StreamExt;
 use gpui::{Context, Entity, Focusable, Task, Window, div, prelude::*, px};
 
 use super::link::{self, LinkEvent};
-use super::terminal_view::TerminalView;
+use super::terminal_view::{TerminalEvent, TerminalView};
 use crate::client::ConnectionWriter;
 use crate::daemon::DaemonConfig;
 use crate::protocol::{ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind};
@@ -153,6 +153,10 @@ impl Workspace {
             self.send(ClientMessage::Detach { id: previous }, cx);
         }
         let terminal = cx.new(|cx| TerminalView::new(id, &self.settings, &self.theme, cx));
+        cx.subscribe(&terminal, |workspace, _, event, cx| match event {
+            TerminalEvent::Request(message) => workspace.send(message.clone(), cx),
+        })
+        .detach();
         window.focus(&terminal.focus_handle(cx));
         self.terminal = Some(terminal);
         self.send(ClientMessage::Attach { id }, cx);
