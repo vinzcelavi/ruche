@@ -5,7 +5,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 ## M0 — Scaffold
 
-- [ ] `cargo init` (edition 2024), deps `gpui` 0.2, `alacritty_terminal` 0.26, `serde`, `serde_json`; `.gitignore` has `target/`. Subcommands `ruche`, `ruche daemon`, `ruche hook <event>` (plain `std::env::args` or `clap`, your call)
+- [x] `cargo init` (edition 2024), deps `gpui` 0.2, `alacritty_terminal` 0.26, `serde`, `serde_json`; `.gitignore` has `target/`. Subcommands `ruche`, `ruche daemon`, `ruche hook <event>` (plain `std::env::args` or `clap`, your call) (done in AFK — crate builds, subcommands parsed with `std::env::args`, stubs for now)
 - [ ] Theme loading: parse the Zed theme JSON (`assets/themes/catppuccin-blur.json`, embedded with `include_str!`) into a `Theme` struct holding the keys we use (chrome + `terminal.*` + `background.appearance`). Unit test: Mocha's `terminal.background` is `#1e1e2e`, appearance is `blurred`
 - [ ] Settings: embedded JSONC defaults, `~/.config/ruche/settings.json` merged over them (created with the defaults on first launch), `~` expansion. Unit tests on merge and on a malformed file (falls back to defaults, logs the error)
 - [ ] Embed Lilex and IBM Plex Sans (`include_bytes!`) and register them with GPUI's text system
