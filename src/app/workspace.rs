@@ -8,10 +8,13 @@ use gpui::{
 
 use super::link::{self, LinkEvent};
 use super::name_editor::{NameEditor, NameEditorEvent};
+use super::notifications::{self, Notification};
 use super::terminal_view::{TerminalEvent, TerminalView};
 use crate::client::ConnectionWriter;
 use crate::daemon::DaemonConfig;
-use crate::protocol::{ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind};
+use crate::protocol::{
+    ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind,
+};
 use crate::settings::Settings;
 use crate::theme::Theme;
 
@@ -56,6 +59,8 @@ pub struct Workspace {
     terminal: Option<Entity<TerminalView>>,
     /// The tab being renamed and its editor.
     pub(super) renaming: Option<(SessionId, Entity<NameEditor>)>,
+    /// Posts a notification; replaced in tests, which must stay silent.
+    pub(super) notifier: Box<dyn Fn(Notification)>,
     /// Holds the keyboard when no terminal does, so that shortcuts still
     /// reach the workspace.
     focus_handle: FocusHandle,
@@ -81,6 +86,11 @@ impl Workspace {
             sessions: Vec::new(),
             terminal: None,
             renaming: None,
+            notifier: if cfg!(test) {
+                Box::new(|_| {})
+            } else {
+                Box::new(notifications::post)
+            },
             focus_handle: cx.focus_handle(),
             asked_for_first_session: false,
         };
@@ -147,6 +157,13 @@ impl Workspace {
                 }
             }
             ServerMessage::Busy { id, process } => self.confirm_close(id, &process, window, cx),
+            ServerMessage::Status {
+                id,
+                state: Some(ClaudeState::Waiting),
+                message,
+            } => {
+                self.notify_waiting(id, message, window, cx);
+            }
             ServerMessage::Exited { .. } | ServerMessage::Status { .. } => {}
             ServerMessage::Error { message } => eprintln!("ruche: daemon: {message}"),
         }
@@ -312,6 +329,29 @@ impl Workspace {
         ids.remove(from);
         ids.insert(target, id);
         self.send(ClientMessage::Reorder { ids }, cx);
+    }
+
+    /// Claude started waiting in a tab: tells the user, unless they are
+    /// looking at that tab.
+    fn notify_waiting(
+        &mut self,
+        id: SessionId,
+        message: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_screen = self.active_session(cx) == Some(id);
+        if !notifications::should_notify(on_screen, window.is_window_active()) {
+            return;
+        }
+        let subtitle = self
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map(|session| session.title.clone())
+            .unwrap_or_default();
+        let body = message.unwrap_or_else(|| "Claude is waiting for you".to_string());
+        (self.notifier)(Notification { subtitle, body });
     }
 
     /// Asks the daemon to stop every session and itself. The tabs stay on
@@ -813,9 +853,14 @@ mod tests {
         wait_until(&workspace, cx, |workspace, cx| {
             screen_text(workspace, cx).contains('$')
         });
-        // Something runs in the second tab: cat, proven by its echo.
-        cx.simulate_input("cat");
+        // Something runs in the second tab: cat, proven by its echo. The
+        // marker says the shell has handed the terminal over; keys typed
+        // while it is still switching modes may not reach cat as a line.
+        cx.simulate_input("echo handed-$((1+1)); cat");
         cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains("handed-2")
+        });
         cx.simulate_input("ping");
         cx.simulate_keystrokes("enter");
         wait_until(&workspace, cx, |workspace, cx| {
@@ -999,5 +1044,80 @@ mod tests {
         assert!(!config.socket_path().exists());
         let saved = std::fs::read_to_string(config.sessions_path()).unwrap();
         assert!(saved.contains("\"kind\": \"Shell\""), "{saved}");
+    }
+
+    #[gpui::test]
+    fn a_waiting_tab_notifies_unless_it_is_being_looked_at(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use crate::protocol::HookEvent;
+        let (daemon, config) = start_daemon("notify");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_keystrokes("cmd-shift-t");
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 2
+                && workspace.active_session(cx) == Some(workspace.sessions[1].id)
+        });
+        let posted: Rc<RefCell<Vec<Notification>>> = Rc::default();
+        let sink = posted.clone();
+        let (hidden, shown) = workspace.update(cx, |workspace, _| {
+            workspace.notifier = Box::new(move |notification| sink.borrow_mut().push(notification));
+            (workspace.sessions[0].id, workspace.sessions[1].id)
+        });
+        // Claude asks something in tab `id`, then the user answers.
+        let ask = |id: SessionId, message: Option<&str>, cx: &mut gpui::VisualTestContext| {
+            let message = message.map(str::to_string);
+            workspace.update(cx, |workspace, cx| {
+                let notification = ClientMessage::Hook {
+                    id,
+                    event: HookEvent::Notification,
+                    claude_session_id: None,
+                    message,
+                };
+                workspace.send(notification, cx);
+            });
+            let index = if id == hidden { 0 } else { 1 };
+            wait_until(&workspace, cx, move |workspace, _| {
+                workspace.sessions[index].claude_state == Some(ClaudeState::Waiting)
+            });
+            workspace.update(cx, |workspace, cx| {
+                let prompt = ClientMessage::Hook {
+                    id,
+                    event: HookEvent::UserPromptSubmit,
+                    claude_session_id: None,
+                    message: None,
+                };
+                workspace.send(prompt, cx);
+            });
+            wait_until(&workspace, cx, move |workspace, _| {
+                workspace.sessions[index].claude_state == Some(ClaudeState::Working)
+            });
+        };
+
+        // The tab on screen, in the active window: the user sees it.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        ask(shown, Some("look at me"), cx);
+        assert!(posted.borrow().is_empty());
+
+        // A tab that is not on screen.
+        ask(hidden, Some("Claude needs your permission to use Bash"), cx);
+        let title = workspace.read_with(cx, |workspace, _| workspace.sessions[0].title.clone());
+        assert_eq!(
+            posted.take(),
+            [Notification {
+                subtitle: title,
+                body: "Claude needs your permission to use Bash".to_string(),
+            }]
+        );
+
+        // The tab on screen, but the window is in the background.
+        cx.deactivate_window();
+        ask(shown, None, cx);
+        assert_eq!(posted.take()[0].body, "Claude is waiting for you");
+        daemon.shutdown();
     }
 }

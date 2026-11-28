@@ -2,6 +2,7 @@
 
 mod link;
 mod name_editor;
+mod notifications;
 mod sidebar;
 mod terminal_view;
 mod workspace;

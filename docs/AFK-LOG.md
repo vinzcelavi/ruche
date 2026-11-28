@@ -307,6 +307,17 @@
 - **M5 sidebar dot — done, not checked visually.** `src/app/sidebar.rs`,
   `src/app/workspace.rs`. Tests: the color of each state, and a GPUI test
   sending the hook messages and drawing the sidebar in each state.
+- **M5 notifications — done, never seen for real.**
+  `src/app/notifications.rs`, `src/app/workspace.rs`, `src/app/mod.rs`. On
+  `Status { state: Waiting }` the workspace posts a notification unless the
+  tab is on screen in the active window. The AppleScript is built by a pure
+  function (quotes and backslashes escaped, control characters flattened);
+  `osascript` is spawned and collected in the background. Tests: the rule,
+  the script, and a GPUI test with a recording poster (quiet for the visible
+  tab, one notification for a hidden tab with the tab's title and Claude's
+  message, one for the visible tab once the window is deactivated). Also
+  fixed a test race found on the way (typing into a command before the shell
+  handed it the terminal).
 
 ### To validate
 
@@ -425,3 +436,11 @@
 - Status dot: 8 px, at the right of the title. Working: `text.accent`,
   breathing (opacity 0.35 ↔ 1 over 1.6 s). Waiting: `warning`. Done:
   `icon.muted`. No dot when Claude has said nothing yet or has exited.
+- Notifications go through `osascript` (`display notification`), as the
+  brief allows before the bundle. Title "Ruche", subtitle the tab's title,
+  body Claude's own message (or "Claude is waiting for you"). **Clicking one
+  does not focus the tab**: `osascript` notifications belong to Script
+  Editor, so it is not feasible before `UNUserNotificationCenter` (M8).
+  No notification was posted during this session: tests replace the poster.
+- Rule: notify when the tab is not the one on screen, or the window is not
+  the active one. A tab that is on screen in the active window stays quiet.
