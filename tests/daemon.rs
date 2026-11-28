@@ -14,12 +14,18 @@ fn config(name: &str) -> DaemonConfig {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("d-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    DaemonConfig { settings_path: dir.join("settings.json"), state_dir: dir }
+    DaemonConfig {
+        settings_path: dir.join("settings.json"),
+        state_dir: dir,
+    }
 }
 
 fn connect(config: &DaemonConfig) -> Connection {
     let connection = Connection::connect(&config.socket_path()).unwrap();
-    connection.stream().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    connection
+        .stream()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     connection
 }
 
@@ -36,9 +42,15 @@ fn start(name: &str, command: &str) -> (Daemon, DaemonConfig) {
 }
 
 /// Receives until `pick` returns something; panics on timeout or hang-up.
-fn recv_until<T>(connection: &mut Connection, mut pick: impl FnMut(ServerMessage) -> Option<T>) -> T {
+fn recv_until<T>(
+    connection: &mut Connection,
+    mut pick: impl FnMut(ServerMessage) -> Option<T>,
+) -> T {
     loop {
-        let message = connection.recv().expect("timed out").expect("the daemon hung up");
+        let message = connection
+            .recv()
+            .expect("timed out")
+            .expect("the daemon hung up");
         if let Some(picked) = pick(message) {
             return picked;
         }
@@ -47,7 +59,12 @@ fn recv_until<T>(connection: &mut Connection, mut pick: impl FnMut(ServerMessage
 
 fn create(connection: &mut Connection, kind: SessionKind) -> SessionId {
     connection
-        .send(&ClientMessage::Create { kind, cwd: None, cols: 80, rows: 24 })
+        .send(&ClientMessage::Create {
+            kind,
+            cwd: None,
+            cols: 80,
+            rows: 24,
+        })
         .unwrap();
     recv_until(connection, |message| match message {
         ServerMessage::Created { id } => Some(id),
@@ -77,7 +94,11 @@ fn snapshot_containing(connection: &mut Connection, id: SessionId, needle: &str)
         if frame_text(&frame).contains(needle) {
             return frame;
         }
-        assert!(Instant::now() < deadline, "never saw {needle:?} in:\n{}", frame_text(&frame));
+        assert!(
+            Instant::now() < deadline,
+            "never saw {needle:?} in:\n{}",
+            frame_text(&frame)
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -95,7 +116,10 @@ fn create_snapshot_and_close() {
         _ => None,
     });
     assert_eq!(sessions.len(), 1);
-    assert_eq!((sessions[0].id, sessions[0].kind), (id, SessionKind::Claude));
+    assert_eq!(
+        (sessions[0].id, sessions[0].kind),
+        (id, SessionKind::Claude)
+    );
     assert_eq!(sessions[0].cwd, config.state_dir.display().to_string());
     assert_eq!(sessions[0].exited, None);
 
@@ -124,7 +148,10 @@ fn clients_connect_and_list() {
     let mut second = connect(&config);
     for connection in [&mut first, &mut second] {
         connection.send(&ClientMessage::List).unwrap();
-        assert_eq!(connection.recv().unwrap(), Some(ServerMessage::Sessions(Vec::new())));
+        assert_eq!(
+            connection.recv().unwrap(),
+            Some(ServerMessage::Sessions(Vec::new()))
+        );
     }
     daemon.shutdown();
     assert_eq!(first.recv().unwrap(), None);
@@ -135,7 +162,9 @@ fn clients_connect_and_list() {
 fn only_one_daemon_per_state_dir() {
     let config = config("single");
     let daemon = Daemon::start(config.clone()).unwrap();
-    let error = Daemon::start(config.clone()).err().expect("second start must fail");
+    let error = Daemon::start(config.clone())
+        .err()
+        .expect("second start must fail");
     assert_eq!(error.kind(), ErrorKind::AddrInUse);
     // The loser left the winner's socket alone.
     connect(&config).send(&ClientMessage::List).unwrap();
@@ -167,7 +196,10 @@ fn stale_socket_is_replaced() {
     let daemon = Daemon::start(config.clone()).unwrap();
     let mut connection = connect(&config);
     connection.send(&ClientMessage::List).unwrap();
-    assert_eq!(connection.recv().unwrap(), Some(ServerMessage::Sessions(Vec::new())));
+    assert_eq!(
+        connection.recv().unwrap(),
+        Some(ServerMessage::Sessions(Vec::new()))
+    );
     daemon.shutdown();
 }
 
@@ -190,7 +222,10 @@ fn daemon_binary_listens_and_logs() {
     }
     let mut connection = connect(&config);
     connection.send(&ClientMessage::List).unwrap();
-    assert_eq!(connection.recv().unwrap(), Some(ServerMessage::Sessions(Vec::new())));
+    assert_eq!(
+        connection.recv().unwrap(),
+        Some(ServerMessage::Sessions(Vec::new()))
+    );
 
     // A second daemon notices the first one and leaves quietly.
     assert!(spawn().wait().unwrap().success());

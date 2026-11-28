@@ -66,7 +66,9 @@ mod tests {
         assert_eq!(parse(&["daemon"]), Ok(Command::Daemon));
         assert_eq!(
             parse(&["hook", "Stop"]),
-            Ok(Command::Hook { event: "Stop".to_string() })
+            Ok(Command::Hook {
+                event: "Stop".to_string()
+            })
         );
     }
 

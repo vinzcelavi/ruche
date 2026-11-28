@@ -77,6 +77,17 @@
   is broadcast to every client when a session is created, closed, exits or
   changes title; the title is the OSC one, else the cwd's basename. Unknown
   ids and impossible sizes are answered with `Error`.
+- **M1 update frames — done.** `src/daemon/session.rs`, `src/screen.rs` (the
+  client's `Screen`, which applies frames), plus a `cargo fmt` pass over the
+  files written so far. One update thread per session: it wakes on a change,
+  sleeps 8 ms so that more changes pile up, then sends the rows reported by
+  `Term::damage()` (all rows on full damage: resize, scroll) with cursor,
+  modes, display offset and history size, and resets the damage. The same
+  thread ends a synchronized update (mode 2026) whose timeout expired. With no
+  subscriber nothing is built; damage accumulates and attaching snapshots.
+  Tests: an update for one typed line carries at most 3 rows; 3000 scrolled
+  lines produce far fewer frames; a viewer that applied every update ends up
+  equal to a fresh snapshot; scroll, resize and the sync timeout reach it.
 
 ### To validate
 

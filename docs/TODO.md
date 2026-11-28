@@ -17,7 +17,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 - [x] Protocol types and framing (length-prefixed, `serde` + `postcard` or `bincode`), round-trip unit tests (done in AFK — `src/protocol.rs`, `postcard`, u32 LE length prefix)
 - [x] Unix socket server in `~/Library/Application Support/Ruche/daemon.sock`; stale socket detection; one instance only; `daemon.log` (done in AFK — `src/daemon/server.rs`, `flock` for the single instance)
 - [x] `Create` / `List` / `Attach` (full `Snapshot`) / `Input` / `Resize` / `Scroll` / `Close` (done in AFK — requests in `src/daemon/server.rs`, frames built in `src/daemon/screen.rs`)
-- [ ] Damage-based `Update` frames, coalesced (~8 ms), with cursor, mode flags, display offset, title (OSC 0/2)
+- [x] Damage-based `Update` frames, coalesced (~8 ms), with cursor, mode flags, display offset, title (OSC 0/2) (done in AFK — update thread per session, 8 ms coalescing; title goes through `Sessions`)
 - [ ] Integration tests with real PTYs and no `claude`: run `printf` → snapshot contains the text; send input to `cat` → echoed; resize → `stty size` reports it; close → process gone; detach + reattach → same screen
 
 ## M2 — GPUI client, one terminal

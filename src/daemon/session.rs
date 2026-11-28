@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{Config, Term, TermDamage};
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, Options, Pty, Shell};
 use alacritty_terminal::vte::ansi::Processor;
 
@@ -33,6 +33,10 @@ const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long the reader waits for the child's exit status after the PTY
 /// reached end of file.
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Changes are gathered for this long before an `Update` goes out, which
+/// caps the rate at one frame per interval.
+const COALESCE_INTERVAL: Duration = Duration::from_millis(8);
 
 /// Collects the events `Term` emits while it parses; the reader thread drains
 /// them right after each `advance`.
@@ -174,8 +178,14 @@ impl Session {
 
         let listener = Listener::default();
         let term = Term::new(
-            Config { scrolling_history: options.scrollback_lines, ..Config::default() },
-            &TermSize { cols: options.cols as usize, rows: options.rows as usize },
+            Config {
+                scrolling_history: options.scrollback_lines,
+                ..Config::default()
+            },
+            &TermSize {
+                cols: options.cols as usize,
+                rows: options.rows as usize,
+            },
             listener.clone(),
         );
         let shared = Arc::new(Shared {
@@ -199,8 +209,17 @@ impl Session {
         std::thread::Builder::new()
             .name(format!("session-{id}-reader"))
             .spawn(move || read_loop(&thread_shared, &listener, reader, reply_writer))?;
+        let thread_shared = shared.clone();
+        std::thread::Builder::new()
+            .name(format!("session-{id}-updates"))
+            .spawn(move || update_loop(&thread_shared))?;
 
-        Ok(Session { kind, cwd, shared, writer })
+        Ok(Session {
+            kind,
+            cwd,
+            shared,
+            writer,
+        })
     }
 
     pub fn id(&self) -> SessionId {
@@ -258,7 +277,10 @@ impl Session {
     pub fn attach(&self, subscriber: SubscriberId, sender: Sender<ServerMessage>) {
         let mut state = self.state();
         let frame = screen::frame(&state.term, None);
-        let _ = sender.send(ServerMessage::Snapshot { id: self.id(), frame });
+        let _ = sender.send(ServerMessage::Snapshot {
+            id: self.id(),
+            frame,
+        });
         state.subscribers.retain(|(id, _)| *id != subscriber);
         state.subscribers.push((subscriber, sender));
     }
@@ -295,9 +317,17 @@ impl Session {
 
     /// Resizes the PTY and the grid. Cell sizes are in pixels.
     pub fn resize(&self, cols: u16, rows: u16, cell_width: u16, cell_height: u16) {
-        let size = WindowSize { num_cols: cols, num_lines: rows, cell_width, cell_height };
+        let size = WindowSize {
+            num_cols: cols,
+            num_lines: rows,
+            cell_width,
+            cell_height,
+        };
         let mut state = self.state();
-        state.term.resize(TermSize { cols: cols as usize, rows: rows as usize });
+        state.term.resize(TermSize {
+            cols: cols as usize,
+            rows: rows as usize,
+        });
         state.size = size;
         state.generation += 1;
         self.shared.pty.lock().unwrap().on_resize(size);
@@ -317,7 +347,12 @@ impl Session {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
-            state = self.shared.changed.wait_timeout(state, remaining).unwrap().0;
+            state = self
+                .shared
+                .changed
+                .wait_timeout(state, remaining)
+                .unwrap()
+                .0;
         }
     }
 }
@@ -399,6 +434,59 @@ fn read_loop(shared: &Shared, listener: &Listener, mut reader: File, mut writer:
     (shared.on_event)(SessionEvent::Exited(status));
 }
 
+/// Sends `Update` frames to the subscribers: wakes on a change, lets more
+/// changes pile up for `COALESCE_INTERVAL`, then sends the damaged rows once.
+fn update_loop(shared: &Shared) {
+    let mut seen_generation = 0;
+    let mut state = shared.state.lock().unwrap();
+    loop {
+        // A synchronized update (mode 2026) holds the program's output back
+        // until it ends or times out; nobody but us notices the timeout.
+        let sync_deadline = state.processor.sync_timeout().sync_timeout();
+        if state.generation == seen_generation {
+            if state.exited.is_some() {
+                return;
+            }
+            state = match sync_deadline
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            {
+                Some(remaining) if remaining.is_zero() => {
+                    let state_ref = &mut *state;
+                    state_ref.processor.stop_sync(&mut state_ref.term);
+                    state_ref.generation += 1;
+                    shared.changed.notify_all();
+                    state
+                }
+                Some(remaining) => shared.changed.wait_timeout(state, remaining).unwrap().0,
+                None => shared.changed.wait(state).unwrap(),
+            };
+            continue;
+        }
+
+        drop(state);
+        std::thread::sleep(COALESCE_INTERVAL);
+        state = shared.state.lock().unwrap();
+        seen_generation = state.generation;
+        if state.subscribers.is_empty() {
+            // Damage keeps accumulating; whoever attaches gets a snapshot.
+            continue;
+        }
+        let rows: Option<Vec<usize>> = match state.term.damage() {
+            TermDamage::Full => None,
+            TermDamage::Partial(damage) => Some(damage.map(|bounds| bounds.line).collect()),
+        };
+        state.term.reset_damage();
+        let frame = screen::frame(&state.term, rows.as_deref());
+        let message = ServerMessage::Update {
+            id: shared.id,
+            frame,
+        };
+        state
+            .subscribers
+            .retain(|(_, sender)| sender.send(message.clone()).is_ok());
+    }
+}
+
 /// Waits for the child's exit status once its PTY is closed.
 fn reap(shared: &Shared) -> Option<i32> {
     let deadline = Instant::now() + REAP_TIMEOUT;
@@ -438,7 +526,11 @@ mod tests {
         assert!(session.wait_until(TIMEOUT, |state| state.exited.is_some()));
         let state = session.state();
         assert_eq!(state.exited, Some(Some(3)));
-        assert!(state.text().starts_with("hello\nworld\n"), "{:?}", state.text());
+        assert!(
+            state.text().starts_with("hello\nworld\n"),
+            "{:?}",
+            state.text()
+        );
     }
 
     #[test]
@@ -447,7 +539,10 @@ mod tests {
         assert!(session.wait_until(TIMEOUT, |state| state.exited.is_some()));
         let text = session.state().text();
         let cwd = std::env::temp_dir().canonicalize().unwrap();
-        assert!(text.contains(cwd.to_str().unwrap().trim_end_matches('/')), "{text:?}");
+        assert!(
+            text.contains(cwd.to_str().unwrap().trim_end_matches('/')),
+            "{text:?}"
+        );
         assert!(text.contains("from-env"), "{text:?}");
         assert!(text.contains("24 80"), "{text:?}");
     }
@@ -507,10 +602,135 @@ mod tests {
         assert_eq!(session.state().term.grid().display_offset(), 0);
     }
 
+    /// Attaches and keeps a `Screen` in step with the frames received.
+    struct Viewer {
+        receiver: std::sync::mpsc::Receiver<ServerMessage>,
+        screen: crate::screen::Screen,
+        updates: usize,
+        /// Largest number of rows carried by one update.
+        widest_update: usize,
+    }
+
+    impl Viewer {
+        fn attach(session: &Session) -> Viewer {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            session.attach(1, sender);
+            let mut viewer = Viewer {
+                receiver,
+                screen: Default::default(),
+                updates: 0,
+                widest_update: 0,
+            };
+            viewer.pump(Duration::ZERO);
+            viewer
+        }
+
+        /// Applies everything received within `quiet` of the last frame.
+        fn pump(&mut self, quiet: Duration) {
+            while let Ok(message) = self.receiver.recv_timeout(quiet) {
+                match message {
+                    ServerMessage::Snapshot { frame, .. } => self.screen.apply(frame),
+                    ServerMessage::Update { frame, .. } => {
+                        self.updates += 1;
+                        self.widest_update = self.widest_update.max(frame.lines.len());
+                        self.screen.apply(frame);
+                    }
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        }
+
+        fn pump_until(&mut self, condition: impl Fn(&crate::screen::Screen) -> bool) {
+            let deadline = Instant::now() + TIMEOUT;
+            while !condition(&self.screen) {
+                assert!(
+                    Instant::now() < deadline,
+                    "screen never matched:\n{}",
+                    self.screen.text()
+                );
+                self.pump(Duration::from_millis(20));
+            }
+        }
+    }
+
+    #[test]
+    fn updates_carry_only_damaged_rows() {
+        let session = sh("stty -echo; printf 'ready\\n'; cat");
+        assert!(session.wait_until(TIMEOUT, |state| state.text().contains("ready")));
+        let mut viewer = Viewer::attach(&session);
+        assert!(viewer.screen.text().starts_with("ready\n"));
+        viewer.pump(Duration::from_millis(50));
+        viewer.updates = 0;
+        viewer.widest_update = 0;
+
+        session.write(b"typed\n").unwrap();
+        viewer.pump_until(|screen| screen.text().starts_with("ready\ntyped\n"));
+        assert!(viewer.updates >= 1);
+        assert!(
+            viewer.widest_update <= 3,
+            "{} rows in one update",
+            viewer.widest_update
+        );
+        assert_eq!(
+            viewer
+                .screen
+                .cursor
+                .map(|cursor| (cursor.row, cursor.column)),
+            Some((2, 0))
+        );
+    }
+
+    #[test]
+    fn updates_are_coalesced_and_converge_on_the_real_screen() {
+        let session = sh(
+            "read go; i=1; while [ $i -le 3000 ]; do echo \"line $i of many\"; i=$((i+1)); done; echo done; cat",
+        );
+        let mut viewer = Viewer::attach(&session);
+        session.write(b"\n").unwrap();
+        viewer.pump_until(|screen| screen.text().contains("\ndone\n"));
+        viewer.pump(Duration::from_millis(100));
+        // 3000 lines scrolled by; far fewer frames were sent.
+        assert!(viewer.updates < 600, "{} updates", viewer.updates);
+
+        // Applying the updates gives the same screen as a fresh snapshot.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        session.attach(2, sender);
+        let Ok(ServerMessage::Snapshot { frame, .. }) = receiver.try_recv() else {
+            panic!("no snapshot");
+        };
+        let mut fresh = crate::screen::Screen::default();
+        fresh.apply(frame);
+        assert_eq!(viewer.screen, fresh);
+
+        // Scrolling and resizing reach the viewer too.
+        session.scroll(10);
+        viewer.pump_until(|screen| screen.display_offset == 10);
+        assert!(
+            viewer.screen.text().contains("line 2980 of many"),
+            "{}",
+            viewer.screen.text()
+        );
+        session.scroll(-10);
+        session.resize(40, 10, 8, 16);
+        viewer.pump_until(|screen| {
+            (screen.cols, screen.rows) == (40, 10) && screen.lines.len() == 10
+        });
+    }
+
+    #[test]
+    fn unfinished_synchronized_update_is_released_on_timeout() {
+        let session = sh("printf 'before\\n\\033[?2026hheld back'; cat");
+        let mut viewer = Viewer::attach(&session);
+        viewer.pump_until(|screen| screen.text().contains("before"));
+        // Nothing else comes from the program; the timeout alone frees it.
+        viewer.pump_until(|screen| screen.text().contains("held back"));
+    }
+
     #[test]
     fn terminal_queries_are_answered() {
         // The cursor position report comes back on the child's stdin.
-        let session = sh("stty raw -echo; printf 'ab\\033[6n'; dd bs=1 count=6 2>/dev/null | od -c");
+        let session =
+            sh("stty raw -echo; printf 'ab\\033[6n'; dd bs=1 count=6 2>/dev/null | od -c");
         assert!(session.wait_until(TIMEOUT, |state| state.exited.is_some()));
         let text = session.state().text();
         assert!(text.contains("033   [   1   ;   3   R"), "{text:?}");

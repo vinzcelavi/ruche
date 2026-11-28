@@ -171,7 +171,9 @@ mod tests {
             Theme::builtin(name).unwrap_or_else(|error| panic!("{error}"));
         }
         assert_eq!(
-            Theme::builtin("Catppuccin Latte (Blue Blur+)").unwrap().appearance,
+            Theme::builtin("Catppuccin Latte (Blue Blur+)")
+                .unwrap()
+                .appearance,
             Appearance::Light
         );
     }

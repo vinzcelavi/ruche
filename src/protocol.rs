@@ -27,17 +27,40 @@ pub enum ClientMessage {
     List,
     /// Starts a session; answered with `Created`. `cwd` defaults to the
     /// `new_tab.cwd` setting.
-    Create { kind: SessionKind, cwd: Option<String>, cols: u16, rows: u16 },
+    Create {
+        kind: SessionKind,
+        cwd: Option<String>,
+        cols: u16,
+        rows: u16,
+    },
     /// Answered with a `Snapshot`, then `Update`s until `Detach`.
-    Attach { id: SessionId },
-    Detach { id: SessionId },
-    Input { id: SessionId, bytes: Vec<u8> },
+    Attach {
+        id: SessionId,
+    },
+    Detach {
+        id: SessionId,
+    },
+    Input {
+        id: SessionId,
+        bytes: Vec<u8>,
+    },
     /// Cell sizes are in pixels.
-    Resize { id: SessionId, cols: u16, rows: u16, cell_width: u16, cell_height: u16 },
+    Resize {
+        id: SessionId,
+        cols: u16,
+        rows: u16,
+        cell_width: u16,
+        cell_height: u16,
+    },
     /// Moves the viewport by `delta` lines, positive towards the history.
-    Scroll { id: SessionId, delta: i32 },
+    Scroll {
+        id: SessionId,
+        delta: i32,
+    },
     /// Hangs up the session's process group and forgets the session.
-    Close { id: SessionId },
+    Close {
+        id: SessionId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,16 +68,29 @@ pub enum ServerMessage {
     /// Every session, in tab order. Sent on `List` and whenever the list or
     /// one of its entries changes.
     Sessions(Vec<SessionInfo>),
-    Created { id: SessionId },
+    Created {
+        id: SessionId,
+    },
     /// The whole visible screen: `frame.lines` has every row.
-    Snapshot { id: SessionId, frame: Frame },
+    Snapshot {
+        id: SessionId,
+        frame: Frame,
+    },
     /// Only the rows that changed since the previous frame.
-    Update { id: SessionId, frame: Frame },
+    Update {
+        id: SessionId,
+        frame: Frame,
+    },
     /// The session's process ended; `status` is its exit code, `None` when a
     /// signal killed it.
-    Exited { id: SessionId, status: Option<i32> },
+    Exited {
+        id: SessionId,
+        status: Option<i32>,
+    },
     /// A request could not be honored.
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +233,10 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<Op
     }
     let len = u32::from_le_bytes(len);
     if len > MAX_FRAME_LEN {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
     }
     let mut payload = vec![0u8; len as usize];
     reader.read_exact(&mut payload)?;
@@ -218,7 +257,11 @@ mod tests {
                 3,
                 Line {
                     cells: vec![
-                        Cell { c: 'é', fg: Color::Indexed(1), ..Cell::default() },
+                        Cell {
+                            c: 'é',
+                            fg: Color::Indexed(1),
+                            ..Cell::default()
+                        },
                         Cell {
                             c: '漢',
                             zerowidth: vec!['\u{301}'],
@@ -229,8 +272,16 @@ mod tests {
                     ],
                 },
             )],
-            cursor: Some(Cursor { row: 3, column: 2, shape: CursorShape::Beam }),
-            mode: Mode { bracketed_paste: true, sgr_mouse: true, ..Mode::default() },
+            cursor: Some(Cursor {
+                row: 3,
+                column: 2,
+                shape: CursorShape::Beam,
+            }),
+            mode: Mode {
+                bracketed_paste: true,
+                sgr_mouse: true,
+                ..Mode::default()
+            },
             display_offset: 12,
             history_size: 400,
         }
@@ -248,8 +299,17 @@ mod tests {
             },
             ClientMessage::Attach { id: 7 },
             ClientMessage::Detach { id: 7 },
-            ClientMessage::Input { id: 7, bytes: vec![0, 27, 255] },
-            ClientMessage::Resize { id: 7, cols: 120, rows: 40, cell_width: 8, cell_height: 17 },
+            ClientMessage::Input {
+                id: 7,
+                bytes: vec![0, 27, 255],
+            },
+            ClientMessage::Resize {
+                id: 7,
+                cols: 120,
+                rows: 40,
+                cell_width: 8,
+                cell_height: 17,
+            },
             ClientMessage::Scroll { id: 7, delta: -3 },
             ClientMessage::Close { id: u64::MAX },
         ];
@@ -262,10 +322,21 @@ mod tests {
                 exited: Some(None),
             }]),
             ServerMessage::Created { id: 2 },
-            ServerMessage::Snapshot { id: 2, frame: sample_frame() },
-            ServerMessage::Update { id: 2, frame: Frame::default() },
-            ServerMessage::Exited { id: 2, status: Some(-1) },
-            ServerMessage::Error { message: "no such session".to_string() },
+            ServerMessage::Snapshot {
+                id: 2,
+                frame: sample_frame(),
+            },
+            ServerMessage::Update {
+                id: 2,
+                frame: Frame::default(),
+            },
+            ServerMessage::Exited {
+                id: 2,
+                status: Some(-1),
+            },
+            ServerMessage::Error {
+                message: "no such session".to_string(),
+            },
         ];
 
         let mut wire = Vec::new();
@@ -277,10 +348,20 @@ mod tests {
         }
         let mut reader = wire.as_slice();
         for message in &client {
-            assert_eq!(read_frame::<_, ClientMessage>(&mut reader).unwrap().as_ref(), Some(message));
+            assert_eq!(
+                read_frame::<_, ClientMessage>(&mut reader)
+                    .unwrap()
+                    .as_ref(),
+                Some(message)
+            );
         }
         for message in &server {
-            assert_eq!(read_frame::<_, ServerMessage>(&mut reader).unwrap().as_ref(), Some(message));
+            assert_eq!(
+                read_frame::<_, ServerMessage>(&mut reader)
+                    .unwrap()
+                    .as_ref(),
+                Some(message)
+            );
         }
         assert_eq!(read_frame::<_, ServerMessage>(&mut reader).unwrap(), None);
     }

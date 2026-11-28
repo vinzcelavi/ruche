@@ -14,7 +14,10 @@ pub struct Connection {
 impl Connection {
     pub fn connect(socket_path: &Path) -> io::Result<Connection> {
         let stream = UnixStream::connect(socket_path)?;
-        Ok(Connection { reader: BufReader::new(stream.try_clone()?), writer: stream })
+        Ok(Connection {
+            reader: BufReader::new(stream.try_clone()?),
+            writer: stream,
+        })
     }
 
     pub fn send(&mut self, message: &ClientMessage) -> io::Result<()> {

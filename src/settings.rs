@@ -268,7 +268,11 @@ mod tests {
     #[test]
     fn malformed_file_falls_back_to_the_defaults() {
         let defaults = Settings::from_user_json(None, &home()).0;
-        for user in ["{ \"buffer_font_size\": ", "[1, 2]", "{ \"sidebar\": { \"width\": \"wide\" } }"] {
+        for user in [
+            "{ \"buffer_font_size\": ",
+            "[1, 2]",
+            "{ \"sidebar\": { \"width\": \"wide\" } }",
+        ] {
             let (settings, error) = Settings::from_user_json(Some(user), &home());
             assert!(error.is_some(), "{user} should be reported");
             assert_eq!(settings, defaults);

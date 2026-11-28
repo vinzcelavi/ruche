@@ -31,7 +31,10 @@ pub struct DaemonConfig {
 
 impl DaemonConfig {
     pub fn from_env() -> DaemonConfig {
-        DaemonConfig { state_dir: paths::state_dir(), settings_path: Settings::default_path() }
+        DaemonConfig {
+            state_dir: paths::state_dir(),
+            settings_path: Settings::default_path(),
+        }
     }
 
     pub fn socket_path(&self) -> PathBuf {
@@ -66,7 +69,10 @@ struct State {
 
 impl State {
     fn session(&self, id: SessionId) -> Option<Arc<Session>> {
-        self.sessions.iter().find(|session| session.id() == id).cloned()
+        self.sessions
+            .iter()
+            .find(|session| session.id() == id)
+            .cloned()
     }
 
     fn broadcast(&self, message: &ServerMessage) {
@@ -76,7 +82,12 @@ impl State {
     }
 
     fn sessions_message(&self) -> ServerMessage {
-        ServerMessage::Sessions(self.sessions.iter().map(|session| session_info(session)).collect())
+        ServerMessage::Sessions(
+            self.sessions
+                .iter()
+                .map(|session| session_info(session))
+                .collect(),
+        )
     }
 }
 
@@ -84,9 +95,16 @@ fn session_info(session: &Session) -> SessionInfo {
     let state = session.state();
     let cwd = session.cwd();
     // The program's title wins; otherwise the directory's name.
-    let title = state.title.clone().filter(|title| !title.is_empty()).unwrap_or_else(|| {
-        cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy().into_owned()
-    });
+    let title = state
+        .title
+        .clone()
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| {
+            cwd.file_name()
+                .unwrap_or(cwd.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        });
     SessionInfo {
         id: session.id(),
         kind: session.kind(),
@@ -140,7 +158,11 @@ impl Daemon {
         let accept_thread = std::thread::Builder::new()
             .name("accept".to_string())
             .spawn(move || accept_loop(&accept_inner, &listener))?;
-        Ok(Daemon { inner, accept_thread, _lock: lock })
+        Ok(Daemon {
+            inner,
+            accept_thread,
+            _lock: lock,
+        })
     }
 
     pub fn config(&self) -> &DaemonConfig {
@@ -239,9 +261,13 @@ fn serve_client(inner: &Arc<Inner>, stream: UnixStream) -> io::Result<()> {
         let mut state = inner.state.lock().unwrap();
         let id = state.next_client_id;
         state.next_client_id += 1;
-        state
-            .clients
-            .insert(id, Client { sender: sender.clone(), stream: stream.try_clone()? });
+        state.clients.insert(
+            id,
+            Client {
+                sender: sender.clone(),
+                stream: stream.try_clone()?,
+            },
+        );
         id
     };
 
@@ -288,16 +314,27 @@ impl Inner {
             ClientMessage::List => {
                 let _ = sender.send(self.state.lock().unwrap().sessions_message());
             }
-            ClientMessage::Create { kind, cwd, cols, rows } => {
+            ClientMessage::Create {
+                kind,
+                cwd,
+                cols,
+                rows,
+            } => {
                 let id = self.create(kind, cwd, cols, rows)?;
                 let _ = sender.send(ServerMessage::Created { id });
             }
             ClientMessage::Attach { id } => session(id)?.attach(client, sender.clone()),
             ClientMessage::Detach { id } => session(id)?.detach(client),
-            ClientMessage::Input { id, bytes } => {
-                session(id)?.input(&bytes).map_err(|error| format!("input failed: {error}"))?
-            }
-            ClientMessage::Resize { id, cols, rows, cell_width, cell_height } => {
+            ClientMessage::Input { id, bytes } => session(id)?
+                .input(&bytes)
+                .map_err(|error| format!("input failed: {error}"))?,
+            ClientMessage::Resize {
+                id,
+                cols,
+                rows,
+                cell_width,
+                cell_height,
+            } => {
                 if cols < 2 || rows < 1 {
                     return Err(format!("invalid size: {cols}x{rows}"));
                 }
@@ -358,7 +395,10 @@ impl Inner {
             }
         })
         .map_err(|error| format!("cannot start the session: {error}"))?;
-        log(format!("session {id} created ({kind:?}, pid {}, {cwd})", session.pid()));
+        log(format!(
+            "session {id} created ({kind:?}, pid {}, {cwd})",
+            session.pid()
+        ));
         state.sessions.push(Arc::new(session));
         state.broadcast(&state.sessions_message());
         Ok(id)
@@ -386,7 +426,11 @@ fn command_line(settings: &Settings, kind: SessionKind) -> (String, Vec<String>)
     let mut args = vec!["-l".to_string(), "-i".to_string()];
     if kind == SessionKind::Claude {
         args.push("-c".to_string());
-        args.push(format!("{}; exec {} -l -i", settings.new_tab.command, shell_quote(shell)));
+        args.push(format!(
+            "{}; exec {} -l -i",
+            settings.new_tab.command,
+            shell_quote(shell)
+        ));
     }
     (shell.clone(), args)
 }
@@ -402,7 +446,10 @@ pub fn run() -> u8 {
     if let Err(error) = std::fs::create_dir_all(&config.state_dir)
         .and_then(|()| super::log::redirect_stdio(&config.log_path()))
     {
-        eprintln!("ruche: cannot open {}: {error}", config.log_path().display());
+        eprintln!(
+            "ruche: cannot open {}: {error}",
+            config.log_path().display()
+        );
     }
     match Daemon::start(config) {
         Ok(daemon) => {
@@ -433,7 +480,10 @@ mod tests {
         settings.new_tab.command = "claude".to_string();
         assert_eq!(
             command_line(&settings, SessionKind::Shell),
-            ("/bin/zsh".to_string(), vec!["-l".to_string(), "-i".to_string()])
+            (
+                "/bin/zsh".to_string(),
+                vec!["-l".to_string(), "-i".to_string()]
+            )
         );
         let (program, args) = command_line(&settings, SessionKind::Claude);
         assert_eq!(program, "/bin/zsh");

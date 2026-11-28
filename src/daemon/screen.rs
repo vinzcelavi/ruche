@@ -4,7 +4,9 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line as GridLine};
 use alacritty_terminal::term::cell::{Cell as TermCell, Flags};
 use alacritty_terminal::term::{Term, TermMode};
-use alacritty_terminal::vte::ansi::{Color as TermColor, CursorShape as TermCursorShape, NamedColor};
+use alacritty_terminal::vte::ansi::{
+    Color as TermColor, CursorShape as TermCursorShape, NamedColor,
+};
 
 use crate::protocol::{Cell, Color, Cursor, CursorShape, Frame, Line, Mode, flags};
 
@@ -26,7 +28,11 @@ pub fn frame<T>(term: &Term<T>, rows: Option<&[usize]>) -> Frame {
         (row as u16, Line { cells })
     };
     let lines = match rows {
-        Some(rows) => rows.iter().filter(|row| **row < screen_lines).map(|row| line_at(*row)).collect(),
+        Some(rows) => rows
+            .iter()
+            .filter(|row| **row < screen_lines)
+            .map(|row| line_at(*row))
+            .collect(),
         None => (0..screen_lines).map(line_at).collect(),
     };
 
@@ -61,7 +67,11 @@ fn cursor<T>(term: &Term<T>) -> Option<Cursor> {
     if row < 0 || row >= term.screen_lines() as i32 {
         return None;
     }
-    Some(Cursor { row: row as u16, column: point.column.0 as u16, shape })
+    Some(Cursor {
+        row: row as u16,
+        column: point.column.0 as u16,
+        shape,
+    })
 }
 
 fn mode(mode: TermMode) -> Mode {
@@ -116,8 +126,9 @@ fn convert_color(color: TermColor) -> Color {
             index @ 0..16 => Color::Indexed(index as u8),
             // The dim variants of the eight base colors; dimming itself is
             // carried by the cell's DIM flag.
-            index if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize)
-                .contains(&index) =>
+            index
+                if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize)
+                    .contains(&index) =>
             {
                 Color::Indexed((index - NamedColor::DimBlack as usize) as u8)
             }
@@ -166,24 +177,58 @@ mod tests {
         assert_eq!((frame.cols, frame.rows), (10, 4));
         assert_eq!(frame.lines.len(), 4);
         let cells = &frame.lines[0].1.cells;
-        assert_eq!(cells[0], Cell { c: 'a', ..Cell::default() });
-        assert_eq!(cells[1], Cell { c: 'b', fg: Color::Indexed(1), flags: flags::BOLD, ..Cell::default() });
+        assert_eq!(
+            cells[0],
+            Cell {
+                c: 'a',
+                ..Cell::default()
+            }
+        );
+        assert_eq!(
+            cells[1],
+            Cell {
+                c: 'b',
+                fg: Color::Indexed(1),
+                flags: flags::BOLD,
+                ..Cell::default()
+            }
+        );
         assert_eq!(
             cells[2],
-            Cell { c: 'c', fg: Color::Indexed(200), flags: flags::UNDERLINE, ..Cell::default() }
+            Cell {
+                c: 'c',
+                fg: Color::Indexed(200),
+                flags: flags::UNDERLINE,
+                ..Cell::default()
+            }
         );
         assert_eq!(
             cells[3],
-            Cell { c: 'd', bg: Color::Rgb(1, 2, 3), flags: flags::INVERSE, ..Cell::default() }
+            Cell {
+                c: 'd',
+                bg: Color::Rgb(1, 2, 3),
+                flags: flags::INVERSE,
+                ..Cell::default()
+            }
         );
         assert_eq!((cells[4].c, cells[4].flags), ('漢', flags::WIDE));
         assert_eq!(cells[5].flags, flags::WIDE_SPACER);
-        assert_eq!((cells[6].c, cells[6].zerowidth.as_slice()), ('e', &['\u{301}'][..]));
+        assert_eq!(
+            (cells[6].c, cells[6].zerowidth.as_slice()),
+            ('e', &['\u{301}'][..])
+        );
         assert_eq!(cells.len(), 7);
         // Trailing blanks are trimmed, leading ones kept.
         assert_eq!(frame.lines[1].1.cells.len(), 3);
         assert!(frame.lines[2].1.cells.is_empty());
-        assert_eq!(frame.cursor, Some(Cursor { row: 1, column: 5, shape: CursorShape::Block }));
+        assert_eq!(
+            frame.cursor,
+            Some(Cursor {
+                row: 1,
+                column: 5,
+                shape: CursorShape::Block
+            })
+        );
     }
 
     #[test]
@@ -205,7 +250,11 @@ mod tests {
         term.scroll_display(Scroll::Delta(2));
         let frame = frame(&term, None);
         assert_eq!((frame.display_offset, frame.history_size), (2, 2));
-        let first: Vec<char> = frame.lines.iter().map(|(_, line)| line.cells[0].c).collect();
+        let first: Vec<char> = frame
+            .lines
+            .iter()
+            .map(|(_, line)| line.cells[0].c)
+            .collect();
         assert_eq!(first, ['1', '2', '3', '4']);
         // The cursor sits on the last line, now two rows below the viewport.
         assert_eq!(frame.cursor, None);
