@@ -16,6 +16,10 @@
   versions: `gpui` 0.2.2, `alacritty_terminal` 0.26.0. Argument parsing with
   plain `std::env::args` (three commands do not justify `clap`); the three
   roles are stubs that print "not implemented yet". Checks green (3 tests).
+- **M0 theme loading — done.** `src/lib.rs`, `src/theme.rs`. The crate is now
+  a library plus a thin binary, so integration tests can reach the modules.
+  Colors are stored as `gpui::Rgba`. Every key Ruche reads is required: a
+  theme missing one is rejected with the key name (see "To validate").
 
 ### To validate
 

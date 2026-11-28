@@ -1,0 +1,3 @@
+//! Ruche's building blocks, shared by the app, the daemon and the tests.
+
+pub mod theme;
