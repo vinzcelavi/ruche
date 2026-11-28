@@ -98,6 +98,18 @@
   client that had just connected could miss a broadcast sent before the daemon
   registered it. Test clients now do a `List` round trip right after
   connecting (the app should do the same); 60 runs in a row then passed.
+- **M2 connect — done.** `src/client.rs`, `src/app/mod.rs` (was `src/app.rs`),
+  `src/app/link.rs`, `src/app/workspace.rs`, `src/daemon/server.rs`,
+  `tests/daemon.rs`, `Cargo.toml` (+ `futures`). `connect_or_start` tries the
+  socket, otherwise spawns `<current exe> daemon` in its own session
+  (`setsid`, stdio on /dev/null, the daemon opens its log itself) and retries
+  with a 10 → 200 ms backoff for 5 s. A link thread forwards the daemon's
+  messages to the workspace over a channel. The main area shows "Connecting to
+  the daemon…", or the error with the log path and a Retry button; a dropped
+  connection lands in the same error state. The daemon now writes its pid in
+  `daemon.lock`. Tests: auto-start with the real binary, reuse by a second
+  client, own session, missing or silent program. Trial run: the app started
+  the daemon, which stayed alive after the app was killed.
 
 ### To validate
 
@@ -122,3 +134,6 @@
 - `cmd-w` semantics at daemon level: `Close` sends SIGHUP to the process
   group, then SIGKILL to whatever is still there after 2 s. Alternative: no
   escalation (a process ignoring SIGHUP would then linger without a tab).
+- Trial runs of the app (no screenshot possible) use a state and config
+  directory under `target/tmp/` through `RUCHE_STATE_DIR` / `RUCHE_CONFIG_DIR`;
+  nothing was written in `~/.config/ruche` or `~/Library/Application Support`.

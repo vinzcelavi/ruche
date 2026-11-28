@@ -4474,6 +4474,7 @@ name = "ruche"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "futures",
  "gpui",
  "libc",
  "postcard",

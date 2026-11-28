@@ -22,7 +22,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 ## M2 — GPUI client, one terminal
 
-- [ ] Connect to the daemon, start it detached if the socket does not answer (retry with backoff, error state in the UI if it never comes up)
+- [x] Connect to the daemon, start it detached if the socket does not answer (retry with backoff, error state in the UI if it never comes up) (done in AFK — `Connection::connect_or_start`, link thread, connecting / error states with Retry)
 - [ ] Render the attached session's lines: cell grid in Lilex at `buffer_font_size`, 16 ANSI + 256 + truecolor, bold/italic/underline/inverse/dim, wide chars, cursor shapes, blinking optional
 - [ ] Keyboard input → bytes (honor app cursor mode, alt as meta, `cmd-c` / `cmd-v` with bracketed paste, `cmd-k` clears); IME composition if cheap, otherwise log it as later
 - [ ] Resize on window/layout change → `Resize` with the cell metrics

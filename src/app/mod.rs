@@ -1,58 +1,19 @@
 //! The GPUI app: one window with the tab sidebar and the terminal area.
 
+mod link;
+mod workspace;
+
 use gpui::{
-    App, Application, Bounds, Context, KeyBinding, Menu, MenuItem, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, div, point, prelude::*, px,
-    size,
+    App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
 };
+use workspace::Workspace;
 
 use crate::fonts;
 use crate::settings::{Settings, ThemeMode};
 use crate::theme::{BackgroundAppearance, Theme};
 
 actions!(ruche, [Quit]);
-
-/// Height of the strip left free at the top of the sidebar for the traffic
-/// lights; it also serves as the window's drag handle.
-const TITLE_BAR_HEIGHT: f32 = 34.0;
-
-/// The window's root view.
-struct Workspace {
-    settings: Settings,
-    theme: Theme,
-}
-
-impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = &self.theme;
-        let sidebar = div()
-            .id("sidebar")
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(self.settings.sidebar.width))
-            .h_full()
-            .pt(px(TITLE_BAR_HEIGHT))
-            .bg(theme.panel_background)
-            .border_r_1()
-            .border_color(theme.border);
-        let main_area = div()
-            .id("main-area")
-            .flex_1()
-            .h_full()
-            .bg(theme.terminal.background);
-
-        div()
-            .flex()
-            .size_full()
-            .bg(theme.background)
-            .text_color(theme.text)
-            .font_family(self.settings.ui_font_family.clone())
-            .text_size(px(self.settings.ui_font_size))
-            .child(sidebar)
-            .child(main_area)
-    }
-}
 
 /// Resolves the theme named by the settings, falling back to the built-in
 /// default when the name is unknown.
@@ -111,8 +72,10 @@ pub fn run() {
         .detach();
 
         let options = window_options(&theme, cx);
-        cx.open_window(options, |_, cx| cx.new(|_| Workspace { settings, theme }))
-            .expect("the main window opens");
+        cx.open_window(options, |_, cx| {
+            cx.new(|cx| Workspace::new(settings, theme, cx))
+        })
+        .expect("the main window opens");
         cx.activate(true);
     });
 }

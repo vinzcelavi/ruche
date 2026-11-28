@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Write};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
@@ -196,8 +196,9 @@ impl Daemon {
     }
 }
 
+/// Takes the exclusive lock and records our pid in the lock file.
 fn acquire_lock(config: &DaemonConfig) -> io::Result<File> {
-    let lock = OpenOptions::new()
+    let mut lock = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
@@ -211,6 +212,8 @@ fn acquire_lock(config: &DaemonConfig) -> io::Result<File> {
             error
         });
     }
+    lock.set_len(0)?;
+    writeln!(lock, "{}", std::process::id())?;
     Ok(lock)
 }
 

@@ -441,3 +441,56 @@ fn daemon_binary_listens_and_logs() {
     assert!(log.contains("listening on"), "{log}");
     assert!(log.contains("already running"), "{log}");
 }
+
+fn daemon_pid(config: &DaemonConfig) -> i32 {
+    std::fs::read_to_string(config.lock_path())
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn the_app_starts_the_daemon_when_nothing_answers() {
+    let config = config("autostart");
+    let program = std::path::Path::new(env!("CARGO_BIN_EXE_ruche"));
+    let timeout = Duration::from_secs(5);
+
+    let mut first = Connection::connect_or_start(program, &config, timeout).unwrap();
+    first.send(&ClientMessage::List).unwrap();
+    assert_eq!(
+        first.recv().unwrap(),
+        Some(ServerMessage::Sessions(Vec::new()))
+    );
+    let pid = daemon_pid(&config);
+    assert_ne!(pid, std::process::id() as i32);
+
+    // The daemon is there now: a second client just connects to it.
+    let mut second = Connection::connect_or_start(program, &config, timeout).unwrap();
+    second.send(&ClientMessage::List).unwrap();
+    assert!(second.recv().unwrap().is_some());
+    assert_eq!(daemon_pid(&config), pid);
+
+    // It runs in its own session, detached from us.
+    assert_eq!(unsafe { libc::getsid(pid) }, pid);
+
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    assert_eq!(first.recv().unwrap(), None);
+}
+
+#[test]
+fn a_daemon_that_never_comes_up_is_an_error() {
+    let config = config("no-daemon");
+    let timeout = Duration::from_millis(300);
+    let missing = std::path::Path::new("/nonexistent/ruche");
+    assert!(Connection::connect_or_start(missing, &config, timeout).is_err());
+
+    // A program that starts but never listens: we give up after the timeout.
+    let started = Instant::now();
+    let silent = std::path::Path::new("/usr/bin/true");
+    let Err(error) = Connection::connect_or_start(silent, &config, timeout) else {
+        panic!("connected to nothing");
+    };
+    assert!(error.to_string().contains("did not come up"), "{error}");
+    assert!(started.elapsed() >= timeout);
+}
