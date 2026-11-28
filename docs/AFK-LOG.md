@@ -26,6 +26,11 @@
   the whole user file and falls back to the defaults; the error goes to stderr.
   `~` is expanded in `new_tab.cwd` and `terminal.shell.program`. Unknown
   keys are ignored. 6 unit tests.
+- **M0 fonts — done.** `src/fonts.rs`, `tests/fonts.rs`, `Cargo.toml`. The 8
+  vendored faces are embedded with `include_bytes!`. GPUI's test platform has a
+  no-op text system, so the check is an integration test without the harness
+  (`harness = false`): it runs a headless `Application` on the main thread and
+  asserts that both families are listed after registration.
 
 ### To validate
 
