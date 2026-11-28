@@ -31,9 +31,27 @@
   no-op text system, so the check is an integration test without the harness
   (`harness = false`): it runs a headless `Application` on the main thread and
   asserts that both families are listed after registration.
+- **M0 empty window — done, not checked visually.** `src/app.rs`,
+  `src/main.rs`, `src/theme.rs`, `src/settings.rs`. Blurred window background
+  from `background.appearance`, transparent title bar with the traffic lights
+  at (9, 9) as in Zed, sidebar of `sidebar.width` in `panel.background` with a
+  right `border`, main area in `terminal.background`. `cmd-q` and a minimal
+  app menu are wired already. An unknown theme name falls back to Mocha;
+  `theme.mode: "system"` is treated as dark until M7.
 
 ### To validate
 
 - Theme keys are all required: a theme file missing one of the keys Ruche reads
   is rejected. Alternative: per-key fallbacks so that sparse third-party themes
   still load (matters for M7, extra themes).
+- `RUCHE_CONFIG_DIR` overrides `~/.config/ruche` (not in the brief). Added so
+  that AFK trial runs and tests never write in the real home. Alternative: no
+  override, tests only go through `load_from(path)`.
+- Closing the window quits the app (sessions stay in the daemon). Alternative:
+  keep the app alive in the Dock with no window, the usual macOS behavior.
+- Empty window not checked visually: `screencapture -l <window id>` answers
+  "could not create image from window", which is what a missing Screen
+  Recording permission for the terminal running Claude Code looks like. Grant
+  it (System Settings → Privacy & Security → Screen Recording) if you want
+  AFK sessions to take screenshots. What was checked: the process starts with
+  nothing on stderr and owns an on-screen layer-0 window.

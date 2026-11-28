@@ -65,6 +65,9 @@ const ANSI_NAMES: [&str; 8] = [
 ];
 
 impl Theme {
+    /// The theme used when the settings name one that does not exist.
+    pub const DEFAULT: &str = "Catppuccin Mocha (Blue Blur+)";
+
     /// Loads a theme of the built-in family.
     pub fn builtin(name: &str) -> Result<Theme, String> {
         Theme::from_family_json(BUILTIN_FAMILY, name)

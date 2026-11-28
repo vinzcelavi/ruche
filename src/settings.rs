@@ -65,9 +65,14 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// `~/.config/ruche/settings.json`.
+    /// `~/.config/ruche/settings.json`. `RUCHE_CONFIG_DIR` replaces
+    /// `~/.config/ruche`, so tests and trial runs stay out of the real one.
     pub fn default_path() -> PathBuf {
-        home_dir().join(".config/ruche/settings.json")
+        let dir = match std::env::var_os("RUCHE_CONFIG_DIR") {
+            Some(dir) => PathBuf::from(dir),
+            None => home_dir().join(".config/ruche"),
+        };
+        dir.join("settings.json")
     }
 
     /// Loads the user's settings, creating the file with the defaults when it
