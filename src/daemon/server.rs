@@ -142,7 +142,12 @@ struct Inner {
     config: DaemonConfig,
     state: Mutex<State>,
     stopping: AtomicBool,
+    /// The sessions hung up by `stop`, kept until their processes are gone.
+    stopped_sessions: Mutex<Vec<Arc<Session>>>,
 }
+
+/// How long a stopping daemon waits for its sessions' processes to end.
+const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// A running daemon. Dropping the handle does not stop it; `shutdown` does.
 pub struct Daemon {
@@ -177,6 +182,7 @@ impl Daemon {
             config,
             state: Mutex::new(State::default()),
             stopping: AtomicBool::new(false),
+            stopped_sessions: Mutex::new(Vec::new()),
         });
         inner.restore();
         let ticker_inner = Arc::downgrade(&inner);
@@ -198,30 +204,20 @@ impl Daemon {
         &self.inner.config
     }
 
-    /// Blocks until the daemon stops.
+    /// Blocks until the daemon stops (a client asked for it) and its
+    /// sessions' processes are gone.
     pub fn wait(self) {
         let _ = self.accept_thread.join();
+        for session in self.inner.stopped_sessions.lock().unwrap().drain(..) {
+            session.wait_until(STOP_TIMEOUT, |state| state.exited.is_some());
+        }
     }
 
     /// Stops accepting, hangs up on every client, closes every session and
     /// removes the socket.
     pub fn shutdown(self) {
-        self.inner.stopping.store(true, Ordering::SeqCst);
-        // Wakes the accept loop so that it sees the flag.
-        let _ = UnixStream::connect(self.inner.config.socket_path());
-        let _ = self.accept_thread.join();
-        let sessions = {
-            let mut state = self.inner.state.lock().unwrap();
-            for client in state.clients.values() {
-                let _ = client.stream.shutdown(Shutdown::Both);
-            }
-            std::mem::take(&mut state.sessions)
-        };
-        for session in sessions {
-            session.close();
-        }
-        let _ = std::fs::remove_file(self.inner.config.socket_path());
-        log("stopped");
+        self.inner.stop();
+        self.wait();
     }
 }
 
@@ -345,6 +341,31 @@ fn serve_client(inner: &Arc<Inner>, stream: UnixStream) -> io::Result<()> {
 }
 
 impl Inner {
+    /// Stops the daemon: no new client, every client hung up, every session
+    /// hung up, socket removed. `sessions.json` is left as it is. Safe to
+    /// call more than once.
+    fn stop(&self) {
+        if self.stopping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let sessions = {
+            let mut state = self.state.lock().unwrap();
+            for client in state.clients.values() {
+                let _ = client.stream.shutdown(Shutdown::Both);
+            }
+            std::mem::take(&mut state.sessions)
+        };
+        for session in &sessions {
+            session.close();
+        }
+        *self.stopped_sessions.lock().unwrap() = sessions;
+        // Wakes the accept loop so that it sees the flag, then the socket
+        // can go.
+        let _ = UnixStream::connect(self.config.socket_path());
+        let _ = std::fs::remove_file(self.config.socket_path());
+        log("stopped");
+    }
+
     /// After any change to the tabs: saves them, then tells every client.
     fn announce(&self, state: &mut State) {
         self.persist(state);
@@ -424,6 +445,10 @@ impl Inner {
                 self.announce(&mut state);
             }
             ClientMessage::Restart { id } => self.restart(id)?,
+            ClientMessage::Shutdown => {
+                log("a client asked to stop everything");
+                self.stop();
+            }
             ClientMessage::Reorder { ids } => {
                 let mut state = self.state.lock().unwrap();
                 let rank = |session: &Arc<Session>| {

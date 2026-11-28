@@ -262,6 +262,18 @@
   tabs coming back with new processes after a daemon stop and start; an
   unreadable file set aside. The conversation ids themselves only exist once
   M5's hooks report them.
+- **M4 quit menu — done.** `src/protocol.rs` (`Shutdown`),
+  `src/daemon/server.rs`, `src/client.rs`, `src/app/workspace.rs`,
+  `src/app/mod.rs`, `tests/daemon.rs`. "Quit Ruche" (`cmd-q`) only quits the
+  app. "Quit and Stop All Sessions" sends `Shutdown` first: the daemon hangs
+  up on its clients, hangs up every session (SIGHUP, SIGKILL after the grace
+  period), removes its socket, waits for the processes and exits. It has no
+  shortcut. `sessions.json` is kept, so the tabs come back at the next
+  launch (see the "stopped is not closed" decision above). The app now
+  collects the daemon it started if that daemon ends first, so no zombie is
+  left. Tests: with the real binary, daemon and session processes gone,
+  socket removed, tab still on file; workspace test of the same through the
+  app.
 
 ### To validate
 

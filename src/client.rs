@@ -121,10 +121,18 @@ pub fn spawn_daemon(program: &Path, config: &DaemonConfig) -> io::Result<()> {
             Ok(())
         });
     }
-    command.spawn().map(drop).map_err(|error| {
+    let mut child = command.spawn().map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("cannot start {}: {error}", program.display()),
         )
-    })
+    })?;
+    // The daemon usually outlives us; if it ends first, this collects it so
+    // that no zombie is left under our name.
+    let _ = std::thread::Builder::new()
+        .name("daemon-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
 }

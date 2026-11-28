@@ -77,6 +77,9 @@ pub enum ClientMessage {
     Clear {
         id: SessionId,
     },
+    /// Stops every session and the daemon itself. The saved tabs stay: the
+    /// next daemon recreates them.
+    Shutdown,
     /// Hangs up the session's process group and forgets the session. Without
     /// `force`, a session whose shell is running something is left alone and
     /// the answer is `Busy`.
@@ -344,6 +347,7 @@ mod tests {
             },
             ClientMessage::Scroll { id: 7, delta: -3 },
             ClientMessage::Clear { id: 7 },
+            ClientMessage::Shutdown,
             ClientMessage::Restart { id: 7 },
             ClientMessage::Reorder { ids: vec![3, 1, 2] },
             ClientMessage::Rename {

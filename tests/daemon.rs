@@ -981,3 +981,47 @@ fn an_unreadable_sessions_json_is_set_aside() {
     assert_eq!(std::fs::read_to_string(aside).unwrap(), "{ not json");
     daemon.shutdown();
 }
+
+#[test]
+fn shutdown_stops_the_sessions_and_the_daemon_but_keeps_the_tabs() {
+    let config = config("shutdown");
+    let settings = serde_json::json!({
+        "terminal": { "shell": { "program": "/bin/sh" } },
+        "new_tab": { "cwd": config.state_dir, "command": "echo pid=$$.; cat" },
+    });
+    std::fs::write(&config.settings_path, settings.to_string()).unwrap();
+    let program = std::path::Path::new(env!("CARGO_BIN_EXE_ruche"));
+    let mut connection =
+        Connection::connect_or_start(program, &config, Duration::from_secs(5)).unwrap();
+    connection
+        .stream()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let daemon = daemon_pid(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+    let text = frame_text(&snapshot_containing(&mut connection, id, "pid="));
+    let session: i32 = text
+        .split("pid=")
+        .nth(1)
+        .unwrap()
+        .split('.')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(process_exists(daemon) && process_exists(session));
+
+    connection.send(&ClientMessage::Shutdown).unwrap();
+    // The daemon hangs up on us, then everything goes away.
+    while connection.recv().unwrap().is_some() {}
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while process_exists(daemon) || process_exists(session) {
+        assert!(Instant::now() < deadline, "daemon or session still alive");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!config.socket_path().exists());
+    // The tab is still on file, for the next daemon.
+    let saved = saved_sessions(&config, |_| true);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["id"], id);
+}

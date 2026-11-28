@@ -95,7 +95,10 @@ pub fn run() {
         cx.set_menus(vec![
             Menu {
                 name: "Ruche".into(),
-                items: vec![MenuItem::action("Quit Ruche", Quit)],
+                items: vec![
+                    MenuItem::action("Quit Ruche", Quit),
+                    MenuItem::action("Quit and Stop All Sessions", workspace::QuitAndStopAll),
+                ],
             },
             Menu {
                 name: "File".into(),

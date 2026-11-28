@@ -18,6 +18,7 @@ use crate::theme::Theme;
 actions!(
     workspace,
     [
+        QuitAndStopAll,
         NewClaudeTab,
         NewShellTab,
         CloseTab,
@@ -313,6 +314,12 @@ impl Workspace {
         self.send(ClientMessage::Reorder { ids }, cx);
     }
 
+    /// Asks the daemon to stop every session and itself. The tabs stay on
+    /// file and come back, with new processes, at the next launch.
+    fn stop_all(&mut self, cx: &mut Context<Self>) {
+        self.send(ClientMessage::Shutdown, cx);
+    }
+
     /// Runs an exited session's command again in the same tab.
     fn restart(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.send(ClientMessage::Restart { id }, cx);
@@ -533,6 +540,10 @@ impl Render for Workspace {
             .flex()
             .size_full()
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|workspace, _: &QuitAndStopAll, _, cx| {
+                workspace.stop_all(cx);
+                cx.quit();
+            }))
             .on_action(cx.listener(|workspace, _: &NewClaudeTab, _, cx| {
                 workspace.new_session(SessionKind::Claude, cx);
             }))
@@ -972,5 +983,21 @@ mod tests {
             screen_text(workspace, cx).contains("alive-34")
         });
         daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn stopping_everything_ends_the_daemon_and_keeps_the_tabs_on_file(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("stop-all");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        workspace.update(cx, |workspace, cx| workspace.stop_all(cx));
+        // The daemon stops by itself; the app notices it lost it.
+        daemon.wait();
+        wait_until(&workspace, cx, |workspace, _| {
+            matches!(workspace.link, Link::Failed(_))
+        });
+        assert!(!config.socket_path().exists());
+        let saved = std::fs::read_to_string(config.sessions_path()).unwrap();
+        assert!(saved.contains("\"kind\": \"Shell\""), "{saved}");
     }
 }
