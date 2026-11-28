@@ -43,7 +43,7 @@ fn main() -> ExitCode {
     match command {
         Command::App => ruche::app::run(),
         Command::Daemon => return ExitCode::from(ruche::daemon::run()),
-        Command::Hook { event } => println!("ruche: hook {event} not implemented yet"),
+        Command::Hook { event } => ruche::hook::run(&event),
     }
     ExitCode::SUCCESS
 }

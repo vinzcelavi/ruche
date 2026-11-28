@@ -43,7 +43,7 @@ fn start(name: &str, command: &str) -> (Daemon, DaemonConfig) {
     let config = config(name);
     let settings = serde_json::json!({
         "terminal": { "shell": { "program": "/bin/sh" } },
-        "new_tab": { "cwd": config.state_dir, "command": command },
+        "new_tab": { "cwd": config.state_dir, "command": command, "status_hooks": false },
     });
     std::fs::write(&config.settings_path, settings.to_string()).unwrap();
     (Daemon::start(config.clone()).unwrap(), config)
@@ -855,7 +855,7 @@ fn a_fresh_daemon_recreates_the_saved_tabs() {
     let config = config("restore");
     let settings = serde_json::json!({
         "terminal": { "shell": { "program": "/bin/sh" } },
-        "new_tab": { "cwd": config.state_dir, "command": "echo fake claude" },
+        "new_tab": { "cwd": config.state_dir, "command": "echo fake claude", "status_hooks": false },
     });
     std::fs::write(&config.settings_path, settings.to_string()).unwrap();
     let dir = config.state_dir.display().to_string();
@@ -987,7 +987,7 @@ fn shutdown_stops_the_sessions_and_the_daemon_but_keeps_the_tabs() {
     let config = config("shutdown");
     let settings = serde_json::json!({
         "terminal": { "shell": { "program": "/bin/sh" } },
-        "new_tab": { "cwd": config.state_dir, "command": "echo pid=$$.; cat" },
+        "new_tab": { "cwd": config.state_dir, "command": "echo pid=$$.; cat", "status_hooks": false },
     });
     std::fs::write(&config.settings_path, settings.to_string()).unwrap();
     let program = std::path::Path::new(env!("CARGO_BIN_EXE_ruche"));
@@ -1024,4 +1024,133 @@ fn shutdown_stops_the_sessions_and_the_daemon_but_keeps_the_tabs() {
     let saved = saved_sessions(&config, |_| true);
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0]["id"], id);
+}
+
+/// Writes an executable script standing in for Claude Code: it prints its
+/// arguments, fires the given hooks through the real `ruche hook`, then
+/// waits like a running Claude. Returns its path.
+fn fake_claude(config: &DaemonConfig, hooks: &[(&str, &str)]) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let ruche = env!("CARGO_BIN_EXE_ruche");
+    let mut script = String::from("#!/bin/sh\necho \"fake claude args: $*\"\n");
+    for (event, payload) in hooks {
+        script.push_str(&format!(
+            "printf '%s' '{payload}' | '{ruche}' hook {event}\n"
+        ));
+    }
+    script.push_str("echo hooks fired\ncat\n");
+    let path = config.state_dir.join("fake-claude.sh");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Starts a daemon whose Claude tabs run `script` with Ruche's hooks.
+fn start_with_fake_claude(config: &DaemonConfig, script: &std::path::Path) -> Daemon {
+    let settings = serde_json::json!({
+        "terminal": { "shell": { "program": "/bin/sh" } },
+        "new_tab": { "cwd": config.state_dir, "command": script },
+    });
+    std::fs::write(&config.settings_path, settings.to_string()).unwrap();
+    Daemon::start(config.clone()).unwrap()
+}
+
+#[test]
+fn claude_is_launched_with_the_hooks_file_and_its_hooks_reach_the_daemon() {
+    let config = config("hooks");
+    let script = fake_claude(
+        &config,
+        &[(
+            "SessionStart",
+            r#"{"session_id":"conv-1","cwd":"/x","hook_event_name":"SessionStart","source":"startup"}"#,
+        )],
+    );
+    let daemon = start_with_fake_claude(&config, &script);
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+
+    // The command got `--settings <Ruche's file>`, and that file declares
+    // hooks that call `ruche hook`.
+    let hooks_file = config.state_dir.join("claude-settings.json");
+    let text = frame_text(&snapshot_containing(&mut connection, id, "hooks fired"));
+    let expected = format!("fake claude args: --settings {}", hooks_file.display());
+    // The path is long: the terminal wraps it.
+    assert!(text.replace('\n', "").contains(&expected), "{text}");
+    let declared: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&hooks_file).unwrap()).unwrap();
+    let command = declared["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(command.ends_with(" hook SessionStart"), "{command}");
+
+    // The hook told the daemon which conversation the tab holds.
+    let saved = saved_sessions(&config, |sessions| {
+        sessions.len() == 1 && sessions[0]["claude_session_id"] == "conv-1"
+    });
+    assert_eq!(saved[0]["id"], id);
+    daemon.shutdown();
+
+    // The next daemon resumes that conversation.
+    let daemon = Daemon::start(config.clone()).unwrap();
+    let mut connection = Connection::connect(&config.socket_path()).unwrap();
+    connection
+        .stream()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let text = frame_text(&snapshot_containing(&mut connection, id, "hooks fired"));
+    assert!(
+        text.replace('\n', "")
+            .contains("fake claude args: --resume conv-1 --settings"),
+        "{text}"
+    );
+    daemon.shutdown();
+}
+
+#[test]
+fn the_hook_command_is_silent_and_quick_whatever_happens() {
+    let config = config("hook-cli");
+    let run = |event: &str, session: Option<&str>, stdin: &str| {
+        use std::io::Write;
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ruche"));
+        command
+            .args(["hook", event])
+            .env("RUCHE_STATE_DIR", &config.state_dir)
+            .env_remove("RUCHE_SESSION_ID")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(session) = session {
+            command.env("RUCHE_SESSION_ID", session);
+        }
+        let started = Instant::now();
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{event}: {:?}", output.status);
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{event}: {output:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{event} took too long"
+        );
+    };
+    let payload = r#"{"session_id":"conv-9","hook_event_name":"Stop"}"#;
+    // No daemon at all.
+    run("Stop", Some("1"), payload);
+    // Outside a Ruche session, an event Ruche does not know, garbage on stdin.
+    run("Stop", None, payload);
+    run("PreCompact", Some("1"), payload);
+    run("Stop", Some("1"), "not json");
+
+    // A daemon that does not know the session.
+    let daemon = Daemon::start(config.clone()).unwrap();
+    run("Stop", Some("42"), payload);
+    daemon.shutdown();
 }

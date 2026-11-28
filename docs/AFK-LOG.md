@@ -274,6 +274,24 @@
   left. Tests: with the real binary, daemon and session processes gone,
   socket removed, tab still on file; workspace test of the same through the
   app.
+- **M5 hooks plumbing — done.** `src/hook.rs`, `src/daemon/claude.rs`,
+  `src/daemon/server.rs`, `src/daemon/mod.rs`, `src/protocol.rs` (`Hook`,
+  `HookEvent`), `src/settings.rs`, `assets/settings/default.jsonc`,
+  `src/main.rs`, `src/lib.rs`, `tests/daemon.rs`, `src/app/workspace.rs`
+  (test settings). At start the daemon writes `claude-settings.json` in its
+  state directory, declaring one command hook per event:
+  `'<ruche binary>' hook <Event>`. Claude tabs get `--settings <that file>`;
+  `~/.claude/settings.json` is never read or written. Sessions also get
+  `RUCHE_STATE_DIR`, so the hook talks to the daemon that owns the tab.
+  `ruche hook` reads at most 1 MiB of stdin, ignores what it does not
+  understand, prints nothing, and always exits 0; with no daemon the socket
+  connection fails at once. The daemon already records the conversation id
+  carried by any hook and saves it. Tests: payload parsing for the six
+  events and for garbage; an integration test with a script standing in for
+  Claude (it receives `--settings`, fires `SessionStart` through the real
+  `ruche hook`, the id lands in `sessions.json`, and the next daemon starts
+  it with `--resume conv-1`); the hook binary silent and quick with no
+  daemon, no session, an unknown event, garbage, an unknown session.
 
 ### To validate
 
@@ -374,3 +392,18 @@
 - A saved directory that no longer exists falls back to `new_tab.cwd`. An
   unreadable `sessions.json` is moved to `sessions.json.unreadable` and the
   daemon starts empty.
+- Hooks are passed by appending `--settings '<state dir>/claude-settings.json'`
+  to `new_tab.command`, governed by a new setting `new_tab.status_hooks`
+  (default true). With a command that is not Claude Code, turn it off.
+- Two hooks beyond the four of the brief: `PostToolUse` (so that a tab goes
+  back to "working" once a permission was granted, instead of staying
+  "waiting" until `Stop`) and `SessionEnd` (to clear the status when Claude
+  exits and the shell stays). Cost: one `ruche hook` process per tool call.
+- The hook payload shapes used in the unit tests are written from the
+  documented format, not captured from a real run (tests never start
+  `claude`). Only `session_id` and `message` are read, everything else is
+  ignored, so a format drift degrades to "no status" rather than an error.
+  Worth one real check: open a Claude tab and look at `daemon.log` for
+  "Claude conversation known".
+- A starting daemon now waits up to 300 ms for the lock before concluding
+  that another daemon runs.

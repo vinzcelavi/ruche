@@ -24,7 +24,12 @@
   // when the command exits. cmd-shift-t opens the shell alone.
   "new_tab": {
     "cwd": "~/code",
-    "command": "claude"
+    "command": "claude",
+    // Ruche adds `--settings <its hooks file>` to the command, so that the
+    // tab can show whether Claude is working, waiting for you or done. Your
+    // own ~/.claude/settings.json is never touched. Turn this off if the
+    // command is not Claude Code.
+    "status_hooks": true
   },
   "sidebar": {
     "width": 220

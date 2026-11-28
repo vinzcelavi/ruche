@@ -77,6 +77,15 @@ pub enum ClientMessage {
     Clear {
         id: SessionId,
     },
+    /// A Claude Code hook fired in a session (sent by `ruche hook`).
+    Hook {
+        id: SessionId,
+        event: HookEvent,
+        /// Claude Code's id for the conversation, when the payload had one.
+        claude_session_id: Option<String>,
+        /// What a notification says.
+        message: Option<String>,
+    },
     /// Stops every session and the daemon itself. The saved tabs stay: the
     /// next daemon recreates them.
     Shutdown,
@@ -87,6 +96,17 @@ pub enum ClientMessage {
         id: SessionId,
         force: bool,
     },
+}
+
+/// The Claude Code hook events Ruche registers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HookEvent {
+    SessionStart,
+    UserPromptSubmit,
+    PostToolUse,
+    Notification,
+    Stop,
+    SessionEnd,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,6 +367,12 @@ mod tests {
             },
             ClientMessage::Scroll { id: 7, delta: -3 },
             ClientMessage::Clear { id: 7 },
+            ClientMessage::Hook {
+                id: 7,
+                event: HookEvent::Notification,
+                claude_session_id: Some("3f2c9d1e".to_string()),
+                message: Some("Claude needs your permission".to_string()),
+            },
             ClientMessage::Shutdown,
             ClientMessage::Restart { id: 7 },
             ClientMessage::Reorder { ids: vec![3, 1, 2] },

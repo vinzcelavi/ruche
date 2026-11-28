@@ -44,6 +44,9 @@ pub struct TerminalSettings {
 pub struct NewTab {
     pub cwd: String,
     pub command: String,
+    /// Whether the command is given Ruche's hooks with `--settings <file>`,
+    /// which is what feeds the tab's status.
+    pub status_hooks: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

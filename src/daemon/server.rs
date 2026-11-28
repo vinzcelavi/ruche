@@ -8,12 +8,13 @@ use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use super::claude::{self, shell_quote};
 use super::log::log;
 use super::session::{Session, SessionEvent, SessionOptions};
 use super::store::{SavedSession, SavedState, write_atomically};
@@ -140,6 +141,8 @@ fn session_info(session: &Session) -> SessionInfo {
 
 struct Inner {
     config: DaemonConfig,
+    /// Ruche's settings file for Claude Code, when it could be written.
+    claude_settings: Option<PathBuf>,
     state: Mutex<State>,
     stopping: AtomicBool,
     /// The sessions hung up by `stop`, kept until their processes are gone.
@@ -178,8 +181,13 @@ impl Daemon {
         let listener = UnixListener::bind(&socket_path)?;
         log(format!("listening on {}", socket_path.display()));
 
+        let claude_settings = std::env::current_exe()
+            .and_then(|program| claude::write_settings(&config.state_dir, &program))
+            .inspect_err(|error| log(format!("no hooks file, tabs will have no status: {error}")))
+            .ok();
         let inner = Arc::new(Inner {
             config,
+            claude_settings,
             state: Mutex::new(State::default()),
             stopping: AtomicBool::new(false),
             stopped_sessions: Mutex::new(Vec::new()),
@@ -221,6 +229,11 @@ impl Daemon {
     }
 }
 
+/// How long a starting daemon keeps trying to take the lock. A daemon that
+/// just stopped can still be seen holding it for an instant: a child it (or
+/// its host process) forked holds a copy of the descriptor until it execs.
+const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Takes the exclusive lock and records our pid in the lock file.
 fn acquire_lock(config: &DaemonConfig) -> io::Result<File> {
     let mut lock = OpenOptions::new()
@@ -228,14 +241,20 @@ fn acquire_lock(config: &DaemonConfig) -> io::Result<File> {
         .truncate(false)
         .write(true)
         .open(config.lock_path())?;
+    let deadline = std::time::Instant::now() + LOCK_PATIENCE;
     // SAFETY: flock on a descriptor we own.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let error = io::Error::last_os_error();
-        return Err(if error.kind() == io::ErrorKind::WouldBlock {
-            io::Error::new(io::ErrorKind::AddrInUse, "a daemon is already running")
-        } else {
-            error
-        });
+        if error.kind() != io::ErrorKind::WouldBlock {
+            return Err(error);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "a daemon is already running",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     lock.set_len(0)?;
     writeln!(lock, "{}", std::process::id())?;
@@ -445,6 +464,32 @@ impl Inner {
                 self.announce(&mut state);
             }
             ClientMessage::Restart { id } => self.restart(id)?,
+            ClientMessage::Hook {
+                id,
+                event,
+                claude_session_id,
+                ..
+            } => {
+                let session = session(id)?;
+                // Any hook can tell which conversation the tab holds; it
+                // changes when the user resumes another one or clears.
+                if let Some(conversation) = claude_session_id {
+                    let changed = {
+                        let mut session_state = session.state();
+                        let changed =
+                            session_state.claude_session_id.as_ref() != Some(&conversation);
+                        session_state.claude_session_id = Some(conversation);
+                        changed
+                    };
+                    if changed {
+                        log(format!(
+                            "session {id}: Claude conversation known ({event:?})"
+                        ));
+                        let mut state = self.state.lock().unwrap();
+                        self.persist(&mut state);
+                    }
+                }
+            }
             ClientMessage::Shutdown => {
                 log("a client asked to stop everything");
                 self.stop();
@@ -592,13 +637,22 @@ impl Inner {
     ) -> Result<Session, String> {
         let settings = Settings::load_from(&self.config.settings_path);
         let cwd = cwd.unwrap_or_else(|| PathBuf::from(&settings.new_tab.cwd));
-        let (program, args) = command_line(&settings, kind, resume.as_deref());
+        let hooks = self
+            .claude_settings
+            .as_deref()
+            .filter(|_| settings.new_tab.status_hooks);
+        let (program, args) = command_line(&settings, kind, resume.as_deref(), hooks);
         let options = SessionOptions {
             program,
             args,
             cwd: cwd.clone(),
             env: HashMap::from([
                 ("RUCHE_SESSION_ID".to_string(), id.to_string()),
+                // So that `ruche hook` finds this daemon and no other.
+                (
+                    "RUCHE_STATE_DIR".to_string(),
+                    self.config.state_dir.display().to_string(),
+                ),
                 ("TERM".to_string(), "xterm-256color".to_string()),
                 ("COLORTERM".to_string(), "truecolor".to_string()),
             ]),
@@ -648,12 +702,14 @@ impl Inner {
 }
 
 /// The program and arguments of a new session: a login interactive shell,
-/// which for a Claude session first runs the `new_tab.command` (resuming the
-/// conversation `resume` when there is one) and stays once it exits.
+/// which for a Claude session first runs the `new_tab.command` and stays once
+/// it exits. The command resumes the conversation `resume` when there is
+/// one, and is given Ruche's `hooks` settings file when there is one.
 fn command_line(
     settings: &Settings,
     kind: SessionKind,
     resume: Option<&str>,
+    hooks: Option<&Path>,
 ) -> (String, Vec<String>) {
     let shell = &settings.terminal.shell.program;
     let mut args = vec!["-l".to_string(), "-i".to_string()];
@@ -663,15 +719,14 @@ fn command_line(
             command.push_str(" --resume ");
             command.push_str(&shell_quote(conversation));
         }
+        if let Some(hooks) = hooks {
+            command.push_str(" --settings ");
+            command.push_str(&shell_quote(&hooks.display().to_string()));
+        }
         args.push("-c".to_string());
         args.push(format!("{command}; exec {} -l -i", shell_quote(shell)));
     }
     (shell.clone(), args)
-}
-
-/// Quotes `text` as one word for a POSIX shell.
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// `ruche daemon`: runs until killed. Returns the process exit code.
@@ -713,17 +768,25 @@ mod tests {
         settings.terminal.shell.program = "/bin/zsh".to_string();
         settings.new_tab.command = "claude".to_string();
         assert_eq!(
-            command_line(&settings, SessionKind::Shell, Some("ignored")),
+            command_line(&settings, SessionKind::Shell, Some("ignored"), None),
             (
                 "/bin/zsh".to_string(),
                 vec!["-l".to_string(), "-i".to_string()]
             )
         );
-        let (program, args) = command_line(&settings, SessionKind::Claude, None);
+        let (program, args) = command_line(&settings, SessionKind::Claude, None, None);
         assert_eq!(program, "/bin/zsh");
         assert_eq!(args, ["-l", "-i", "-c", "claude; exec '/bin/zsh' -l -i"]);
-        let (_, args) = command_line(&settings, SessionKind::Claude, Some("abc-123"));
+        let (_, args) = command_line(&settings, SessionKind::Claude, Some("abc-123"), None);
         assert_eq!(args[3], "claude --resume 'abc-123'; exec '/bin/zsh' -l -i");
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        let hooks = Path::new("/state dir/claude-settings.json");
+        let (_, args) = command_line(&settings, SessionKind::Claude, Some("abc-123"), Some(hooks));
+        assert_eq!(
+            args[3],
+            "claude --resume 'abc-123' --settings '/state dir/claude-settings.json'; exec '/bin/zsh' -l -i"
+        );
+        // A plain shell gets neither.
+        let (_, args) = command_line(&settings, SessionKind::Shell, None, Some(hooks));
+        assert_eq!(args, ["-l", "-i"]);
     }
 }

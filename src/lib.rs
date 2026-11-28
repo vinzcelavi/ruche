@@ -4,6 +4,7 @@ pub mod app;
 pub mod client;
 pub mod daemon;
 pub mod fonts;
+pub mod hook;
 pub mod keys;
 pub mod mouse;
 pub mod paths;

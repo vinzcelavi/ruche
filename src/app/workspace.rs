@@ -617,7 +617,7 @@ pub(super) mod test_support {
         std::fs::create_dir_all(&dir).unwrap();
         let settings = serde_json::json!({
             "terminal": { "shell": { "program": "/bin/sh" } },
-            "new_tab": { "cwd": dir, "command": "echo fake claude" },
+            "new_tab": { "cwd": dir, "command": "echo fake claude", "status_hooks": false },
         });
         let config = DaemonConfig {
             settings_path: dir.join("settings.json"),
