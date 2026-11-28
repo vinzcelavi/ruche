@@ -20,7 +20,8 @@ use super::session::{Session, SessionEvent, SessionOptions};
 use super::store::{SavedSession, SavedState, write_atomically};
 use crate::paths;
 use crate::protocol::{
-    ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind, read_frame, write_frame,
+    ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind, read_frame,
+    write_frame,
 };
 use crate::settings::{Settings, expand_tilde};
 
@@ -136,6 +137,7 @@ fn session_info(session: &Session) -> SessionInfo {
         title,
         cwd: cwd.display().to_string(),
         exited: state.exited,
+        claude_state: state.claude_state,
     }
 }
 
@@ -468,26 +470,33 @@ impl Inner {
                 id,
                 event,
                 claude_session_id,
-                ..
+                message,
             } => {
                 let session = session(id)?;
-                // Any hook can tell which conversation the tab holds; it
-                // changes when the user resumes another one or clears.
-                if let Some(conversation) = claude_session_id {
-                    let changed = {
-                        let mut session_state = session.state();
-                        let changed =
-                            session_state.claude_session_id.as_ref() != Some(&conversation);
-                        session_state.claude_session_id = Some(conversation);
-                        changed
-                    };
-                    if changed {
-                        log(format!(
-                            "session {id}: Claude conversation known ({event:?})"
-                        ));
-                        let mut state = self.state.lock().unwrap();
-                        self.persist(&mut state);
+                let (conversation_changed, state_change) = {
+                    let mut session_state = session.state();
+                    // Any hook can tell which conversation the tab holds; it
+                    // changes when the user resumes another one or clears.
+                    let conversation_changed = claude_session_id.is_some()
+                        && session_state.claude_session_id != claude_session_id;
+                    if conversation_changed {
+                        session_state.claude_session_id = claude_session_id;
                     }
+                    let next = ClaudeState::after(session_state.claude_state, event);
+                    let state_change = (next != session_state.claude_state).then_some(next);
+                    session_state.claude_state = next;
+                    (conversation_changed, state_change)
+                };
+                let mut state = self.state.lock().unwrap();
+                if let Some(next) = state_change {
+                    state.broadcast(&ServerMessage::Status {
+                        id,
+                        state: next,
+                        message,
+                    });
+                    self.announce(&mut state);
+                } else if conversation_changed {
+                    self.persist(&mut state);
                 }
             }
             ClientMessage::Shutdown => {

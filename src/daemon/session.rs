@@ -22,7 +22,7 @@ use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 
 use super::screen;
 pub use crate::protocol::SessionId;
-use crate::protocol::{ServerMessage, SessionKind};
+use crate::protocol::{ClaudeState, ServerMessage, SessionKind};
 
 /// Identifies a subscriber; the server uses its client ids.
 pub type SubscriberId = u64;
@@ -104,6 +104,8 @@ pub struct State {
     pub cwd: PathBuf,
     /// Claude Code's own session id, once its hooks reported it.
     pub claude_session_id: Option<String>,
+    /// What Claude is doing here, as told by its hooks.
+    pub claude_state: Option<ClaudeState>,
     pub size: WindowSize,
     /// `None` while the child runs; then its exit code, itself `None` when it
     /// was killed by a signal or could not be reaped.
@@ -204,6 +206,7 @@ impl Session {
                 name: None,
                 cwd,
                 claude_session_id: None,
+                claude_state: None,
                 size,
                 exited: None,
                 generation: 0,
@@ -503,6 +506,7 @@ fn read_loop(shared: &Shared, listener: &Listener, mut reader: File, mut writer:
     let status = reap(shared);
     let mut state = shared.state.lock().unwrap();
     state.exited = Some(status);
+    state.claude_state = None;
     state.generation += 1;
     drop(state);
     shared.changed.notify_all();

@@ -98,6 +98,36 @@ pub enum ClientMessage {
     },
 }
 
+/// What Claude is doing in a tab, as told by its hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClaudeState {
+    /// Working on a prompt.
+    Working,
+    /// Waiting for the user: a permission to grant, or a prompt left idle.
+    Waiting,
+    /// Finished its turn.
+    Done,
+}
+
+impl ClaudeState {
+    /// The state after a hook event, given the state before. `None` is "no
+    /// Claude here, or nothing to say yet".
+    pub fn after(previous: Option<ClaudeState>, event: HookEvent) -> Option<ClaudeState> {
+        match event {
+            HookEvent::SessionStart => previous,
+            HookEvent::UserPromptSubmit => Some(ClaudeState::Working),
+            // A tool ran: if Claude was waiting for a permission, it got it.
+            HookEvent::PostToolUse if previous == Some(ClaudeState::Waiting) => {
+                Some(ClaudeState::Working)
+            }
+            HookEvent::PostToolUse => previous,
+            HookEvent::Notification => Some(ClaudeState::Waiting),
+            HookEvent::Stop => Some(ClaudeState::Done),
+            HookEvent::SessionEnd => None,
+        }
+    }
+}
+
 /// The Claude Code hook events Ruche registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HookEvent {
@@ -133,6 +163,13 @@ pub enum ServerMessage {
         id: SessionId,
         status: Option<i32>,
     },
+    /// Claude's state changed in a session. `message` is what Claude says
+    /// when it starts waiting.
+    Status {
+        id: SessionId,
+        state: Option<ClaudeState>,
+        message: Option<String>,
+    },
     /// `Close` without `force` was refused: `process` runs in the session.
     Busy {
         id: SessionId,
@@ -153,6 +190,7 @@ pub struct SessionInfo {
     pub cwd: String,
     /// `None` while running, then the exit code (`None` if killed by a signal).
     pub exited: Option<Option<i32>>,
+    pub claude_state: Option<ClaudeState>,
 }
 
 /// Screen content and the state the client needs to draw it and encode input.
@@ -392,6 +430,7 @@ mod tests {
                 title: "zsh".to_string(),
                 cwd: "/Users/someone/code".to_string(),
                 exited: Some(None),
+                claude_state: Some(ClaudeState::Waiting),
             }]),
             ServerMessage::Created { id: 2 },
             ServerMessage::Snapshot {
@@ -405,6 +444,11 @@ mod tests {
             ServerMessage::Exited {
                 id: 2,
                 status: Some(-1),
+            },
+            ServerMessage::Status {
+                id: 2,
+                state: Some(ClaudeState::Done),
+                message: None,
             },
             ServerMessage::Busy {
                 id: 2,
@@ -440,6 +484,32 @@ mod tests {
             );
         }
         assert_eq!(read_frame::<_, ServerMessage>(&mut reader).unwrap(), None);
+    }
+
+    #[test]
+    fn claude_state_follows_the_hooks() {
+        use ClaudeState::{Done, Waiting, Working};
+        use HookEvent::*;
+        let run = |events: &[HookEvent]| {
+            events
+                .iter()
+                .fold(None, |state, event| ClaudeState::after(state, *event))
+        };
+        assert_eq!(run(&[SessionStart]), None);
+        assert_eq!(run(&[SessionStart, UserPromptSubmit]), Some(Working));
+        assert_eq!(run(&[UserPromptSubmit, PostToolUse]), Some(Working));
+        assert_eq!(run(&[UserPromptSubmit, Notification]), Some(Waiting));
+        // The permission is granted, the tool runs, work goes on.
+        assert_eq!(
+            run(&[UserPromptSubmit, Notification, PostToolUse]),
+            Some(Working)
+        );
+        assert_eq!(run(&[UserPromptSubmit, PostToolUse, Stop]), Some(Done));
+        // A tool finishing late does not undo "done".
+        assert_eq!(run(&[UserPromptSubmit, Stop, PostToolUse]), Some(Done));
+        // Left alone, Claude reminds the user: waiting again.
+        assert_eq!(run(&[UserPromptSubmit, Stop, Notification]), Some(Waiting));
+        assert_eq!(run(&[UserPromptSubmit, Stop, SessionEnd]), None);
     }
 
     #[test]

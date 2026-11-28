@@ -292,6 +292,18 @@
   `ruche hook`, the id lands in `sessions.json`, and the next daemon starts
   it with `--resume conv-1`); the hook binary silent and quick with no
   daemon, no session, an unknown event, garbage, an unknown session.
+- **M5 status — done.** `src/protocol.rs` (`ClaudeState`, `Status`,
+  `SessionInfo.claude_state`), `src/daemon/server.rs`,
+  `src/daemon/session.rs`, `src/app/workspace.rs`, `tests/daemon.rs`. One
+  pure function maps (state, hook event) to the next state: prompt → working,
+  notification → waiting, tool finished while waiting → working, stop → done,
+  session end or process exit → none. On a change the daemon broadcasts
+  `Status { id, state, message }` (the notification's text when waiting),
+  then the usual `Sessions`; events that change nothing are silent. The
+  status is not saved: after a restart a tab has none until Claude speaks.
+  Tests: the state machine, and an integration test firing the real
+  `ruche hook` for a whole turn and reading the broadcasts as a second
+  client.
 
 ### To validate
 

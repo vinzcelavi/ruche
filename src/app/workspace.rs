@@ -147,7 +147,7 @@ impl Workspace {
                 }
             }
             ServerMessage::Busy { id, process } => self.confirm_close(id, &process, window, cx),
-            ServerMessage::Exited { .. } => {}
+            ServerMessage::Exited { .. } | ServerMessage::Status { .. } => {}
             ServerMessage::Error { message } => eprintln!("ruche: daemon: {message}"),
         }
     }

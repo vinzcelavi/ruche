@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ruche::client::Connection;
 use ruche::daemon::{Daemon, DaemonConfig};
-use ruche::protocol::{ClientMessage, Frame, ServerMessage, SessionId, SessionKind};
+use ruche::protocol::{ClaudeState, ClientMessage, Frame, ServerMessage, SessionId, SessionKind};
 use ruche::screen::Screen;
 
 /// A fresh state directory under `target/tmp`, short enough for a socket path.
@@ -1152,5 +1152,88 @@ fn the_hook_command_is_silent_and_quick_whatever_happens() {
     // A daemon that does not know the session.
     let daemon = Daemon::start(config.clone()).unwrap();
     run("Stop", Some("42"), payload);
+    daemon.shutdown();
+}
+
+/// Runs the real `ruche hook <event>` as Claude would inside session `id`.
+fn fire_hook(config: &DaemonConfig, id: SessionId, event: &str, payload: &str) {
+    use std::io::Write;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ruche"))
+        .args(["hook", event])
+        .env("RUCHE_STATE_DIR", &config.state_dir)
+        .env("RUCHE_SESSION_ID", id.to_string())
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn hooks_drive_the_status_broadcast_to_every_client() {
+    let (daemon, config) = start("status", "cat");
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+    let other = create(&mut connection, SessionKind::Claude);
+    let mut observer = connect(&config);
+    let payload = r#"{"session_id":"conv-7","hook_event_name":"x"}"#;
+    let mut expect =
+        |event: &str, payload: &str, state: Option<ClaudeState>, message: Option<&str>| {
+            fire_hook(&config, id, event, payload);
+            let status = recv_until(&mut observer, |received| match received {
+                ServerMessage::Status {
+                    id: about,
+                    state,
+                    message,
+                } if about == id => Some((state, message)),
+                _ => None,
+            });
+            assert_eq!(status, (state, message.map(str::to_string)), "{event}");
+            // The list says the same, and only for that tab.
+            let sessions = recv_until(&mut observer, |received| match received {
+                ServerMessage::Sessions(sessions) => Some(sessions),
+                _ => None,
+            });
+            assert_eq!(sessions[0].claude_state, state, "{event}");
+            assert_eq!((sessions[1].id, sessions[1].claude_state), (other, None));
+        };
+
+    expect(
+        "UserPromptSubmit",
+        payload,
+        Some(ClaudeState::Working),
+        None,
+    );
+    let asking = r#"{"session_id":"conv-7","hook_event_name":"Notification","message":"Claude needs your permission to use Bash"}"#;
+    expect(
+        "Notification",
+        asking,
+        Some(ClaudeState::Waiting),
+        Some("Claude needs your permission to use Bash"),
+    );
+    expect("PostToolUse", payload, Some(ClaudeState::Working), None);
+    expect("Stop", payload, Some(ClaudeState::Done), None);
+    expect("SessionEnd", payload, None, None);
+
+    // Events that change nothing are not announced: the next thing the
+    // observer hears is the following real change.
+    fire_hook(&config, id, "SessionStart", payload);
+    fire_hook(&config, id, "PostToolUse", payload);
+    expect(
+        "UserPromptSubmit",
+        payload,
+        Some(ClaudeState::Working),
+        None,
+    );
+
+    // The conversation id came along with the hooks.
+    saved_sessions(&config, |sessions| {
+        sessions[0]["claude_session_id"] == "conv-7"
+    });
     daemon.shutdown();
 }
