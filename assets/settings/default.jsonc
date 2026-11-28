@@ -1,0 +1,29 @@
+// Ruche settings. Key names mirror Zed's where an equivalent exists.
+// Every key is optional: anything left out keeps the default shown here.
+{
+  "theme": {
+    // "dark", "light" or "system" (follow macOS).
+    "mode": "dark",
+    "light": "Catppuccin Latte (Blue Blur+)",
+    "dark": "Catppuccin Mocha (Blue Blur+)"
+  },
+  // Font of the sidebar and the rest of the chrome.
+  "ui_font_family": "IBM Plex Sans",
+  "ui_font_size": 16,
+  // Font of the terminal grid.
+  "buffer_font_family": "Lilex",
+  "buffer_font_size": 12,
+  "terminal": {
+    "shell": { "program": "/bin/zsh" },
+    "scrollback_lines": 10000
+  },
+  // cmd-t: run `command` in a login shell started in `cwd`; the shell stays
+  // when the command exits. cmd-shift-t opens the shell alone.
+  "new_tab": {
+    "cwd": "~/code",
+    "command": "claude"
+  },
+  "sidebar": {
+    "width": 220
+  }
+}

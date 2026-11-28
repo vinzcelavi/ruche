@@ -20,6 +20,15 @@
   a library plus a thin binary, so integration tests can reach the modules.
   Colors are stored as `gpui::Rgba`. Every key Ruche reads is required: a
   theme missing one is rejected with the key name (see "To validate").
+- **M0 settings — done.** `src/settings.rs`, `assets/settings/default.jsonc`.
+  Hand-written JSONC stripper (comments, trailing commas) instead of a
+  dependency. A malformed user file, or one value of the wrong type, discards
+  the whole user file and falls back to the defaults; the error goes to stderr.
+  `~` is expanded in `new_tab.cwd` and `terminal.shell.program`. Unknown
+  keys are ignored. 6 unit tests.
 
 ### To validate
 
+- Theme keys are all required: a theme file missing one of the keys Ruche reads
+  is rejected. Alternative: per-key fallbacks so that sparse third-party themes
+  still load (matters for M7, extra themes).
