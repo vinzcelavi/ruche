@@ -333,6 +333,11 @@
   keyboard moving, pane closed; new tab replacing the focused pane and tab
   shortcuts over shown/hidden tabs; divider dragged to a quarter with the
   terminals following).
+- **M6 sidebar and panes — done, not checked visually.**
+  `src/app/sidebar.rs`, `src/app/workspace.rs`. GPUI test with three tabs
+  and a split: which tabs are on screen, a click on a shown tab only moving
+  the keyboard, a click on a hidden tab replacing the focused pane's
+  session.
 
 ### To validate
 
@@ -469,3 +474,8 @@
   No keyboard resizing, no "equalize", no zoom of one pane.
 - Closing a pane's session gives its room to the sibling; the keyboard goes
   to the first pane left.
+- Sidebar and panes: every tab has a 2 px bar on its left: accent color for
+  the pane holding the keyboard (which also keeps the selected background),
+  muted for the other panes on screen, invisible for hidden tabs. Clicking a
+  tab that is on screen moves the keyboard to its pane; clicking a hidden
+  one swaps it into the focused pane.

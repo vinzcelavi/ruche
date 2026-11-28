@@ -21,6 +21,16 @@ const ROW_HEIGHT: f32 = 28.0;
 /// Panel labels are a notch smaller than the UI font size, as in Zed.
 const LABEL_SCALE: f32 = 0.875;
 
+/// Where a tab's session is with respect to the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabState {
+    /// In the pane that has the keyboard.
+    Focused,
+    /// In another pane.
+    OnScreen,
+    Hidden,
+}
+
 /// Diameter of the dot showing what Claude is doing in a tab.
 const STATUS_DOT_SIZE: f32 = 8.0;
 
@@ -101,7 +111,14 @@ impl Workspace {
                 workspace.move_tab(dragged.id, usize::MAX, cx);
             }))
             .children(self.sessions.iter().enumerate().map(|(index, session)| {
-                self.render_tab(index, session, active == Some(session.id), cx)
+                let state = if active == Some(session.id) {
+                    TabState::Focused
+                } else if self.is_on_screen(session.id) {
+                    TabState::OnScreen
+                } else {
+                    TabState::Hidden
+                };
+                self.render_tab(index, session, state, cx)
             }));
         let new_tab = div()
             .id("new-tab")
@@ -148,7 +165,7 @@ impl Workspace {
         &self,
         index: usize,
         session: &SessionInfo,
-        active: bool,
+        state: TabState,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let theme = &self.theme;
@@ -186,13 +203,22 @@ impl Workspace {
             .px(px(8.0))
             .rounded_md()
             .cursor_pointer()
-            .map(|tab| {
-                if active {
-                    tab.bg(theme.element_selected).text_color(theme.text)
-                } else {
-                    tab.text_color(theme.text_muted)
-                        .hover(|style| style.bg(theme.element_hover).text_color(theme.text))
-                }
+            // A bar on the left tells which tabs are on screen: accented for
+            // the pane with the keyboard, quiet for the other panes.
+            .border_l_2()
+            .map(|tab| match state {
+                TabState::Focused => tab
+                    .border_color(theme.text_accent)
+                    .bg(theme.element_selected)
+                    .text_color(theme.text),
+                TabState::OnScreen => tab
+                    .border_color(theme.text_muted)
+                    .text_color(theme.text)
+                    .hover(|style| style.bg(theme.element_hover)),
+                TabState::Hidden => tab
+                    .border_color(gpui::transparent_black())
+                    .text_color(theme.text_muted)
+                    .hover(|style| style.bg(theme.element_hover).text_color(theme.text)),
             })
             .on_click(
                 cx.listener(move |workspace, event: &ClickEvent, window, cx| {
@@ -456,6 +482,53 @@ mod tests {
                 workspace.sessions[0].claude_state == expected
             });
         }
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn clicking_tabs_with_a_split(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("sidebar-split");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        // Three tabs; the first and the third share the screen.
+        cx.simulate_keystrokes("cmd-shift-t");
+        wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
+        cx.simulate_keystrokes("cmd-1 cmd-d");
+        wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 3);
+        let ids: Vec<SessionId> = workspace.read_with(cx, |workspace, _| {
+            workspace
+                .sessions
+                .iter()
+                .map(|session| session.id)
+                .collect()
+        });
+        let on_screen = |workspace: &Workspace| -> Vec<bool> {
+            workspace
+                .sessions
+                .iter()
+                .map(|session| workspace.is_on_screen(session.id))
+                .collect()
+        };
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(on_screen(workspace), [true, false, true]);
+            assert_eq!(workspace.active_session(cx), Some(ids[2]));
+        });
+
+        // A tab that is on screen: the keyboard goes to its pane, nothing
+        // else moves.
+        click(tab_center(0), cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.active_session(cx), Some(ids[0]));
+            assert_eq!(on_screen(workspace), [true, false, true]);
+        });
+        // A hidden tab: it replaces the session of the focused pane.
+        click(tab_center(1), cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.active_session(cx), Some(ids[1]));
+            assert_eq!(on_screen(workspace), [false, true, true]);
+        });
+        // The sidebar draws the three states.
+        cx.update(|window, cx| window.draw(cx).clear());
         daemon.shutdown();
     }
 }

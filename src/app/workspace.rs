@@ -607,6 +607,11 @@ impl Workspace {
         self.focused
     }
 
+    /// Whether a session has a pane.
+    pub(super) fn is_on_screen(&self, id: SessionId) -> bool {
+        self.panes.contains_key(&id)
+    }
+
     /// The view in the focused pane.
     pub(super) fn focused_terminal(&self) -> Option<&Entity<TerminalView>> {
         self.panes.get(&self.focused?)
