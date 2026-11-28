@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use ruche::client::Connection;
 use ruche::daemon::{Daemon, DaemonConfig};
 use ruche::protocol::{ClientMessage, Frame, ServerMessage, SessionId, SessionKind};
+use ruche::screen::Screen;
 
 /// A fresh state directory under `target/tmp`, short enough for a socket path.
 fn config(name: &str) -> DaemonConfig {
@@ -101,6 +102,203 @@ fn snapshot_containing(connection: &mut Connection, id: SessionId, needle: &str)
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// A client attached to one session, mirroring its screen from the frames.
+struct Viewer {
+    connection: Connection,
+    id: SessionId,
+    screen: Screen,
+    snapshots: usize,
+    updates: usize,
+}
+
+impl Viewer {
+    fn attach(config: &DaemonConfig, id: SessionId) -> Viewer {
+        let mut connection = connect(config);
+        connection.send(&ClientMessage::Attach { id }).unwrap();
+        let mut viewer = Viewer {
+            connection,
+            id,
+            screen: Screen::default(),
+            snapshots: 0,
+            updates: 0,
+        };
+        viewer.wait_for(|viewer| viewer.snapshots == 1);
+        viewer
+    }
+
+    fn send(&mut self, message: ClientMessage) {
+        self.connection.send(&message).unwrap();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.send(ClientMessage::Input {
+            id: self.id,
+            bytes: text.as_bytes().to_vec(),
+        });
+    }
+
+    /// Applies incoming frames until `done` holds.
+    fn wait_for(&mut self, done: impl Fn(&Viewer) -> bool) {
+        while !done(self) {
+            match self.connection.recv() {
+                Ok(Some(ServerMessage::Snapshot { id, frame })) if id == self.id => {
+                    self.snapshots += 1;
+                    self.screen.apply(frame);
+                }
+                Ok(Some(ServerMessage::Update { id, frame })) if id == self.id => {
+                    self.updates += 1;
+                    self.screen.apply(frame);
+                }
+                Ok(Some(ServerMessage::Error { message })) => panic!("{message}"),
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("the daemon hung up"),
+                Err(error) => panic!("timed out ({error}); screen:\n{}", self.screen.text()),
+            }
+        }
+    }
+
+    fn wait_for_text(&mut self, needle: &str) {
+        self.wait_for(|viewer| viewer.screen.text().contains(needle));
+    }
+
+    /// Asserts that nothing arrives for a little while.
+    fn expect_silence(&mut self) {
+        self.connection
+            .stream()
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        match self.connection.recv() {
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            other => panic!("expected silence, got {other:?}"),
+        }
+        self.connection
+            .stream()
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+    }
+}
+
+fn process_exists(pid: i32) -> bool {
+    // SAFETY: signal 0 only probes.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[test]
+fn input_is_echoed_then_the_shell_stays_and_sees_resizes() {
+    let (daemon, config) = start("input", "echo fake claude started; cat");
+    let id = create(&mut connect(&config), SessionKind::Claude);
+    let mut viewer = Viewer::attach(&config, id);
+    viewer.wait_for_text("fake claude started");
+
+    // Input reaches the command: the tty echoes it and cat repeats it.
+    viewer.type_text("ping pong\n");
+    viewer.wait_for(|viewer| viewer.screen.text().matches("ping pong").count() == 2);
+
+    // ctrl-d ends the command; the shell takes over in the same session.
+    viewer.type_text("\u{4}");
+    viewer.type_text("echo shell-$((6*7))\n");
+    viewer.wait_for_text("shell-42");
+
+    viewer.send(ClientMessage::Resize {
+        id,
+        cols: 100,
+        rows: 30,
+        cell_width: 8,
+        cell_height: 17,
+    });
+    viewer.wait_for(|viewer| (viewer.screen.cols, viewer.screen.rows) == (100, 30));
+    viewer.type_text("stty size\n");
+    viewer.wait_for_text("30 100");
+    daemon.shutdown();
+}
+
+#[test]
+fn close_ends_the_process() {
+    let (daemon, config) = start("close", "echo pid=$$.; cat");
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+    let frame = snapshot_containing(&mut connection, id, "pid=");
+    let text = frame_text(&frame);
+    let pid: i32 = text
+        .split("pid=")
+        .nth(1)
+        .unwrap()
+        .split('.')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(process_exists(pid));
+
+    connection.send(&ClientMessage::Close { id }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_exists(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "process {pid} survived the close"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    daemon.shutdown();
+}
+
+#[test]
+fn detach_then_reattach_shows_the_same_screen() {
+    let (daemon, config) = start("reattach", "echo first; cat");
+    let id = create(&mut connect(&config), SessionKind::Claude);
+    let mut viewer = Viewer::attach(&config, id);
+    viewer.wait_for_text("first");
+    viewer.type_text("second\n");
+    viewer.wait_for(|viewer| viewer.screen.text().matches("second").count() == 2);
+
+    // A second client attaching now gets the very same screen in one frame.
+    let other = Viewer::attach(&config, id);
+    assert_eq!(other.screen, viewer.screen);
+    drop(other);
+
+    // Detached, the viewer hears nothing while the session moves on.
+    viewer.send(ClientMessage::Detach { id });
+    let mut typist = connect(&config);
+    typist
+        .send(&ClientMessage::Input {
+            id,
+            bytes: b"while detached\n".to_vec(),
+        })
+        .unwrap();
+    viewer.expect_silence();
+
+    // Reattaching catches up with a snapshot.
+    viewer.send(ClientMessage::Attach { id });
+    viewer.wait_for(|viewer| viewer.snapshots == 2);
+    assert_eq!(viewer.screen.text().matches("while detached").count(), 2);
+    assert!(viewer.screen.text().contains("first"));
+
+    // A client that disconnects is forgotten; the session keeps running.
+    drop(viewer);
+    let mut later = Viewer::attach(&config, id);
+    later.type_text("still here\n");
+    later.wait_for(|viewer| viewer.screen.text().matches("still here").count() == 2);
+    daemon.shutdown();
+}
+
+#[test]
+fn exit_is_reported_to_every_client() {
+    let (daemon, config) = start("exit", "exit 7");
+    let mut observer = connect(&config);
+    let id = create(&mut connect(&config), SessionKind::Claude);
+    let status = recv_until(&mut observer, |message| match message {
+        ServerMessage::Exited { id: exited, status } if exited == id => Some(status),
+        _ => None,
+    });
+    assert_eq!(status, Some(7));
+    let sessions = recv_until(&mut observer, |message| match message {
+        ServerMessage::Sessions(sessions) if sessions[0].exited.is_some() => Some(sessions),
+        _ => None,
+    });
+    assert_eq!(sessions[0].exited, Some(Some(7)));
+    daemon.shutdown();
 }
 
 #[test]

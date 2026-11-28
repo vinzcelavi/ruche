@@ -88,6 +88,14 @@
   Tests: an update for one typed line carries at most 3 rows; 3000 scrolled
   lines produce far fewer frames; a viewer that applied every update ends up
   equal to a fresh snapshot; scroll, resize and the sync timeout reach it.
+- **M1 integration tests — done.** `tests/daemon.rs`. In-process daemon on a
+  directory under `target/tmp`, settings pointing at `/bin/sh` and a fake
+  `new_tab.command`; the real `claude` is never started. Covered through the
+  socket: output in the snapshot, input echoed by `cat`, the shell staying
+  after the command ends, resize seen by `stty size`, close ending the
+  process, a second client and a reattach seeing the same screen, silence
+  while detached, exit code broadcast. Whole suite run 15 times in a row
+  without a failure.
 
 ### To validate
 
