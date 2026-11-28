@@ -123,6 +123,16 @@ impl TerminalView {
         }
     }
 
+    /// Takes new settings and theme: fonts, sizes and colors change at the
+    /// next paint, which also resizes the session if the cell size changed.
+    pub fn apply_settings(&mut self, settings: &Settings, theme: &Theme, cx: &mut Context<Self>) {
+        self.colors = theme.terminal.clone();
+        self.font = font(SharedString::from(settings.buffer_font_family.clone()));
+        self.font_size = px(settings.buffer_font_size);
+        self.option_as_meta = settings.terminal.option_as_meta;
+        cx.notify();
+    }
+
     /// Columns and rows last announced to the daemon.
     pub fn grid_size(&self) -> Option<(u16, u16)> {
         self.sent_size

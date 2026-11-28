@@ -15,23 +15,18 @@ use workspace::Workspace;
 
 use crate::daemon::DaemonConfig;
 use crate::fonts;
-use crate::settings::{Settings, ThemeMode};
+use crate::settings::Settings;
 use crate::theme::{BackgroundAppearance, Theme};
 
 actions!(ruche, [Quit]);
 
-/// Resolves the theme named by the settings, falling back to the built-in
-/// default when the name is unknown.
-fn load_theme(settings: &Settings) -> Theme {
-    // "system" is resolved against the macOS appearance in M7; dark until then.
-    let name = match settings.theme.mode {
-        ThemeMode::Light => &settings.theme.light,
-        ThemeMode::Dark | ThemeMode::System => &settings.theme.dark,
-    };
-    Theme::builtin(name).unwrap_or_else(|error| {
-        eprintln!("ruche: {error}; using the default theme");
-        Theme::builtin(Theme::DEFAULT).expect("the default theme is built in")
-    })
+/// How the window is composited for a theme.
+fn window_background(theme: &Theme) -> WindowBackgroundAppearance {
+    match theme.background_appearance {
+        BackgroundAppearance::Opaque => WindowBackgroundAppearance::Opaque,
+        BackgroundAppearance::Transparent => WindowBackgroundAppearance::Transparent,
+        BackgroundAppearance::Blurred => WindowBackgroundAppearance::Blurred,
+    }
 }
 
 fn window_options(theme: &Theme, cx: &App) -> WindowOptions {
@@ -43,11 +38,7 @@ fn window_options(theme: &Theme, cx: &App) -> WindowOptions {
             appears_transparent: true,
             traffic_light_position: Some(point(px(9.0), px(9.0))),
         }),
-        window_background: match theme.background_appearance {
-            BackgroundAppearance::Opaque => WindowBackgroundAppearance::Opaque,
-            BackgroundAppearance::Transparent => WindowBackgroundAppearance::Transparent,
-            BackgroundAppearance::Blurred => WindowBackgroundAppearance::Blurred,
-        },
+        window_background: window_background(theme),
         window_min_size: Some(size(px(480.0), px(320.0))),
         ..Default::default()
     }
@@ -95,7 +86,7 @@ pub fn run() {
             eprintln!("ruche: cannot register the embedded fonts: {error}");
         }
         let settings = Settings::load();
-        let theme = load_theme(&settings);
+        let theme = Theme::for_settings(&settings);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         bind_keys(cx);

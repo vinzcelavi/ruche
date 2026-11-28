@@ -60,7 +60,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 ## M7 — Settings and themes, live
 
-- [ ] Live reload of `settings.json` (fonts, sizes, theme, sidebar width) without restarting
+- [x] Live reload of `settings.json` (fonts, sizes, theme, sidebar width) without restarting (done in AFK — file polled every 500 ms; applied to the window and every pane)
 - [ ] Extra themes from `~/.config/ruche/themes/*.json`; `theme.mode: "system"` follows macOS appearance
 
 ## M8 — App bundle

@@ -8,6 +8,7 @@ use gpui::Rgba;
 use serde_json::Value;
 
 use crate::protocol::Color;
+use crate::settings::{Settings, ThemeMode};
 
 /// The theme family shipped in the binary.
 pub const BUILTIN_FAMILY: &str = include_str!("../assets/themes/catppuccin-blur.json");
@@ -117,6 +118,21 @@ const ANSI_NAMES: [&str; 8] = [
 impl Theme {
     /// The theme used when the settings name one that does not exist.
     pub const DEFAULT: &str = "Catppuccin Mocha (Blue Blur+)";
+
+    /// The theme the settings ask for. An unknown name falls back to the
+    /// built-in default, with a word on stderr.
+    pub fn for_settings(settings: &Settings) -> Theme {
+        // "system" follows the macOS appearance from M7's second item on;
+        // dark until then.
+        let name = match settings.theme.mode {
+            ThemeMode::Light => &settings.theme.light,
+            ThemeMode::Dark | ThemeMode::System => &settings.theme.dark,
+        };
+        Theme::builtin(name).unwrap_or_else(|error| {
+            eprintln!("ruche: {error}; using the default theme");
+            Theme::builtin(Theme::DEFAULT).expect("the default theme is built in")
+        })
+    }
 
     /// Loads a theme of the built-in family.
     pub fn builtin(name: &str) -> Result<Theme, String> {

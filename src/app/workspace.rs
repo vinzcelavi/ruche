@@ -48,6 +48,9 @@ actions!(
     ]
 );
 
+/// How often the settings file is looked at.
+const SETTINGS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
 enum Link {
     Connecting,
     Connected(ConnectionWriter),
@@ -62,6 +65,8 @@ pub struct Workspace {
     link: Link,
     /// Forwards the link's events; dropped (and so cancelled) on reconnect.
     link_task: Task<()>,
+    /// Watches the settings file.
+    settings_task: Task<()>,
     /// The daemon's sessions, in tab order.
     pub(super) sessions: Vec<SessionInfo>,
     /// How the terminal area is divided between the sessions on screen.
@@ -108,6 +113,7 @@ impl Workspace {
             daemon,
             link: Link::Connecting,
             link_task: Task::ready(()),
+            settings_task: Task::ready(()),
             sessions: Vec::new(),
             layout: None,
             panes: HashMap::new(),
@@ -127,8 +133,51 @@ impl Workspace {
             asked_for_first_session: false,
         };
         window.focus(&workspace.focus_handle);
+        workspace.watch_settings(window, cx);
         workspace.connect(window, cx);
         workspace
+    }
+
+    /// Looks at the settings file twice a second and applies what changed.
+    /// Polling one small file costs nothing and needs no file-event
+    /// machinery.
+    fn watch_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.daemon.settings_path.clone();
+        self.settings_task = cx.spawn_in(window, async move |workspace, cx| {
+            let mut seen = std::fs::read_to_string(&path).ok();
+            loop {
+                cx.background_executor().timer(SETTINGS_POLL_INTERVAL).await;
+                let current = std::fs::read_to_string(&path).ok();
+                if current == seen {
+                    continue;
+                }
+                seen = current;
+                let reloaded = workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.reload_settings(window, cx)
+                });
+                if reloaded.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Reads the settings again and applies them to everything on screen.
+    fn reload_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = Settings::load_from(&self.daemon.settings_path);
+        let theme = Theme::for_settings(&settings);
+        if settings == self.settings && theme == self.theme {
+            return;
+        }
+        window.set_background_appearance(super::window_background(&theme));
+        self.settings = settings;
+        self.theme = theme;
+        for terminal in self.panes.values() {
+            terminal.update(cx, |terminal, cx| {
+                terminal.apply_settings(&self.settings, &self.theme, cx);
+            });
+        }
+        cx.notify();
     }
 
     /// (Re)connects to the daemon, starting it when it is not running.
@@ -1767,6 +1816,73 @@ mod tests {
             );
         });
         wait_until(&workspace, cx, |workspace, _| workspace.panes.len() == 2);
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn editing_the_settings_file_changes_the_running_app(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("live-settings");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        // Wait for the terminal to have told the daemon its size.
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace
+                .focused_terminal()
+                .is_some_and(|terminal| terminal.read(cx).screen().cols > 80)
+        });
+        let cols_before = workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.theme.name, Theme::DEFAULT);
+            assert_eq!(workspace.settings.sidebar.width, 220.0);
+            workspace.focused_terminal().unwrap().read(cx).screen().cols
+        });
+
+        // Like saving the file in an editor.
+        let edited = serde_json::json!({
+            "terminal": { "shell": { "program": "/bin/sh" } },
+            "new_tab": { "cwd": config.state_dir, "command": "echo fake claude", "status_hooks": false },
+            "theme": { "mode": "light" },
+            "buffer_font_size": 24,
+            "ui_font_size": 18,
+            "sidebar": { "width": 300 },
+        });
+        std::fs::write(&config.settings_path, edited.to_string()).unwrap();
+        // The watcher's timer runs on the test clock.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.executor().advance_clock(SETTINGS_POLL_INTERVAL);
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.run_until_parked();
+            let done = workspace.read_with(cx, |workspace, cx| {
+                workspace.settings.sidebar.width == 300.0
+                    && workspace.focused_terminal().unwrap().read(cx).screen().cols < cols_before
+            });
+            if done {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the settings never applied"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.theme.name, "Catppuccin Latte (Blue Blur+)");
+            assert_eq!(workspace.settings.ui_font_size, 18.0);
+            assert_eq!(workspace.settings.buffer_font_size, 24.0);
+        });
+
+        // A broken file changes nothing that was not already the default,
+        // and the app keeps running.
+        std::fs::write(&config.settings_path, "{ broken").unwrap();
+        for _ in 0..3 {
+            cx.executor().advance_clock(SETTINGS_POLL_INTERVAL);
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.settings.sidebar.width),
+            220.0
+        );
         daemon.shutdown();
     }
 }

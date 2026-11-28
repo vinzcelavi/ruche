@@ -351,6 +351,15 @@
   had read the last `SetLayout` (two client threads); it now waits for the
   layout to be on file, and 60 runs in a row pass. A real quit and relaunch
   is far slower than that window.
+- **M7 live settings — done, not checked visually.** `src/app/workspace.rs`,
+  `src/app/terminal_view.rs`, `src/app/mod.rs`, `src/theme.rs`. A task
+  re-reads the settings file every 500 ms; on a change the workspace reloads
+  settings and theme, sets the window's background appearance, hands both to
+  every terminal view (colors, font, size), and repaints; a different cell
+  size makes each terminal resize its session at the next paint. GPUI test
+  rewriting the file: sidebar width, UI and buffer font sizes and the light
+  theme arrive, the terminal gets fewer columns, and a broken file falls back
+  to the defaults without stopping the app.
 
 ### To validate
 
@@ -496,3 +505,9 @@
   panes, ratios or the focused pane change (`SetLayout`), asks for it once at
   connection (`GetLayout`) and puts nothing on screen before the answer. With
   two app windows on one daemon, the last one to change its layout wins.
+- Live reload polls `settings.json` twice a second and compares its content
+  (no file-event dependency). A file that becomes unreadable or malformed
+  puts the defaults back until it is fixed, as at startup.
+- Reloaded live: theme, fonts and sizes, sidebar width, `option_as_meta`.
+  Read at the next use, by the daemon: shell, `new_tab.*`, scrollback (new
+  tabs only).
