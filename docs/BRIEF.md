@@ -1,0 +1,159 @@
+# Ruche — brief
+
+A standalone macOS terminal in Rust that looks and feels like Zed, but shows
+nothing but terminals: a sidebar of tabs on the left, the active terminal (or a
+split of several) on the right. Its reason to exist: `cmd-t` opens a new Claude
+Code instance in `~/code`, and those instances keep running when the app quits.
+
+The user currently runs Zed with Catppuccin Mocha (Blue Blur+), the terminal
+docked left, buffer font size 12, UI font size 16. Zed will be uninstalled
+eventually: **Ruche must not read anything from Zed at runtime.** Everything it
+needs (theme, fonts) is vendored in `assets/`.
+
+These decisions come from a design quiz with the user (2026-11-28). They are
+settled; do not re-open them. Anything not covered here is yours to decide —
+take the simplest reversible option and log it.
+
+## Settled decisions
+
+| Topic | Decision |
+|---|---|
+| UI | GPUI (`gpui` 0.2.x from crates.io), Zed's own framework |
+| Terminal emulation | `alacritty_terminal` 0.26.x (what Zed uses) |
+| Layout | Left sidebar listing terminals (Zed panel look), active terminal fills the rest; the right area can be split |
+| `cmd-t` | Login zsh in `~/code` that runs `claude`; when Claude exits, the zsh stays |
+| `cmd-shift-t` | Plain login zsh in `~/code` |
+| Persistence | A home-made Rust daemon owns every PTY. Quitting the app leaves the sessions running; relaunching reattaches to them |
+| Config | `~/.config/ruche/settings.json`, JSONC, key names mirror Zed's where an equivalent exists |
+| Theme | Zed theme JSON format; Catppuccin Blue Blur+ built in (`assets/themes/catppuccin-blur.json`), default `Catppuccin Mocha (Blue Blur+)`, blurred window background |
+| Fonts | Lilex (terminal) and IBM Plex Sans (UI), Zed's defaults, vendored in `assets/fonts/` and embedded in the binary |
+| v1 extras | Claude status per tab + notifications, auto tab titles, tab shortcuts, splits |
+| Language | Everything in English: code, comments, commits, README, `docs/` |
+| Name | `ruche` (binary, crate, app name `Ruche`) |
+
+## Architecture
+
+One crate, one binary, two roles:
+
+- `ruche` — the GPUI app (thin client).
+- `ruche daemon` — the session server. The app starts it detached (`setsid`,
+  stdio to a log file) when its socket does not answer, then connects.
+- `ruche hook <event>` — called by Claude Code hooks, forwards the event to the
+  daemon (see "Claude status").
+
+State lives in `~/Library/Application Support/Ruche/`: `daemon.sock`,
+`daemon.log`, `sessions.json`.
+
+### Daemon: single source of truth
+
+The daemon owns, per session: the PTY, the child process, and the
+`alacritty_terminal::Term` (grid, scrollback, modes, title). It reads the PTY
+itself and feeds bytes into `Term` with the `vte` processor (do not use
+alacritty's `EventLoop`, the daemon needs the bytes and the lock to itself).
+
+The app is a **thin client**: it never parses terminal output. Reason: a mirror
+`Term` in the client would drift from the daemon's (modes, charsets, cursor
+state are not in the grid), and reattaching would need the full byte history.
+
+Protocol over the Unix socket: length-prefixed frames, `serde` + `postcard` (or
+`bincode`; pick one and keep it). Roughly:
+
+- client → daemon: `List`, `Create { kind, cwd }`, `Attach { id }`,
+  `Detach`, `Input { id, bytes }`, `Resize { id, cols, rows, cell_px }`,
+  `Scroll { id, delta }`, `Close { id }`, `Rename`, `Reorder`, `SetLayout`.
+- daemon → client: `Sessions(list)`, `Snapshot { id, lines, cursor, mode,
+  display_offset, title }` on attach, then `Update` frames carrying only the
+  damaged lines (use `Term::damage()`), coalesced to at most one per ~8 ms;
+  `Exited { id, status }`; `Status { id, claude_state }`.
+- `mode` carries what the client needs to encode input: app cursor keys,
+  bracketed paste, mouse reporting modes, focus events.
+
+Several clients may attach (useful for tests); size follows the last resize.
+
+Selection and copy can live in the client, working on the lines it received.
+Scrollback is scrolled by the daemon (`Scroll`), which then sends the visible
+lines.
+
+### Sessions
+
+- `cmd-t`: `zsh -l -i -c '<claude command>; exec zsh -l -i'`, cwd `~/code`,
+  env `RUCHE_SESSION_ID=<id>`, `TERM=xterm-256color`, `COLORTERM=truecolor`.
+- The command is configurable (`new_tab` in settings) so tests can use a fake
+  script instead of the real `claude`. **Tests must never start the real
+  `claude`.**
+- `cmd-w` closes the tab and kills its process group (SIGHUP). If a process
+  other than the shell is running in it, ask for confirmation first.
+- `cmd-q` quits the app only. A menu item "Quit and Stop All Sessions" also
+  stops the daemon.
+- After a reboot the daemon is gone, but `sessions.json` (order, titles, cwd,
+  kind, layout, Claude `session_id`) survives: the new daemon recreates the
+  tabs, and Claude tabs relaunch with `claude --resume <session_id>`.
+
+### Claude status
+
+Ruche launches Claude as `claude --settings <path>` where `<path>` is a
+Ruche-owned JSON file (written to `~/Library/Application Support/Ruche/`) that
+declares hooks calling `ruche hook <event>`. This adds hooks for Ruche's
+sessions only; **never edit the user's `~/.claude/settings.json`**.
+
+| Hook | Status |
+|---|---|
+| `SessionStart` | record `session_id` in `sessions.json` |
+| `UserPromptSubmit` | working |
+| `Notification` | waiting for you (permission or idle prompt) |
+| `Stop` | done |
+
+The hook reads its JSON on stdin and `RUCHE_SESSION_ID` from the environment.
+It must return fast and never block Claude, even when the daemon is down.
+
+The sidebar shows a dot per tab (working: animated or accent; waiting: warning
+color; done: muted). When a tab goes to "waiting" and the window is not focused
+or the tab is not visible, post a macOS notification (needs the `.app` bundle
+for `UNUserNotificationCenter`; until then, `osascript -e 'display
+notification ...'` is an acceptable fallback). Clicking it focuses the tab when
+feasible.
+
+### Settings
+
+`~/.config/ruche/settings.json`, JSONC, created on first launch with commented
+defaults. Defaults are embedded in the binary (single source of truth, like
+`tuning.toml` in `~/code/bloby`). Reloaded live when the file changes.
+
+```jsonc
+{
+  "theme": { "mode": "dark", "light": "Catppuccin Latte (Blue Blur+)", "dark": "Catppuccin Mocha (Blue Blur+)" },
+  "ui_font_family": "IBM Plex Sans",
+  "ui_font_size": 16,
+  "buffer_font_family": "Lilex",
+  "buffer_font_size": 12,
+  "terminal": { "shell": { "program": "/bin/zsh" }, "scrollback_lines": 10000 },
+  "new_tab": { "cwd": "~/code", "command": "claude" },
+  "sidebar": { "width": 220 }
+}
+```
+
+`theme.mode` accepts `dark`, `light`, `system`. Extra themes are read from
+`~/.config/ruche/themes/*.json` (Zed theme format, so Zed themes drop in).
+
+### Look
+
+Match Zed's terminal panel and its side panels: use the theme's `background`,
+`panel.background`, `border`, `element.*`, `text`, `text.muted`, `text.accent`
+keys for the chrome and `terminal.*` keys for the grid. The Blur+ theme sets
+`background.appearance: "blurred"`: use GPUI's blurred window background, as
+Zed does. No title bar text clutter: a transparent title bar with the traffic
+lights over the sidebar, as in Zed.
+
+## References
+
+- Zed's source (`zed-industries/zed`): `crates/terminal`, `crates/terminal_view`
+  (rendering a `Term` with GPUI, input encoding, mouse, selection),
+  `crates/theme` (theme JSON schema), `crates/gpui/examples`. **Zed's crates
+  outside `gpui` are GPL-3.0**: read them for reference, do not copy code
+  verbatim. If you have to, log it in `docs/AFK-LOG.md`.
+- `~/code/bloby`: another Rust project by the same user (winit + Metal), same
+  conventions (`CLAUDE.md`, `docs/TODO.md`, hot-reloaded config).
+- Assets: Lilex and IBM Plex Sans come from Zed's `assets/fonts/` (OFL, license
+  files included). The theme comes from the `catppuccin-blur-plus` Zed
+  extension (taciturnaxolotl/catppuccin-blur-zed, no license file upstream;
+  Catppuccin itself is MIT). Fine for personal use; check before publishing.

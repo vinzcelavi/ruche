@@ -1,0 +1,76 @@
+# TODO
+
+Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
+`cargo clippy --all-targets -- -D warnings` and `cargo test` green.
+
+## M0 — Scaffold
+
+- [ ] `cargo init` (edition 2024), deps `gpui` 0.2, `alacritty_terminal` 0.26, `serde`, `serde_json`; `.gitignore` has `target/`. Subcommands `ruche`, `ruche daemon`, `ruche hook <event>` (plain `std::env::args` or `clap`, your call)
+- [ ] Theme loading: parse the Zed theme JSON (`assets/themes/catppuccin-blur.json`, embedded with `include_str!`) into a `Theme` struct holding the keys we use (chrome + `terminal.*` + `background.appearance`). Unit test: Mocha's `terminal.background` is `#1e1e2e`, appearance is `blurred`
+- [ ] Settings: embedded JSONC defaults, `~/.config/ruche/settings.json` merged over them (created with the defaults on first launch), `~` expansion. Unit tests on merge and on a malformed file (falls back to defaults, logs the error)
+- [ ] Embed Lilex and IBM Plex Sans (`include_bytes!`) and register them with GPUI's text system
+- [ ] Empty GPUI window: blurred background, transparent title bar, sidebar placeholder (220 px, `panel.background`, right `border`) and main area, all colors from the theme
+
+## M1 — Daemon (headless)
+
+- [ ] Session: spawn a PTY child (`alacritty_terminal::tty` or `portable-pty`) with cwd, env and size; reader thread feeds bytes into a `Term` through the `vte` processor; track exit status
+- [ ] Protocol types and framing (length-prefixed, `serde` + `postcard` or `bincode`), round-trip unit tests
+- [ ] Unix socket server in `~/Library/Application Support/Ruche/daemon.sock`; stale socket detection; one instance only; `daemon.log`
+- [ ] `Create` / `List` / `Attach` (full `Snapshot`) / `Input` / `Resize` / `Scroll` / `Close`
+- [ ] Damage-based `Update` frames, coalesced (~8 ms), with cursor, mode flags, display offset, title (OSC 0/2)
+- [ ] Integration tests with real PTYs and no `claude`: run `printf` → snapshot contains the text; send input to `cat` → echoed; resize → `stty size` reports it; close → process gone; detach + reattach → same screen
+
+## M2 — GPUI client, one terminal
+
+- [ ] Connect to the daemon, start it detached if the socket does not answer (retry with backoff, error state in the UI if it never comes up)
+- [ ] Render the attached session's lines: cell grid in Lilex at `buffer_font_size`, 16 ANSI + 256 + truecolor, bold/italic/underline/inverse/dim, wide chars, cursor shapes, blinking optional
+- [ ] Keyboard input → bytes (honor app cursor mode, alt as meta, `cmd-c` / `cmd-v` with bracketed paste, `cmd-k` clears); IME composition if cheap, otherwise log it as later
+- [ ] Resize on window/layout change → `Resize` with the cell metrics
+- [ ] Scroll wheel → scrollback (or mouse reporting when the app asked for it); mouse selection, double-click word, triple-click line; copy
+- [ ] Visual check: screenshot the window if possible (`screencapture -l <window id>`), save it in `docs/`; otherwise write "not checked visually" in the log
+
+## M3 — Sidebar and tabs
+
+- [ ] Sidebar lists the daemon's sessions in order, active one highlighted (`element.selected`), Zed panel styling, `+` button at the bottom
+- [ ] `cmd-t` → Claude session (`new_tab.command` in `new_tab.cwd`, then zsh stays); `cmd-shift-t` → plain zsh. Test with a fake command, never the real `claude`
+- [ ] `cmd-w` with confirmation when a non-shell process runs; `cmd-1`…`cmd-9`; `cmd-shift-[` / `cmd-shift-]`
+- [ ] Auto titles from OSC 0/2, falling back to the cwd basename; double-click to rename (manual name wins over OSC)
+- [ ] Drag and drop to reorder; order kept by the daemon
+- [ ] Session exit: Claude tab whose zsh also exited shows "exited" and can be closed or restarted
+
+## M4 — Persistence
+
+- [ ] Quit the app, relaunch → same tabs, same order, same screens, processes still running (integration test at daemon level + manual check)
+- [ ] `sessions.json` (order, titles, kind, cwd, layout, Claude `session_id`) written atomically on every change
+- [ ] Fresh daemon with a saved `sessions.json` and no live sessions (reboot) → recreate the tabs; Claude tabs run `claude --resume <session_id>`, shells open in their last cwd
+- [ ] Menu: "Quit" (app only, `cmd-q`) and "Quit and Stop All Sessions"
+
+## M5 — Claude status
+
+- [ ] Write Ruche's hooks file and launch Claude with `--settings <path>`; `ruche hook <event>` reads stdin + `RUCHE_SESSION_ID`, sends to the daemon, exits fast and silently when the daemon is down. Unit test the stdin parsing with captured payload shapes
+- [ ] `SessionStart` stores the `session_id`; `UserPromptSubmit` / `Notification` / `Stop` set working / waiting / done; daemon broadcasts `Status`
+- [ ] Sidebar dot per state, theme colors
+- [ ] Notification when a tab turns "waiting" and is not visible or the window is not focused; click focuses it if feasible
+
+## M6 — Splits
+
+- [ ] Split the active area right (`cmd-d`) and down (`cmd-shift-d`); each pane shows one session; focus with click and `cmd-alt-arrows`; draggable dividers
+- [ ] Sidebar shows which sessions are on screen; selecting a hidden one replaces the focused pane
+- [ ] Layout saved with the sessions (survives quit and reboot)
+
+## M7 — Settings and themes, live
+
+- [ ] Live reload of `settings.json` (fonts, sizes, theme, sidebar width) without restarting
+- [ ] Extra themes from `~/.config/ruche/themes/*.json`; `theme.mode: "system"` follows macOS appearance
+
+## M8 — App bundle
+
+- [ ] `scripts/bundle.sh` builds `target/release/Ruche.app` (Info.plist, bundle id `dev.ruche.Ruche`, placeholder icon); notifications use `UNUserNotificationCenter` from the bundle. Do not install it outside the repo
+- [ ] README: install, settings reference, shortcuts, architecture in a few lines
+
+## Later
+
+- Search in scrollback (`cmd-f`), clickable URLs and paths, font ligatures toggle
+- Command palette
+- Daemon as a launchd agent
+- Sidebar groups per project folder
