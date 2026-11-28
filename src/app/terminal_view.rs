@@ -59,6 +59,15 @@ impl CellMetrics {
             height: (font_size * LINE_HEIGHT).round(),
         }
     }
+
+    /// How many columns and rows fit in `area`; never less than a terminal
+    /// can work with.
+    pub fn grid_size(&self, area: gpui::Size<Pixels>) -> (u16, u16) {
+        let fit = |available: Pixels, cell: Pixels| (available / cell).floor().clamp(0.0, 10_000.0);
+        let cols = fit(area.width, self.width) as u16;
+        let rows = fit(area.height, self.height) as u16;
+        (cols.max(2), rows.max(1))
+    }
 }
 
 pub struct TerminalView {
@@ -74,6 +83,8 @@ pub struct TerminalView {
     marked_text: Option<String>,
     /// Where the grid was last painted.
     layout: Option<(Bounds<Pixels>, CellMetrics)>,
+    /// The grid size the daemon was last told about.
+    sent_size: Option<(u16, u16)>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -95,6 +106,7 @@ impl TerminalView {
             focus_handle: cx.focus_handle(),
             marked_text: None,
             layout: None,
+            sent_size: None,
         }
     }
 
@@ -106,6 +118,23 @@ impl TerminalView {
     pub fn apply(&mut self, frame: Frame, cx: &mut Context<Self>) {
         self.screen.apply(frame);
         cx.notify();
+    }
+
+    /// Records where the grid is painted and tells the daemon when the number
+    /// of cells that fit changed.
+    fn set_layout(&mut self, bounds: Bounds<Pixels>, metrics: CellMetrics, cx: &mut Context<Self>) {
+        self.layout = Some((bounds, metrics));
+        let (cols, rows) = metrics.grid_size(bounds.size);
+        if self.sent_size != Some((cols, rows)) {
+            self.sent_size = Some((cols, rows));
+            cx.emit(TerminalEvent::Request(ClientMessage::Resize {
+                id: self.session,
+                cols,
+                rows,
+                cell_width: f32::from(metrics.width).round() as u16,
+                cell_height: f32::from(metrics.height).round() as u16,
+            }));
+        }
     }
 
     /// Sends bytes to the session, as typed.
@@ -270,7 +299,7 @@ impl Render for TerminalView {
                         let font_size = self.font_size;
                         move |bounds, window, cx| {
                             let metrics = CellMetrics::measure(&font, font_size, window);
-                            view.update(cx, |view, _| view.layout = Some((bounds, metrics)));
+                            view.update(cx, |view, cx| view.set_layout(bounds, metrics, cx));
                             metrics
                         }
                     },
@@ -509,6 +538,7 @@ mod tests {
     #[gpui::test]
     fn keys_and_typed_text_become_input(cx: &mut TestAppContext) {
         let (view, requests, cx) = focused_view(cx);
+        requests.take();
         cx.simulate_keystrokes("ctrl-c up enter");
         cx.simulate_input("hé");
         assert_eq!(
@@ -548,9 +578,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn grid_size_counts_whole_cells() {
+        let metrics = CellMetrics {
+            width: px(7.5),
+            height: px(19.0),
+        };
+        assert_eq!(metrics.grid_size(size(px(750.0), px(380.0))), (100, 20));
+        assert_eq!(metrics.grid_size(size(px(757.4), px(398.9))), (100, 20));
+        // Too small to hold anything: the minimum a terminal accepts.
+        assert_eq!(metrics.grid_size(size(px(3.0), px(0.0))), (2, 1));
+    }
+
+    #[gpui::test]
+    fn the_daemon_is_told_when_the_grid_size_changes(cx: &mut TestAppContext) {
+        let (view, requests, cx) = focused_view(cx);
+        let expected = |view: &TerminalView| {
+            let (bounds, metrics) = view.layout.unwrap();
+            let (cols, rows) = metrics.grid_size(bounds.size);
+            ClientMessage::Resize {
+                id: 7,
+                cols,
+                rows,
+                cell_width: f32::from(metrics.width).round() as u16,
+                cell_height: f32::from(metrics.height).round() as u16,
+            }
+        };
+        // The first paint (before this test could listen) recorded the size.
+        let first = view.read_with(cx, |view, _| {
+            let ClientMessage::Resize { cols, rows, .. } = expected(view) else {
+                unreachable!()
+            };
+            assert_eq!(view.sent_size, Some((cols, rows)));
+            expected(view)
+        });
+        // Painting again at the same size says nothing.
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(requests.borrow().is_empty());
+
+        cx.simulate_resize(size(px(400.0), px(300.0)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let second = view.read_with(cx, |view, _| expected(view));
+        assert_ne!(second, first);
+        assert_eq!(requests.take(), [second]);
+    }
+
     #[gpui::test]
     fn composed_text_is_held_until_committed(cx: &mut TestAppContext) {
         let (view, requests, cx) = focused_view(cx);
+        requests.take();
         // A dead key: the accent is marked, nothing is sent yet.
         view.update_in(cx, |view, window, cx| {
             view.replace_and_mark_text_in_range(None, "^", None, window, cx);

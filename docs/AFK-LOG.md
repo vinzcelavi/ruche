@@ -138,6 +138,12 @@
   item. The view emits requests as GPUI events; the workspace owns the
   socket. Tests: 6 on the encoding, 2 GPUI tests simulating keystrokes, typed
   text, paste, clear and a dead-key composition.
+- **M2 resize — done.** `src/app/terminal_view.rs`. At prepaint the view
+  measures the cell (advance of `m` in the buffer font, rounded line height),
+  counts the whole cells that fit in its bounds and emits `Resize` when the
+  count differs from the last one sent, so the first paint after attaching
+  always announces the size. Tests: the cell count, silence on a repaint at
+  the same size, a new `Resize` after the window is resized.
 
 ### To validate
 
