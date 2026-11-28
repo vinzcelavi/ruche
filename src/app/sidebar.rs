@@ -4,19 +4,27 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, ClickEvent, Context, Rgba, SharedString, Stateful, Window,
-    div, prelude::*, pulsating_between, px,
+    div, prelude::*, pulsating_between, px, svg,
 };
 
+use super::assets;
 use super::workspace::Workspace;
 use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
 use crate::theme::Theme;
 
 /// Height of the strip left free at the top of the sidebar for the traffic
 /// lights; it also serves as the window's drag handle.
-const TITLE_BAR_HEIGHT: f32 = 34.0;
+pub(super) const TITLE_BAR_HEIGHT: f32 = 34.0;
 
 /// Height of a tab row and of the bottom bar's button.
-const ROW_HEIGHT: f32 = 28.0;
+const ROW_HEIGHT: f32 = 32.0;
+
+/// Corner radius of a tab: generously rounded.
+const TAB_RADIUS: f32 = 10.0;
+
+/// Side of the icon in the new-tab button, and of the one that closes a tab.
+const NEW_TAB_ICON_SIZE: f32 = 18.0;
+const CLOSE_ICON_SIZE: f32 = 12.0;
 
 /// Panel labels are a notch smaller than the UI font size, as in Zed.
 const LABEL_SCALE: f32 = 0.875;
@@ -30,6 +38,10 @@ enum TabState {
     OnScreen,
     Hidden,
 }
+
+/// Names the hover group of a tab row: hovering the row reveals its close
+/// button.
+const TAB_GROUP: &str = "tab";
 
 /// Diameter of the dot showing what Claude is doing in a tab.
 const STATUS_DOT_SIZE: f32 = 8.0;
@@ -103,8 +115,8 @@ impl Workspace {
             .flex_1()
             .flex()
             .flex_col()
-            .gap(px(1.0))
-            .px(px(6.0))
+            .gap(px(2.0))
+            .px(px(8.0))
             .overflow_y_scroll()
             // Dropped below the last tab: goes to the end.
             .on_drop(cx.listener(|workspace, dragged: &DraggedTab, _, cx| {
@@ -127,7 +139,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .size(px(ROW_HEIGHT))
-            .rounded_md()
+            .rounded(px(TAB_RADIUS))
             .text_color(theme.text_muted)
             .hover(|style| style.bg(theme.element_hover).text_color(theme.text))
             .active(|style| style.bg(theme.element_active))
@@ -135,14 +147,17 @@ impl Workspace {
             .on_click(cx.listener(|workspace, _, _, cx| {
                 workspace.new_session(SessionKind::Claude, cx);
             }))
-            .child("+");
+            .child(
+                svg()
+                    .path(assets::PLUS)
+                    .size(px(NEW_TAB_ICON_SIZE))
+                    .text_color(theme.text_muted),
+            );
         let bottom_bar = div()
             .flex()
             .flex_none()
             .items_center()
-            .p(px(6.0))
-            .border_t_1()
-            .border_color(theme.border)
+            .p(px(8.0))
             .child(new_tab);
 
         div()
@@ -154,8 +169,6 @@ impl Workspace {
             .h_full()
             .pt(px(TITLE_BAR_HEIGHT))
             .bg(theme.panel_background)
-            .border_r_1()
-            .border_color(theme.border)
             .text_size(px(self.settings.ui_font_size * LABEL_SCALE))
             .child(tabs)
             .child(bottom_bar)
@@ -179,6 +192,7 @@ impl Workspace {
             border: theme.border,
         };
         let accent = theme.text_accent;
+        let renaming = matches!(&self.renaming, Some((renamed, _)) if *renamed == id);
         div()
             .id(("tab", id as usize))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
@@ -200,23 +214,18 @@ impl Workspace {
             .flex_none()
             .items_center()
             .h(px(ROW_HEIGHT))
-            .px(px(8.0))
-            .rounded_md()
+            .px(px(10.0))
+            .rounded(px(TAB_RADIUS))
             .cursor_pointer()
-            // A bar on the left tells which tabs are on screen: accented for
-            // the pane with the keyboard, quiet for the other panes.
-            .border_l_2()
+            .group(TAB_GROUP)
+            // The tab with the keyboard has its own background; tabs shown in
+            // other panes keep the bright text, hidden ones are muted.
             .map(|tab| match state {
-                TabState::Focused => tab
-                    .border_color(theme.text_accent)
-                    .bg(theme.element_selected)
-                    .text_color(theme.text),
+                TabState::Focused => tab.bg(theme.element_selected).text_color(theme.text),
                 TabState::OnScreen => tab
-                    .border_color(theme.text_muted)
                     .text_color(theme.text)
                     .hover(|style| style.bg(theme.element_hover)),
                 TabState::Hidden => tab
-                    .border_color(gpui::transparent_black())
                     .text_color(theme.text_muted)
                     .hover(|style| style.bg(theme.element_hover).text_color(theme.text)),
             })
@@ -256,6 +265,34 @@ impl Workspace {
                         .child("exited"),
                 )
             })
+            // Shown while the row is hovered; closing asks first when
+            // something still runs in the tab.
+            .when(!renaming, |tab| {
+                tab.child(
+                    div()
+                        .id(("close-tab", id as usize))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .ml(px(4.0))
+                        .size(px(20.0))
+                        .rounded(px(6.0))
+                        .invisible()
+                        .group_hover(TAB_GROUP, |style| style.visible())
+                        .hover(|style| style.bg(theme.element_active))
+                        .on_click(cx.listener(move |workspace, _, _, cx| {
+                            workspace.close(id, cx);
+                            cx.stop_propagation();
+                        }))
+                        .child(
+                            svg()
+                                .path(assets::CLOSE)
+                                .size(px(CLOSE_ICON_SIZE))
+                                .text_color(theme.text_muted),
+                        ),
+                )
+            })
     }
 }
 
@@ -273,7 +310,7 @@ mod tests {
 
     /// The middle of the `index`th tab row.
     fn tab_center(index: usize) -> gpui::Point<gpui::Pixels> {
-        let y = TITLE_BAR_HEIGHT + (ROW_HEIGHT + 1.0) * index as f32 + ROW_HEIGHT / 2.0;
+        let y = TITLE_BAR_HEIGHT + (ROW_HEIGHT + 2.0) * index as f32 + ROW_HEIGHT / 2.0;
         point(px(60.0), px(y))
     }
 
@@ -288,8 +325,8 @@ mod tests {
         let height = cx.update(|window, _| window.viewport_size().height);
         click(
             point(
-                px(6.0 + ROW_HEIGHT / 2.0),
-                height - px(6.0 + ROW_HEIGHT / 2.0),
+                px(8.0 + ROW_HEIGHT / 2.0),
+                height - px(8.0 + ROW_HEIGHT / 2.0),
             ),
             cx,
         );
@@ -303,16 +340,24 @@ mod tests {
             workspace.sessions[1].id
         });
         assert_ne!(first, second);
+        // Something only the second tab's screen holds.
+        cx.simulate_input("echo only-second-$((1+1))");
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains("only-second-2")
+        });
 
         click(tab_center(0), cx);
         wait_until(&workspace, cx, |workspace, cx| {
+            let text = screen_text(workspace, cx);
             workspace.active_session(cx) == Some(first)
-                && !screen_text(workspace, cx).contains("fake claude")
+                && text.contains("fake claude")
+                && !text.contains("only-second-2")
         });
         click(tab_center(1), cx);
         wait_until(&workspace, cx, |workspace, cx| {
             workspace.active_session(cx) == Some(second)
-                && screen_text(workspace, cx).contains("fake claude")
+                && screen_text(workspace, cx).contains("only-second-2")
         });
         daemon.shutdown();
     }

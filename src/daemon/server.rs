@@ -712,10 +712,10 @@ impl Inner {
             }
             log(format!("session {id} exited ({status:?})"));
             state.broadcast(&ServerMessage::Exited { id, status });
-            // A plain shell that ends normally (`exit`, ctrl-d) takes its tab
-            // with it. Anything else stays, shown as exited, to be read,
-            // restarted or closed.
-            if session.kind() == SessionKind::Shell && status == Some(0) {
+            // A session that ends by itself (`exit`, ctrl-d, whatever the
+            // code) takes its tab with it. One killed by a signal stays,
+            // shown as exited, to be read, restarted or closed.
+            if status.is_some() {
                 state.sessions.retain(|session| session.id() != id);
             }
         }

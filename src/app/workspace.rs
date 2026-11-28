@@ -25,6 +25,9 @@ actions!(
     workspace,
     [
         QuitAndStopAll,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
         NewClaudeTab,
         NewShellTab,
         CloseTab,
@@ -51,6 +54,17 @@ actions!(
 /// How often the settings file is looked at.
 const SETTINGS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// How far the zoom goes, in points around the settings' font sizes.
+const MIN_ZOOM: f32 = -6.0;
+const MAX_ZOOM: f32 = 24.0;
+
+/// The settings with the zoom applied to both font sizes.
+fn zoomed(mut settings: Settings, zoom: f32) -> Settings {
+    settings.buffer_font_size = (settings.buffer_font_size + zoom).max(6.0);
+    settings.ui_font_size = (settings.ui_font_size + zoom).max(8.0);
+    settings
+}
+
 enum Link {
     Connecting,
     Connected(ConnectionWriter),
@@ -65,6 +79,9 @@ pub struct Workspace {
     link: Link,
     /// Forwards the link's events; dropped (and so cancelled) on reconnect.
     link_task: Task<()>,
+    /// Points added to both font sizes by `cmd-+` / `cmd--`. Lasts until
+    /// the app quits; the settings file is not touched.
+    zoom: f32,
     /// Watches the settings file.
     settings_task: Task<()>,
     /// Shows the tab of a notification the user clicked.
@@ -115,6 +132,7 @@ impl Workspace {
             daemon,
             link: Link::Connecting,
             link_task: Task::ready(()),
+            zoom: 0.0,
             settings_task: Task::ready(()),
             notification_task: Task::ready(()),
             sessions: Vec::new(),
@@ -209,9 +227,16 @@ impl Workspace {
         });
     }
 
+    /// `cmd-+` / `cmd--` / `cmd-0`: makes the text of the terminal and of the
+    /// sidebar bigger or smaller, or puts it back to the settings' sizes.
+    fn set_zoom(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.reload_settings(window, cx);
+    }
+
     /// Reads the settings again and applies them to everything on screen.
     fn reload_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = Settings::load_from(&self.daemon.settings_path);
+        let settings = zoomed(Settings::load_from(&self.daemon.settings_path), self.zoom);
         let theme = Theme::resolve(
             &settings,
             super::system_appearance(window.appearance()),
@@ -356,7 +381,7 @@ impl Workspace {
     /// is gone close and their neighbors take the room. When nothing is left
     /// on screen, the tab now at `previous_index` (where the focused one
     /// was) is shown, else the last one. An empty daemon is asked for a
-    /// first session, once.
+    /// first Claude tab, once.
     fn sync_panes(
         &mut self,
         previous_index: Option<usize>,
@@ -396,7 +421,7 @@ impl Workspace {
             self.asked_for_first_session = true;
             self.send(
                 ClientMessage::Create {
-                    kind: SessionKind::Shell,
+                    kind: SessionKind::Claude,
                     cwd: None,
                     cols: 80,
                     rows: 24,
@@ -518,12 +543,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// `cmd-w`: asks the daemon to close the tab on screen. The daemon
-    /// answers `Busy` instead when something still runs in it.
+    /// `cmd-w`: closes the tab with the keyboard.
     fn close_active(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.active_session(cx) {
-            self.send(ClientMessage::Close { id, force: false }, cx);
+            self.close(id, cx);
         }
+    }
+
+    /// Asks the daemon to close a tab. The daemon answers `Busy` instead
+    /// when something still runs in it, and the user is asked.
+    pub(super) fn close(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        self.send(ClientMessage::Close { id, force: false }, cx);
     }
 
     /// Asks before closing a tab that still runs `process`.
@@ -978,14 +1008,17 @@ impl Render for Workspace {
         let theme = &self.theme;
         let sidebar = self.render_sidebar(cx);
         let workspace = cx.entity();
-        let main_area = div()
-            .id("main-area")
+        // Under the transparent title bar the system moves the window on a
+        // drag; a terminal there would start selecting text as well. The
+        // strip keeps that band free, as the sidebar does for its own top.
+        let title_strip = div().flex_none().h(px(super::sidebar::TITLE_BAR_HEIGHT));
+        let content = div()
+            .id("panes")
             .flex_1()
-            .h_full()
+            .min_h_0()
             .relative()
             .overflow_hidden()
-            .bg(theme.terminal.background)
-            // Remembers where the area is, for dragging dividers.
+            // Remembers where the panes are, for dragging dividers.
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -1014,6 +1047,15 @@ impl Render for Workspace {
             )
             .children(link_status)
             .children(panes);
+        let main_area = div()
+            .id("main-area")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .bg(theme.terminal.background)
+            .child(title_strip)
+            .child(content);
 
         div()
             .flex()
@@ -1022,6 +1064,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &QuitAndStopAll, _, cx| {
                 workspace.stop_all(cx);
                 cx.quit();
+            }))
+            .on_action(cx.listener(|workspace, _: &ZoomIn, window, cx| {
+                workspace.set_zoom(workspace.zoom + 1.0, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ZoomOut, window, cx| {
+                workspace.set_zoom(workspace.zoom - 1.0, window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ZoomReset, window, cx| {
+                workspace.set_zoom(0.0, window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &NewClaudeTab, _, cx| {
                 workspace.new_session(SessionKind::Claude, cx);
@@ -1182,7 +1233,7 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn an_empty_daemon_gets_one_shell_shown_at_the_view_size(cx: &mut TestAppContext) {
+    fn an_empty_daemon_gets_one_claude_tab_shown_at_the_view_size(cx: &mut TestAppContext) {
         let (daemon, config) = start_daemon("first");
         let (workspace, cx) = open_workspace(&config, cx);
         // The session is created, shown, and resized from 80x24 to what fits.
@@ -1194,7 +1245,7 @@ mod tests {
         });
         workspace.read_with(cx, |workspace, _| {
             assert_eq!(workspace.sessions.len(), 1);
-            assert_eq!(workspace.sessions[0].kind, SessionKind::Shell);
+            assert_eq!(workspace.sessions[0].kind, SessionKind::Claude);
             assert!(matches!(workspace.link, Link::Connected(_)));
         });
         daemon.shutdown();
@@ -1369,11 +1420,11 @@ mod tests {
         });
         let exited = |workspace: &Workspace| workspace.sessions[1].exited;
 
-        // The shell left behind by the fake command exits too: the tab stays.
-        cx.simulate_input("exit 4");
+        // The shell left behind by the fake command is killed: the tab stays.
+        cx.simulate_input("kill -9 $$");
         cx.simulate_keystrokes("enter");
         wait_until(&workspace, cx, |workspace, _| {
-            exited(workspace) == Some(Some(4))
+            exited(workspace) == Some(None)
         });
         assert_eq!(
             workspace.read_with(cx, |workspace, _| workspace.sessions.len()),
@@ -1395,11 +1446,11 @@ mod tests {
             exited(workspace).is_none() && screen_text(workspace, cx).contains("fake claude")
         });
 
-        // Exit again, then Close: the tab goes away without a question.
-        cx.simulate_input("exit");
+        // Killed again, then Close: the tab goes away without a question.
+        cx.simulate_input("kill -9 $$");
         cx.simulate_keystrokes("enter");
         wait_until(&workspace, cx, |workspace, _| {
-            exited(workspace) == Some(Some(0))
+            exited(workspace) == Some(None)
         });
         cx.update(|window, cx| window.draw(cx).clear());
         click(30.0, cx);
@@ -1498,7 +1549,7 @@ mod tests {
         });
         assert!(!config.socket_path().exists());
         let saved = std::fs::read_to_string(config.sessions_path()).unwrap();
-        assert!(saved.contains("\"kind\": \"Shell\""), "{saved}");
+        assert!(saved.contains("\"kind\": \"Claude\""), "{saved}");
     }
 
     #[gpui::test]
@@ -1995,6 +2046,70 @@ mod tests {
         // Removing the file goes back to the default.
         std::fs::remove_file(themes.join("mine.json")).unwrap();
         wait_for_theme(Theme::DEFAULT, cx);
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn cmd_plus_and_minus_zoom_the_text(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("zoom");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let sizes = |workspace: &Workspace| {
+            (
+                workspace.settings.buffer_font_size,
+                workspace.settings.ui_font_size,
+            )
+        };
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| sizes(workspace)),
+            (12.0, 16.0)
+        );
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace
+                .focused_terminal()
+                .is_some_and(|terminal| terminal.read(cx).screen().cols > 80)
+        });
+        let cols = |workspace: &Workspace, cx: &gpui::App| {
+            workspace
+                .focused_terminal()
+                .unwrap()
+                .read(cx)
+                .grid_size()
+                .unwrap()
+                .0
+        };
+        let before = workspace.read_with(cx, |workspace, cx| cols(workspace, cx));
+
+        cx.simulate_keystrokes("cmd-= cmd-+ cmd-=");
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| sizes(workspace)),
+            (15.0, 19.0)
+        );
+        // Bigger text, fewer columns.
+        wait_until(&workspace, cx, move |workspace, cx| {
+            cols(workspace, cx) < before
+        });
+        cx.simulate_keystrokes("cmd-- cmd--");
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| sizes(workspace)),
+            (13.0, 17.0)
+        );
+        cx.simulate_keystrokes("cmd-0");
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| sizes(workspace)),
+            (12.0, 16.0)
+        );
+        wait_until(&workspace, cx, move |workspace, cx| {
+            cols(workspace, cx) == before
+        });
+        // The zoom stops somewhere.
+        for _ in 0..40 {
+            cx.simulate_keystrokes("cmd--");
+        }
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| sizes(workspace)),
+            (6.0, 10.0)
+        );
         daemon.shutdown();
     }
 }

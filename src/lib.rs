@@ -1,6 +1,7 @@
 //! Ruche's building blocks, shared by the app, the daemon and the tests.
 
 pub mod app;
+pub mod box_drawing;
 pub mod client;
 pub mod daemon;
 pub mod fonts;

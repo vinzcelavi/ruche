@@ -293,20 +293,25 @@ fn detach_then_reattach_shows_the_same_screen() {
 }
 
 #[test]
-fn exit_is_reported_to_every_client() {
-    let (daemon, config) = start("exit", "exit 7");
+fn exit_is_reported_to_every_client_and_closes_the_tab() {
+    let (daemon, config) = start("exit", "echo started; cat");
     let mut observer = connect(&config);
     let id = create(&mut connect(&config), SessionKind::Claude);
+    let mut viewer = Viewer::attach(&config, id);
+    viewer.wait_for_text("started");
+    // ctrl-d ends the command, then `exit 7` ends the shell that stayed.
+    viewer.type_text("\u{4}");
+    viewer.type_text("exit 7\n");
     let status = recv_until(&mut observer, |message| match message {
         ServerMessage::Exited { id: exited, status } if exited == id => Some(status),
         _ => None,
     });
     assert_eq!(status, Some(7));
-    let sessions = recv_until(&mut observer, |message| match message {
-        ServerMessage::Sessions(sessions) if sessions[0].exited.is_some() => Some(sessions),
+    // Whatever the code, the tab goes with its process.
+    recv_until(&mut observer, |message| match message {
+        ServerMessage::Sessions(sessions) if sessions.is_empty() => Some(()),
         _ => None,
     });
-    assert_eq!(sessions[0].exited, Some(Some(7)));
     daemon.shutdown();
 }
 
@@ -612,8 +617,9 @@ fn the_daemon_keeps_the_tab_order() {
 }
 
 #[test]
-fn an_exited_session_stays_and_can_be_restarted() {
-    let (daemon, config) = start("restart", "echo run-$$.; exit 3");
+fn a_killed_session_stays_and_can_be_restarted() {
+    // The fake command kills its own shell: a crash, not an exit.
+    let (daemon, config) = start("restart", "echo run-$$.; kill -9 $$");
     let mut connection = connect(&config);
     let id = create(&mut connection, SessionKind::Claude);
     let exited = |connection: &mut Connection, expected: Option<Option<i32>>| {
@@ -622,8 +628,8 @@ fn an_exited_session_stays_and_can_be_restarted() {
             _ => None,
         })
     };
-    // The tab is still there, marked with its exit code, and readable.
-    let sessions = exited(&mut connection, Some(Some(3)));
+    // The tab is still there, marked as exited without a code, and readable.
+    let sessions = exited(&mut connection, Some(None));
     assert_eq!(sessions.len(), 1);
     let first_run = frame_text(&snapshot_containing(&mut connection, id, "run-"));
     connection
@@ -637,7 +643,7 @@ fn an_exited_session_stays_and_can_be_restarted() {
     let sessions = exited(&mut connection, None);
     // Same tab: id and name survive, and the command ran again.
     assert_eq!((sessions[0].id, sessions[0].title.as_str()), (id, "kept"));
-    exited(&mut connection, Some(Some(3)));
+    exited(&mut connection, Some(None));
     let second_run = frame_text(&snapshot_containing(&mut connection, id, "run-"));
     assert_ne!(first_run, second_run);
     daemon.shutdown();
@@ -658,21 +664,22 @@ fn a_running_session_cannot_be_restarted() {
 }
 
 #[test]
-fn a_plain_shell_that_exits_normally_takes_its_tab_away() {
+fn exit_takes_the_tab_away_whatever_the_status() {
     let (daemon, config) = start("shell-exit", "cat");
     let mut connection = connect(&config);
     let clean = create(&mut connection, SessionKind::Shell);
     let failing = create(&mut connection, SessionKind::Shell);
+    let kept = create(&mut connection, SessionKind::Shell);
     let mut viewer = Viewer::attach(&config, clean);
     viewer.wait_for_text("$");
     viewer.type_text("exit\n");
     let mut failing_viewer = Viewer::attach(&config, failing);
     failing_viewer.wait_for_text("$");
     failing_viewer.type_text("exit 5\n");
-    // Only the shell that failed is left, marked as exited.
+    // Both are gone; the tab nobody touched is the only one left.
     recv_until(&mut connection, |message| match message {
         ServerMessage::Sessions(sessions) if sessions.len() == 1 => {
-            (sessions[0].id == failing && sessions[0].exited == Some(Some(5))).then_some(())
+            (sessions[0].id == kept && sessions[0].exited.is_none()).then_some(())
         }
         _ => None,
     });

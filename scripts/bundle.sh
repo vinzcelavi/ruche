@@ -15,14 +15,14 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp -f target/release/ruche "$app/Contents/MacOS/ruche"
 
-# The icon, in every size macOS asks for, from the one placeholder image.
+# The icon, in every size macOS asks for, from the one source image.
 iconset=target/release/Ruche.iconset
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
     double=$((size * 2))
-    sips -z "$size" "$size" assets/icon/placeholder.png \
+    sips -z "$size" "$size" assets/icon/icon.png \
         --out "$iconset/icon_${size}x${size}.png" >/dev/null
-    sips -z "$double" "$double" assets/icon/placeholder.png \
+    sips -z "$double" "$double" assets/icon/icon.png \
         --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil --convert icns --output "$app/Contents/Resources/Ruche.icns" "$iconset"

@@ -663,6 +663,28 @@ impl Grid {
         cx: &mut App,
     ) {
         let style = span.style;
+        // Box-drawing and block characters are drawn to fill the cell, so
+        // that they join from row to row whatever the line height.
+        let mut characters = span.text.chars();
+        if let (Some(character), None) = (characters.next(), characters.next())
+            && let Some(shapes) =
+                crate::box_drawing::shapes(character, metrics.width.into(), metrics.height.into())
+        {
+            for shape in shapes {
+                let color = gpui::Rgba {
+                    a: style.color.a * shape.alpha,
+                    ..style.color
+                };
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(origin.x + px(shape.x), origin.y + px(shape.y)),
+                        size(px(shape.width), px(shape.height)),
+                    ),
+                    color,
+                ));
+            }
+            return;
+        }
         let run = TextRun {
             len: span.text.len(),
             font: Font {

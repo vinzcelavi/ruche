@@ -1,5 +1,6 @@
 //! The GPUI app: one window with the tab sidebar and the terminal area.
 
+mod assets;
 mod bundle_notifications;
 mod link;
 mod name_editor;
@@ -63,6 +64,10 @@ fn bind_keys(cx: &mut App) {
     let terminal = Some(terminal_view::KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-=", workspace::ZoomIn, None),
+        KeyBinding::new("cmd-+", workspace::ZoomIn, None),
+        KeyBinding::new("cmd--", workspace::ZoomOut, None),
+        KeyBinding::new("cmd-0", workspace::ZoomReset, None),
         KeyBinding::new("cmd-t", workspace::NewClaudeTab, None),
         KeyBinding::new("cmd-shift-t", workspace::NewShellTab, None),
         KeyBinding::new("cmd-w", workspace::CloseTab, None),
@@ -95,55 +100,57 @@ fn bind_keys(cx: &mut App) {
 
 /// Runs the app until it quits.
 pub fn run() {
-    Application::new().run(|cx: &mut App| {
-        if let Err(error) = fonts::register(cx) {
-            eprintln!("ruche: cannot register the embedded fonts: {error}");
-        }
-        let settings = Settings::load();
-        let theme = Theme::resolve(
-            &settings,
-            system_appearance(cx.window_appearance()),
-            &themes_dir(&Settings::default_path()),
-        );
-
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        bind_keys(cx);
-        cx.set_menus(vec![
-            Menu {
-                name: "Ruche".into(),
-                items: vec![
-                    MenuItem::action("Quit Ruche", Quit),
-                    MenuItem::action("Quit and Stop All Sessions", workspace::QuitAndStopAll),
-                ],
-            },
-            Menu {
-                name: "File".into(),
-                items: vec![
-                    MenuItem::action("New Claude Tab", workspace::NewClaudeTab),
-                    MenuItem::action("New Shell Tab", workspace::NewShellTab),
-                    MenuItem::separator(),
-                    MenuItem::action("Close Tab", workspace::CloseTab),
-                    MenuItem::separator(),
-                    MenuItem::action("Split Right", workspace::SplitRight),
-                    MenuItem::action("Split Down", workspace::SplitDown),
-                    MenuItem::action("Next Tab", workspace::NextTab),
-                    MenuItem::action("Previous Tab", workspace::PreviousTab),
-                ],
-            },
-        ]);
-        // Closing the window quits the app; the sessions live in the daemon.
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
+    Application::new()
+        .with_assets(assets::Assets)
+        .run(|cx: &mut App| {
+            if let Err(error) = fonts::register(cx) {
+                eprintln!("ruche: cannot register the embedded fonts: {error}");
             }
-        })
-        .detach();
+            let settings = Settings::load();
+            let theme = Theme::resolve(
+                &settings,
+                system_appearance(cx.window_appearance()),
+                &themes_dir(&Settings::default_path()),
+            );
 
-        let options = window_options(&theme, cx);
-        cx.open_window(options, |window, cx| {
-            cx.new(|cx| Workspace::new(settings, theme, DaemonConfig::from_env(), window, cx))
-        })
-        .expect("the main window opens");
-        cx.activate(true);
-    });
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            bind_keys(cx);
+            cx.set_menus(vec![
+                Menu {
+                    name: "Ruche".into(),
+                    items: vec![
+                        MenuItem::action("Quit Ruche", Quit),
+                        MenuItem::action("Quit and Stop All Sessions", workspace::QuitAndStopAll),
+                    ],
+                },
+                Menu {
+                    name: "File".into(),
+                    items: vec![
+                        MenuItem::action("New Claude Tab", workspace::NewClaudeTab),
+                        MenuItem::action("New Shell Tab", workspace::NewShellTab),
+                        MenuItem::separator(),
+                        MenuItem::action("Close Tab", workspace::CloseTab),
+                        MenuItem::separator(),
+                        MenuItem::action("Split Right", workspace::SplitRight),
+                        MenuItem::action("Split Down", workspace::SplitDown),
+                        MenuItem::action("Next Tab", workspace::NextTab),
+                        MenuItem::action("Previous Tab", workspace::PreviousTab),
+                    ],
+                },
+            ]);
+            // Closing the window quits the app; the sessions live in the daemon.
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+
+            let options = window_options(&theme, cx);
+            cx.open_window(options, |window, cx| {
+                cx.new(|cx| Workspace::new(settings, theme, DaemonConfig::from_env(), window, cx))
+            })
+            .expect("the main window opens");
+            cx.activate(true);
+        });
 }

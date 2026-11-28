@@ -4,6 +4,8 @@ A Zed-looking terminal for macOS that only does terminals: tabs in a left
 sidebar, `cmd-t` opens a Claude Code instance in `~/code`, and sessions keep
 running when the app quits.
 
+On a first launch, with no tab to come back to, Ruche opens a Claude tab.
+
 Design decisions are in `docs/BRIEF.md`, milestones in `docs/TODO.md`.
 
 Language: code and documentation are in English.
@@ -42,6 +44,7 @@ understand each other.
 | `cmd-d` / `cmd-shift-d` | Split the focused pane right / down, with a new shell |
 | `cmd-alt-arrows` | Move the keyboard to the pane on that side |
 | `cmd-c` / `cmd-v` | Copy the selection / paste |
+| `cmd-+` / `cmd--` / `cmd-0` | Bigger / smaller text (terminal and sidebar) / back to the settings' sizes. Not saved |
 | `cmd-k` | Clear the screen and the scrollback |
 | `cmd-q` | Quit the app; sessions keep running |
 
@@ -53,7 +56,10 @@ deletes the line.
 With the mouse: drag to select, double click for a word, triple click for a
 line; hold `shift` to select in a program that tracks the mouse. In the
 sidebar: click a tab to show it, double click to rename it, drag to reorder,
-`+` for a new Claude tab. Drag the line between two panes to resize them.
+`+` for a new Claude tab, the cross that appears on a hovered tab to close it. Drag the line between two panes to resize them.
+
+A tab closes when its shell ends (`exit`, `ctrl-d`). If the shell is killed
+instead, the tab stays, marked "exited", with Restart and Close.
 
 A new tab, or a hidden tab you select, takes the place of the focused pane's
 session; the session it replaces keeps running, hidden.
