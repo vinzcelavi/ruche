@@ -392,6 +392,37 @@
   the three roles and what survives a quit or a reboot, state files,
   development commands.
 
+### Summary
+
+- End: 2026-11-28 11:47. Stop condition: `docs/TODO.md` exhausted.
+- 38 items done (M0 to M8), 0 blocked, 41 commits on
+  `afk/2026-11-28-0946`, nothing pushed. Final state: `cargo build`,
+  `cargo clippy --all-targets -- -D warnings` and `cargo test` green
+  (98 unit and GPUI tests, 27 daemon integration tests, 1 font test).
+- **Nobody has looked at the app.** No screenshot could be taken (no Screen
+  Recording permission), and from 11:45 the screen was locked. Everything
+  visual is unverified: blur, colors, fonts, cursor, selection, sidebar,
+  status dot, splits, dividers. Rendering was last confirmed indirectly (the
+  session taking the window's size) before the splits were added.
+- Never run for real, by rule or by lack of means: the real `claude` with
+  Ruche's hooks (payload shapes come from the documentation), any macOS
+  notification (`osascript` or bundle), the macOS light/dark switch.
+
+### Suggested next steps
+
+1. `scripts/bundle.sh && open target/release/Ruche.app`, and look: first
+   paint, typing (accents, braces and brackets on your layout), `cmd-t`, a
+   split, quit and relaunch.
+2. In a Claude tab, check `daemon.log` for "Claude conversation known" and
+   watch the dot go working, waiting, done; allow notifications when asked.
+3. Go through "To validate" below; the ones most likely to matter day to
+   day: `option_as_meta` off by default, a plain shell closing its tab on
+   `exit`, `cmd-d` opening a shell rather than Claude, line height 1.618.
+4. Grant Screen Recording to the terminal running Claude Code if AFK
+   sessions should take screenshots.
+5. Technical debt worth a ticket: protocol version handshake between app and
+   daemon; selection kept by the daemon so that it survives scrolling.
+
 ### To validate
 
 - Theme keys: only `background` and `text` are required (changed with M7;
