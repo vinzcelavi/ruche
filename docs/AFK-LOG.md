@@ -171,6 +171,15 @@
   real app negotiates 119x37 for its 1100x720 window, which matches the cell
   metrics (7.2 x 19 px), and the dump shows the shell prompt. What nobody has
   looked at yet: colors, blur, font rendering, cursor, selection highlight.
+- **M3 sidebar — done, not checked visually.** `src/app/sidebar.rs`,
+  `src/app/workspace.rs`, `src/app/terminal_view.rs`, `src/app/mod.rs`. One
+  row per session in the daemon's order; the active one uses
+  `element.selected` and `text`, the others `text.muted` with
+  `element.hover`; long titles are cut with an ellipsis; the list scrolls.
+  Clicking a row attaches that session (and detaches the previous one). The
+  `+` button at the bottom asks for a new session at the current grid size.
+  GPUI test with an in-process daemon and a fake command: clicking `+` adds a
+  Claude tab and shows it, clicking tabs switches the screen back and forth.
 
 ### To validate
 
@@ -223,3 +232,6 @@
   the daemon in the `Term`, which follows the scrollback.
 - Shift held forces a local selection when a program tracks the mouse; no
   copy-on-select; right and middle clicks do nothing outside mouse tracking.
+- The sidebar's `+` button opens a Claude tab, like `cmd-t`. Tabs show the
+  title only for now (no icon; the status dot comes with M5). Labels are
+  0.875 × `ui_font_size`, rows 28 px high with 6 px radius, as Zed's panels.

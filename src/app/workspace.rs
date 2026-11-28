@@ -11,10 +11,6 @@ use crate::protocol::{ClientMessage, ServerMessage, SessionId, SessionInfo, Sess
 use crate::settings::Settings;
 use crate::theme::Theme;
 
-/// Height of the strip left free at the top of the sidebar for the traffic
-/// lights; it also serves as the window's drag handle.
-const TITLE_BAR_HEIGHT: f32 = 34.0;
-
 enum Link {
     Connecting,
     Connected(ConnectionWriter),
@@ -23,14 +19,14 @@ enum Link {
 }
 
 pub struct Workspace {
-    settings: Settings,
-    theme: Theme,
+    pub(super) settings: Settings,
+    pub(super) theme: Theme,
     daemon: DaemonConfig,
     link: Link,
     /// Forwards the link's events; dropped (and so cancelled) on reconnect.
     link_task: Task<()>,
     /// The daemon's sessions, in tab order.
-    sessions: Vec<SessionInfo>,
+    pub(super) sessions: Vec<SessionInfo>,
     /// The session on screen.
     terminal: Option<Entity<TerminalView>>,
     /// Whether this connection already asked for a first session, so that an
@@ -120,10 +116,7 @@ impl Workspace {
     /// the first session when the active one is gone, and asks an empty
     /// daemon for a first session.
     fn sync_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self
-            .terminal
-            .as_ref()
-            .map(|terminal| terminal.read(cx).session());
+        let active = self.active_session(cx);
         if active.is_some_and(|active| self.sessions.iter().any(|session| session.id == active)) {
             return;
         }
@@ -144,12 +137,35 @@ impl Workspace {
         }
     }
 
-    /// Puts a session on screen and gives it the keyboard.
-    fn activate(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = self
+    /// The session on screen, if any.
+    pub(super) fn active_session(&self, cx: &gpui::App) -> Option<SessionId> {
+        self.terminal
+            .as_ref()
+            .map(|terminal| terminal.read(cx).session())
+    }
+
+    /// Asks the daemon for a new session, at the size of the one on screen.
+    /// It is shown once the daemon confirms it.
+    pub(super) fn new_session(&mut self, kind: SessionKind, cx: &mut Context<Self>) {
+        let (cols, rows) = self
             .terminal
             .as_ref()
-            .map(|terminal| terminal.read(cx).session());
+            .and_then(|terminal| terminal.read(cx).grid_size())
+            .unwrap_or((80, 24));
+        self.send(
+            ClientMessage::Create {
+                kind,
+                cwd: None,
+                cols,
+                rows,
+            },
+            cx,
+        );
+    }
+
+    /// Puts a session on screen and gives it the keyboard.
+    pub(super) fn activate(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.active_session(cx);
         if previous == Some(id) {
             return;
         }
@@ -227,17 +243,7 @@ impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let link_status = self.render_link_status(cx);
         let theme = &self.theme;
-        let sidebar = div()
-            .id("sidebar")
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(self.settings.sidebar.width))
-            .h_full()
-            .pt(px(TITLE_BAR_HEIGHT))
-            .bg(theme.panel_background)
-            .border_r_1()
-            .border_color(theme.border);
+        let sidebar = self.render_sidebar(cx);
         let main_area = div()
             .id("main-area")
             .flex_1()
@@ -258,19 +264,24 @@ impl Render for Workspace {
     }
 }
 
+/// What the workspace tests share: a daemon on a scratch directory and a
+/// workspace window connected to it.
 #[cfg(test)]
-mod tests {
+pub(super) mod test_support {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
-    use super::*;
-    use crate::daemon::Daemon;
+    use super::Workspace;
+    use crate::daemon::{Daemon, DaemonConfig};
+    use crate::settings::Settings;
+    use crate::theme::Theme;
 
     /// A daemon on a fresh directory under `target/tmp`, whose sessions run
-    /// `/bin/sh`; never the real `claude`.
-    fn start_daemon(name: &str) -> (Daemon, DaemonConfig) {
+    /// `/bin/sh` and whose Claude tabs run `echo fake claude`; never the real
+    /// `claude`.
+    pub fn start_daemon(name: &str) -> (Daemon, DaemonConfig) {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp"))
             .join(format!("w-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -287,7 +298,7 @@ mod tests {
         (Daemon::start(config.clone()).unwrap(), config)
     }
 
-    fn open_workspace<'a>(
+    pub fn open_workspace<'a>(
         config: &DaemonConfig,
         cx: &'a mut TestAppContext,
     ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
@@ -300,7 +311,7 @@ mod tests {
     }
 
     /// Redraws and lets the app run until `done` holds.
-    fn wait_until(
+    pub fn wait_until(
         workspace: &Entity<Workspace>,
         cx: &mut VisualTestContext,
         done: impl Fn(&Workspace, &gpui::App) -> bool,
@@ -316,6 +327,34 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+
+    /// Waits for the first session to be on screen and sized.
+    pub fn wait_for_first_session(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        wait_until(workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 1
+                && workspace
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|terminal| terminal.read(cx).screen().rows > 0)
+        });
+    }
+
+    /// The text on screen in the active terminal.
+    pub fn screen_text(workspace: &Workspace, cx: &gpui::App) -> String {
+        workspace
+            .terminal
+            .as_ref()
+            .map(|terminal| terminal.read(cx).screen().text())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::test_support::*;
+    use super::*;
 
     #[gpui::test]
     fn an_empty_daemon_gets_one_shell_shown_at_the_view_size(cx: &mut TestAppContext) {

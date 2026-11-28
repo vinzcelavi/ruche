@@ -31,7 +31,7 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 
 ## M3 — Sidebar and tabs
 
-- [ ] Sidebar lists the daemon's sessions in order, active one highlighted (`element.selected`), Zed panel styling, `+` button at the bottom
+- [x] Sidebar lists the daemon's sessions in order, active one highlighted (`element.selected`), Zed panel styling, `+` button at the bottom (done in AFK — `src/app/sidebar.rs`; not checked visually)
 - [ ] `cmd-t` → Claude session (`new_tab.command` in `new_tab.cwd`, then zsh stays); `cmd-shift-t` → plain zsh. Test with a fake command, never the real `claude`
 - [ ] `cmd-w` with confirmation when a non-shell process runs; `cmd-1`…`cmd-9`; `cmd-shift-[` / `cmd-shift-]`
 - [ ] Auto titles from OSC 0/2, falling back to the cwd basename; double-click to rename (manual name wins over OSC)
