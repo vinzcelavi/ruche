@@ -80,7 +80,8 @@ The sidebar can hold projects: the `+` next to **Projects** adds a folder, the
 `+` of a hovered project opens a Claude tab in that folder. Tabs are filed by
 hand, by dropping them on a project or with a right click (**Move to …**);
 filing a tab does not change the folder it runs in. Click a project to fold it:
-it then shows when one of its tabs works or waits. Right click on a tab → **Pin**
+it then shows when one of its tabs works or waits. Drag a project onto another
+one to reorder them. Right click on a tab → **Pin**
 keeps it on top; unpinned, it goes back to its project. Removing a project
 keeps its tabs.
 

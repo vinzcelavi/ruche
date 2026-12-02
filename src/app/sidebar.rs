@@ -61,6 +61,9 @@ const SECTION_SCALE: f32 = 0.6875;
 const FOLDER_ICON_SIZE: f32 = 16.0;
 const SMALL_PLUS_SIZE: f32 = 14.0;
 
+/// Between two rows of the list.
+const ROW_GAP: f32 = 2.0;
+
 /// How far a project's tabs are from the left of the list.
 const PROJECT_INDENT: f32 = 12.0;
 
@@ -267,20 +270,43 @@ fn project_state(states: impl Iterator<Item = ClaudeState>) -> Option<ClaudeStat
         .max_by_key(|state| *state == ClaudeState::Waiting)
 }
 
-/// A tab being dragged to another place in the list. Also the view that
-/// follows the pointer during the drag.
-#[derive(Clone)]
+/// A tab being dragged to another place in the list.
 struct DraggedTab {
     id: SessionId,
     /// Where the tab was in the sidebar when the drag started.
     index: usize,
+    label: DragLabel,
+}
+
+/// A project being dragged to another place among the projects.
+struct DraggedProject {
+    path: String,
+    /// Its rank among the projects when the drag started.
+    index: usize,
+    label: DragLabel,
+}
+
+/// What follows the pointer during those drags.
+#[derive(Clone)]
+struct DragLabel {
     title: SharedString,
     text_color: Rgba,
     background: Rgba,
     border: Rgba,
 }
 
-impl Render for DraggedTab {
+impl DragLabel {
+    fn new(title: SharedString, theme: &Theme) -> DragLabel {
+        DragLabel {
+            title,
+            text_color: theme.text,
+            background: theme.element_selected,
+            border: theme.border,
+        }
+    }
+}
+
+impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
@@ -376,7 +402,7 @@ impl Workspace {
             .flex_1()
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(ROW_GAP))
             .px(px(LIST_PADDING_X))
             .overflow_y_scroll()
             // Dropped below the last tab: goes to the end.
@@ -466,21 +492,28 @@ impl Workspace {
         // Counts the tabs of collapsed projects too, as `move_tab` does.
         let mut index = 0;
         for (section, ids) in self.arranged_tabs() {
+            // The rows of this section.
+            let mut block = Vec::new();
             let project = match (&section, &self.groups) {
                 (Section::Project(path), Some(groups)) => groups.project(path),
                 _ => None,
             };
             if let (Some(project), Some(groups)) = (project, &self.groups) {
                 let label = project_label(&groups.projects, project);
-                rows.push(self.render_project(project, label, &ids, window, cx));
+                let index = groups
+                    .projects
+                    .iter()
+                    .position(|other| other.path == project.path)
+                    .unwrap_or_default();
+                block.push(self.render_project(project, index, label, &ids, window, cx));
             }
             let first = index;
             index += ids.len();
             if section == Section::Pinned && !ids.is_empty() {
-                rows.push(self.section_label("PINNED").into_any_element());
+                block.push(self.section_label("PINNED").into_any_element());
             }
             if section == Section::Loose && !ids.is_empty() && self.groups.is_some() {
-                rows.push(self.section_label("TABS").into_any_element());
+                block.push(self.section_label("TABS").into_any_element());
             }
             if !project.is_some_and(|project| project.collapsed) {
                 let indent = if project.is_some() {
@@ -500,7 +533,7 @@ impl Workspace {
                     } else {
                         TabState::Hidden
                     };
-                    rows.push(
+                    block.push(
                         self.render_tab(first + offset, session, state, indent, window, cx)
                             .into_any_element(),
                     );
@@ -514,14 +547,57 @@ impl Workspace {
                         workspace.choose_project(window, cx);
                     },
                 ));
-                rows.push(
+                block.push(
                     self.section_label("PROJECTS")
                         .child(add_project)
                         .into_any_element(),
                 );
             }
+            match section {
+                Section::Project(path) => rows.push(self.render_project_block(path, block, cx)),
+                Section::Pinned | Section::Loose => rows.extend(block),
+            }
         }
         rows
+    }
+
+    /// A project's row and its tabs. Another project dropped anywhere on them
+    /// takes their place; a line shows on which side it will land.
+    fn render_project_block(
+        &self,
+        path: String,
+        rows: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let accent = self.theme.text_accent;
+        let index = self.groups.as_ref().and_then(|groups| {
+            groups
+                .projects
+                .iter()
+                .position(|project| project.path == path)
+        });
+        div()
+            .id(SharedString::from(format!("project-block-{path}")))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(ROW_GAP))
+            .drag_over::<DraggedProject>(move |style, dragged, _, _| {
+                let style = style.border_color(accent);
+                match Some(dragged.index).cmp(&index) {
+                    std::cmp::Ordering::Greater => style.border_t_2(),
+                    std::cmp::Ordering::Less => style.border_b_2(),
+                    std::cmp::Ordering::Equal => style,
+                }
+            })
+            .on_drop(
+                cx.listener(move |workspace, dragged: &DraggedProject, _, cx| {
+                    workspace.edit_groups(|groups| groups.move_project(&dragged.path, &path), cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .children(rows)
+            .into_any_element()
     }
 
     fn section_label(&self, label: &'static str) -> gpui::Div {
@@ -560,10 +636,11 @@ impl Workspace {
     }
 
     /// A project's row: a click folds or unfolds it, a tab dropped on it goes
-    /// in. Folded, it stands for its tabs `ids`.
+    /// in, dragging it moves the project. Folded, it stands for its tabs `ids`.
     fn render_project(
         &self,
         project: &Project,
+        index: usize,
         label: String,
         ids: &[SessionId],
         window: &mut Window,
@@ -588,6 +665,11 @@ impl Workspace {
         if state.is_some() {
             available -= SPINNER_WIDTH + ICON_GAP;
         }
+        let dragged = DraggedProject {
+            path: project.path.clone(),
+            index,
+            label: DragLabel::new(label.clone().into(), theme),
+        };
         let name = fading_text(
             label.into(),
             self.settings.ui_font_family.clone().into(),
@@ -624,6 +706,9 @@ impl Workspace {
         });
         div()
             .id(SharedString::from(format!("project-{}", project.path)))
+            .on_drag(dragged, |dragged, _, _, cx| {
+                cx.new(|_| dragged.label.clone())
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -803,16 +888,15 @@ impl Workspace {
         let dragged = DraggedTab {
             id,
             index,
-            title: title.clone(),
-            text_color: theme.text,
-            background: theme.element_selected,
-            border: theme.border,
+            label: DragLabel::new(title.clone(), theme),
         };
         let accent = theme.text_accent;
         let renaming = matches!(&self.renaming, Some((renamed, _)) if *renamed == id);
         div()
             .id(("tab", id as usize))
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_drag(dragged, |dragged, _, _, cx| {
+                cx.new(|_| dragged.label.clone())
+            })
             // The dragged tab takes the place of the one it is dropped on; a
             // line shows on which side it will land.
             .drag_over::<DraggedTab>(move |style, dragged, _, _| {
@@ -1218,6 +1302,67 @@ mod tests {
                 workspace.groups.as_ref().unwrap().section(second),
                 in_project
             );
+        });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn dragging_a_project_moves_it_with_its_tabs(cx: &mut TestAppContext) {
+        use Row::{Label, Project, Tab};
+        let (daemon, config) = start_daemon("project-drag");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        workspace.update(cx, |workspace, cx| {
+            let id = workspace.sessions[0].id;
+            workspace.edit_groups(
+                |groups| {
+                    for path in ["/a", "/b", "/c"] {
+                        groups.add_project(path.to_string());
+                    }
+                    groups.place(id, &Section::Project("/b".to_string()));
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let order = |workspace: &Workspace| -> Vec<String> {
+            let projects = &workspace.groups.as_ref().unwrap().projects;
+            projects
+                .iter()
+                .map(|project| project.path.clone())
+                .collect()
+        };
+        let check = |expected: [&str; 3], cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| {
+                assert_eq!(order(workspace), expected);
+                // A drag is not a click: nothing folds.
+                let groups = workspace.groups.as_ref().unwrap();
+                assert!(groups.projects.iter().all(|project| !project.collapsed));
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+        };
+
+        // Down, onto the tab of the next project: it lands after both.
+        let first = row_center(&[Label, Project]);
+        drag(first, row_center(&[Label, Project, Project, Tab]), cx);
+        check(["/b", "/a", "/c"], cx);
+        // Up from the end, onto the first row.
+        drag(
+            row_center(&[Label, Project, Tab, Project, Project]),
+            first,
+            cx,
+        );
+        check(["/c", "/b", "/a"], cx);
+        // Onto itself, or out of the projects: it stays.
+        drag(first, first + point(px(10.0), px(0.0)), cx);
+        check(["/c", "/b", "/a"], cx);
+        drag(first, row_center(&[Label]), cx);
+        check(["/c", "/b", "/a"], cx);
+
+        // The app relaunched finds the same order.
+        let (again, cx) = open_workspace(&config, cx);
+        wait_until(&again, cx, |workspace, _| {
+            workspace.groups.is_some() && order(workspace) == ["/c", "/b", "/a"]
         });
         daemon.shutdown();
     }

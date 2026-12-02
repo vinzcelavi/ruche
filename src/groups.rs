@@ -115,6 +115,20 @@ impl Groups {
         self.projects.retain(|project| project.path != path);
     }
 
+    /// Gives a project the place of another one, which makes room on the side
+    /// the first comes from.
+    pub fn move_project(&mut self, path: &str, target: &str) {
+        let position = |path: &str| {
+            self.projects
+                .iter()
+                .position(|project| project.path == path)
+        };
+        if let (Some(from), Some(to)) = (position(path), position(target)) {
+            let project = self.projects.remove(from);
+            self.projects.insert(to, project);
+        }
+    }
+
     pub fn toggle_collapsed(&mut self, path: &str) {
         if let Some(project) = self
             .projects
@@ -227,6 +241,28 @@ mod tests {
         groups.remove_project("/a");
         assert_eq!(groups.section(2), Section::Loose);
         assert_eq!(groups.projects.len(), 1);
+    }
+
+    #[test]
+    fn a_project_takes_the_place_of_another() {
+        let moved = |path: &str, target: &str| {
+            let mut groups = groups();
+            groups.add_project("/c".to_string());
+            groups.move_project(path, target);
+            // Its tabs follow.
+            assert_eq!(groups.section(2), project("/a"));
+            groups
+                .projects
+                .into_iter()
+                .map(|project| project.path)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(moved("/a", "/c"), ["/b", "/c", "/a"]);
+        assert_eq!(moved("/c", "/a"), ["/c", "/a", "/b"]);
+        assert_eq!(moved("/a", "/b"), ["/b", "/a", "/c"]);
+        assert_eq!(moved("/b", "/b"), ["/a", "/b", "/c"]);
+        assert_eq!(moved("/nope", "/b"), ["/a", "/b", "/c"]);
+        assert_eq!(moved("/a", "/nope"), ["/a", "/b", "/c"]);
     }
 
     #[test]
