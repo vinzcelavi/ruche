@@ -754,3 +754,10 @@ the others are the window alone, its transparency in the PNG's alpha.
   the last 3000 prompts). Alternative: put the pasted text back, from
   `pastedContents`, whose text is only in the file about half of the time.
 - Slash commands count as prompts in the popup.
+
+### After the session
+
+- The status line patch was tried on a copy, then applied to
+  `~/.claude/hooks/statusline.sh` at the user's request (2026-12-02). Same output
+  as before outside Ruche, one line ending with `history` in Ruche. Backup:
+  `statusline.sh.orig`, next to it.

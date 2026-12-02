@@ -5,9 +5,10 @@ when the pointer is on the word `history` of the status line. The word comes
 from the user's own script, `~/.claude/hooks/statusline.sh`, which Ruche never
 edits. This is the change to make to it by hand.
 
-**Status: written from a reading of the script, not tried.** The trial on a copy
-was refused during the AFK session of 2026-12-02. Follow "Try it on a copy" below
-before touching the real file.
+**Status: tried on a copy, then applied on 2026-12-02**, at the user's request.
+Outside Ruche the output is the same to the byte; in Ruche it is one line that
+ends with `history`. The former script is in `~/.claude/hooks/statusline.sh.orig`.
+The steps below are for another machine, or for a script that was reinstalled.
 
 ## What changes
 
