@@ -2,8 +2,9 @@
 //! Everything goes through `settings.json`, as if the user had edited it.
 
 use gpui::{
-    Context, Corner, Deferred, FocusHandle, KeyDownEvent, MouseDownEvent, PromptLevel, Rgba,
-    ScrollHandle, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
+    Bounds, Context, Corner, Deferred, FocusHandle, KeyDownEvent, MouseDownEvent, PromptLevel,
+    Rgba, ScrollHandle, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*,
+    px, size,
 };
 
 use serde_json::Value;
@@ -21,7 +22,17 @@ const PANEL_MARGIN: f32 = 8.0;
 /// Tallest the list of themes gets, and what the rest of the panel needs
 /// when the window is too low for that.
 const LIST_HEIGHT: f32 = 400.0;
-const PANEL_CHROME: f32 = 120.0;
+const PANEL_CHROME: f32 = 120.0 + OPTIONS_HEIGHT;
+
+/// The options under the themes: a row each, with some room around.
+const OPTION_ROW_HEIGHT: f32 = 32.0;
+const OPTIONS_PADDING: f32 = 6.0;
+const OPTIONS_HEIGHT: f32 = OPTION_ROW_HEIGHT + 2.0 * OPTIONS_PADDING;
+
+/// A switch, and the knob that slides in it.
+const SWITCH_WIDTH: f32 = 34.0;
+const SWITCH_HEIGHT: f32 = 20.0;
+const KNOB_SIZE: f32 = 16.0;
 
 const THEME_ROW_HEIGHT: f32 = 36.0;
 
@@ -227,6 +238,29 @@ impl Workspace {
             .track_scroll(&panel.scroll)
             .children(rows);
 
+        let floating = self.settings.sidebar.floating;
+        let options = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .px(px(12.0))
+            .py(px(OPTIONS_PADDING))
+            .border_t_1()
+            .border_color(theme.border)
+            .child(self.option_row("Floating sidebar").child(
+                self.switch("floating", floating).on_click(cx.listener(
+                    move |workspace, _, window, cx| {
+                        workspace.set_setting(
+                            "sidebar",
+                            "floating",
+                            (!floating).into(),
+                            window,
+                            cx,
+                        );
+                    },
+                )),
+            ));
+
         let open_file = div()
             .id("open-settings-file")
             .flex_none()
@@ -267,11 +301,12 @@ impl Workspace {
             .text_size(px(self.settings.ui_font_size * LABEL_SCALE))
             .child(header)
             .child(list)
+            .child(options)
             .child(open_file);
         // Next to the sidebar, which shows the theme too; at the window's
         // edge without it.
         let corner = point(
-            px(self.sidebar_right() + PANEL_MARGIN),
+            self.sidebar_right(window) + px(PANEL_MARGIN),
             viewport.height - px(PANEL_MARGIN),
         );
         Some(
@@ -285,17 +320,49 @@ impl Workspace {
         )
     }
 
+    /// A line of the panel for one option: its name, then its control.
+    fn option_row(&self, label: &'static str) -> gpui::Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(px(OPTION_ROW_HEIGHT))
+            .child(label)
+    }
+
+    fn switch(&self, id: &'static str, on: bool) -> Stateful<gpui::Div> {
+        let theme = &self.theme;
+        let (track, knob) = match on {
+            true => (theme.text_accent, theme.elevated_surface),
+            false => (theme.border, theme.text_muted),
+        };
+        div()
+            .id(id)
+            .debug_selector(|| id.to_string())
+            .flex()
+            .flex_none()
+            .items_center()
+            .when(on, |track| track.justify_end())
+            .w(px(SWITCH_WIDTH))
+            .h(px(SWITCH_HEIGHT))
+            .px(px((SWITCH_HEIGHT - KNOB_SIZE) / 2.0))
+            .rounded_full()
+            .bg(track)
+            .cursor_pointer()
+            .child(div().size(px(KNOB_SIZE)).rounded_full().bg(knob))
+    }
+
     /// Whether a window position is on the gear, at the right end of the
     /// sidebar's bottom bar.
     fn is_over_gear(&self, position: gpui::Point<gpui::Pixels>, window: &Window) -> bool {
         if !self.is_sidebar_shown() {
             return false;
         }
-        let right = self.sidebar_width() - BOTTOM_BAR_PADDING;
-        let bottom = f32::from(window.viewport_size().height) - BOTTOM_BAR_PADDING;
-        let within =
-            |value: gpui::Pixels, end: f32| (end - ROW_HEIGHT..end).contains(&f32::from(value));
-        within(position.x, right) && within(position.y, bottom)
+        let corner = self.sidebar_bounds(window).bottom_right()
+            - point(px(BOTTOM_BAR_PADDING), px(BOTTOM_BAR_PADDING));
+        let button = size(px(ROW_HEIGHT), px(ROW_HEIGHT));
+        Bounds::new(corner - point(button.width, button.height), button).contains(&position)
     }
 
     /// A theme of the list: a miniature terminal in its colors, its name.
@@ -417,23 +484,32 @@ mod tests {
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
         let height = cx.update(|window, _| window.viewport_size().height);
-        let inset = BOTTOM_BAR_PADDING + ROW_HEIGHT / 2.0;
-        let gear = point(
-            px(Settings::default().sidebar.width - inset),
-            height - px(inset),
-        );
-        cx.simulate_click(gear, Modifiers::none());
-        assert!(is_open(&workspace, cx));
-        cx.simulate_click(gear, Modifiers::none());
-        assert!(!is_open(&workspace, cx));
+        let gear = |cx: &mut VisualTestContext| {
+            let sidebar = cx.update(|window, cx| workspace.read(cx).sidebar_bounds(window));
+            let inset = px(BOTTOM_BAR_PADDING + ROW_HEIGHT / 2.0);
+            sidebar.bottom_right() - point(inset, inset)
+        };
+        // A floating sidebar or not, the gear is where it is drawn.
+        for floating in [false, true] {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.set_setting("sidebar", "floating", floating.into(), window, cx);
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            let gear = gear(cx);
+            cx.simulate_click(gear, Modifiers::none());
+            assert!(is_open(&workspace, cx));
+            cx.simulate_click(gear, Modifiers::none());
+            assert!(!is_open(&workspace, cx));
+        }
 
         // So does a click anywhere else; one inside does not.
+        let gear = gear(cx);
         cx.simulate_click(gear, Modifiers::none());
         assert!(is_open(&workspace, cx));
-        let inside = point(
-            px(Settings::default().sidebar.width + PANEL_MARGIN + 20.0),
-            height - px(80.0),
-        );
+        let sidebar_right = cx.update(|window, cx| workspace.read(cx).sidebar_right(window));
+        // On the last theme of the list.
+        let above_options = height - px(80.0 + OPTIONS_HEIGHT);
+        let inside = point(sidebar_right + px(PANEL_MARGIN + 20.0), above_options);
         cx.simulate_click(inside, Modifiers::none());
         assert!(is_open(&workspace, cx));
         assert_ne!(theme_name(&workspace, cx), Theme::DEFAULT);
@@ -444,14 +520,36 @@ mod tests {
         // gear no longer is.
         cx.simulate_keystrokes("cmd-s cmd-,");
         assert!(is_open(&workspace, cx));
-        let inside = point(px(PANEL_MARGIN + 20.0), height - px(80.0));
+        let inside = point(px(PANEL_MARGIN + 20.0), above_options);
         cx.simulate_click(inside, Modifiers::none());
         assert!(is_open(&workspace, cx));
         cx.simulate_click(
-            point(px(PANEL_MARGIN + PANEL_WIDTH + 20.0), height - px(80.0)),
+            point(px(PANEL_MARGIN + PANEL_WIDTH + 20.0), above_options),
             Modifiers::none(),
         );
         assert!(!is_open(&workspace, cx));
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_floating_switch_applies_at_once(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("settings-floating");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let left = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| f32::from(workspace.read(cx).sidebar_bounds(window).left()))
+        };
+        assert_eq!(left(cx), super::super::sidebar::CARD_MARGIN);
+        cx.simulate_keystrokes("cmd-,");
+        assert!(is_open(&workspace, cx));
+        for floating in [false, true] {
+            let switch = cx.debug_bounds("floating").unwrap().center();
+            cx.simulate_click(switch, Modifiers::none());
+            assert!(is_open(&workspace, cx));
+            assert_eq!(left(cx) > 0.0, floating);
+            let saved = Settings::load_from(&config.settings_path);
+            assert_eq!(saved.sidebar.floating, floating);
+        }
         daemon.shutdown();
     }
 

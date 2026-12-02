@@ -6,7 +6,7 @@ use gpui::{
     Stateful, Window, canvas, div, prelude::*, px,
 };
 
-use super::sidebar::TITLE_BAR_HEIGHT;
+use super::sidebar::{CARD_MARGIN, CARD_RADIUS, HEADER_HEIGHT};
 use super::workspace::Workspace;
 use crate::settings::Settings;
 
@@ -57,11 +57,11 @@ impl Workspace {
     }
 
     /// Where the sidebar ends and the terminals begin, from the window's left.
-    pub(super) fn sidebar_right(&self) -> f32 {
+    pub(super) fn sidebar_right(&self, window: &Window) -> Pixels {
         if self.is_sidebar_shown() {
-            self.sidebar_width()
+            self.sidebar_bounds(window).right()
         } else {
-            0.0
+            px(0.0)
         }
     }
 
@@ -173,14 +173,21 @@ impl Workspace {
     }
 
     /// The strip over the edge. It starts below the title bar, where the
-    /// system moves the window on a drag.
+    /// system moves the window on a drag, and leaves a card's round corners
+    /// alone.
     pub(super) fn render_sidebar_edge(
         &self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<gpui::Div>> {
         if !self.is_sidebar_shown() {
             return None;
         }
+        let end = if self.settings.sidebar.floating {
+            CARD_MARGIN + CARD_RADIUS
+        } else {
+            0.0
+        };
         let dragged = self.edge_drag.is_some();
         let line = div()
             .w(px(LINE))
@@ -195,9 +202,9 @@ impl Workspace {
                 .id("sidebar-edge")
                 .group(EDGE_GROUP)
                 .absolute()
-                .top(px(TITLE_BAR_HEIGHT))
-                .bottom_0()
-                .left(px(self.sidebar_width() - GRIP / 2.0))
+                .top(px(HEADER_HEIGHT))
+                .bottom(px(end))
+                .left(self.sidebar_right(window) - px(GRIP / 2.0))
                 .w(px(GRIP))
                 .flex()
                 .justify_center()
@@ -242,10 +249,10 @@ mod tests {
     fn on_edge(
         workspace: &Entity<Workspace>,
         x: f32,
-        cx: &VisualTestContext,
+        cx: &mut VisualTestContext,
     ) -> gpui::Point<Pixels> {
-        let width = workspace.read_with(cx, |workspace, _| workspace.sidebar_width());
-        point(px(width + x), px(300.0))
+        let edge = cx.update(|window, cx| workspace.read(cx).sidebar_right(window));
+        point(edge + px(x), px(300.0))
     }
 
     #[gpui::test]
@@ -399,9 +406,9 @@ mod tests {
             draw(cx);
         };
         cx.simulate_mouse_down(start, MouseButton::Left, none);
-        drag_to(HIDE_BELOW - 5.0, cx);
+        drag_to(CARD_MARGIN + HIDE_BELOW - 5.0, cx);
         assert!(!shown(cx));
-        drag_to(HIDE_BELOW + 5.0, cx);
+        drag_to(CARD_MARGIN + HIDE_BELOW + 5.0, cx);
         assert!(shown(cx));
         drag_to(-20.0, cx);
         assert_eq!(columns(cx), with_sidebar);

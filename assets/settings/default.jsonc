@@ -32,6 +32,9 @@
     "status_hooks": true
   },
   "sidebar": {
-    "width": 220
+    "width": 220,
+    // true: a card detached from the window's edges. false: a panel that
+    // fills the window's left side.
+    "floating": true
   }
 }

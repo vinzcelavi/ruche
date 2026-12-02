@@ -49,7 +49,7 @@ understand each other.
 | `cmd-c` / `cmd-v` | Copy the selection / paste. In a Claude tab, pasting an image hands it to Claude Code and shows a thumbnail for a few seconds |
 | `cmd-+` / `cmd--` / `cmd-0` | Bigger / smaller text (terminal and sidebar) / back to the settings' sizes. Not saved |
 | `cmd-s` | Hide the sidebar, or show it again. A relaunch always shows it |
-| `cmd-,` | Theme panel |
+| `cmd-,` | Settings panel |
 | `cmd-k` | Clear the screen and the scrollback |
 | `cmd-q` | Quit the app; sessions keep running |
 
@@ -110,11 +110,13 @@ the app runs; a file that cannot be read falls back to the defaults.
 | `new_tab.command` | `"claude"` | What `cmd-t` runs |
 | `new_tab.status_hooks` | `true` | Give the command Ruche's hooks (`--settings <file>`), which feed the tab's status. Turn off if the command is not Claude Code |
 | `sidebar.width` | `220` | In pixels. Also set by dragging the sidebar's right edge |
+| `sidebar.floating` | `true` | The sidebar is a rounded card detached from the window's edges. `false`: a panel that fills the window's left side |
 
 The gear at the bottom of the sidebar (`cmd-,`) opens a panel to pick the theme:
 click one, or go through them with the up and down arrows; the app changes at
-once. It writes the `theme` keys of `settings.json` and leaves the rest of the
-file, comments included, alone.
+once. Under the themes, a switch makes the sidebar float or not. The panel
+writes the matching keys of `settings.json` and leaves the rest of the file,
+comments included, alone.
 
 Themes are Zed theme files. Built in: Zed's own (One, Ayu, Gruvbox), Catppuccin
 with and without blur, Dracula, Everforest, GitHub, Kanagawa, Noctis Obscuro,

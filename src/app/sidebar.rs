@@ -3,20 +3,35 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, HighlightStyle, MouseButton,
-    MouseDownEvent, Pixels, Point, Rgba, SharedString, Stateful, StyledText, TextRun, Window,
-    anchored, deferred, div, font, prelude::*, px, svg,
+    Animation, AnimationExt, AnyElement, BorderStyle, Bounds, ClickEvent, ContentMask, Context,
+    HighlightStyle, MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString, Stateful,
+    StyledText, TextRun, Window, anchored, canvas, deferred, div, fill, font, point, prelude::*,
+    px, quad, size, svg,
 };
 
 use super::assets;
 use super::workspace::Workspace;
 use crate::groups::{Project, Section};
 use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
+use crate::surfaces::{RowColors, Surfaces};
 use crate::theme::Theme;
 
-/// Height of the strip left free at the top of the sidebar for the traffic
-/// lights; it also serves as the window's drag handle.
+/// Height of the strip left free above the terminals, where the system moves
+/// the window on a drag. Without the sidebar, the traffic lights are there.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 34.0;
+
+/// Where the sidebar's list starts, from the window's top: below the traffic
+/// lights.
+pub(super) const HEADER_HEIGHT: f32 = 40.0;
+
+/// A floating sidebar: its distance to the window's edges, and the radius of
+/// its corners.
+pub(super) const CARD_MARGIN: f32 = 8.0;
+pub(super) const CARD_RADIUS: f32 = 16.0;
+
+/// Thickness of the frame painted around a translucent card. Enough for the
+/// frame's own rounded corners to stay out of sight.
+const CARD_FRAME: f32 = 32.0;
 
 /// Height of a project row and of the bottom bar's buttons.
 pub(super) const ROW_HEIGHT: f32 = 32.0;
@@ -281,13 +296,72 @@ impl Render for DraggedTab {
     }
 }
 
+/// Fills the window's left side, up to the right edge of a floating sidebar,
+/// and the sidebar itself. Every pixel is painted once, so that translucent
+/// colors do not add up: around a translucent card, the fill is a frame, the
+/// border of a larger card.
+fn paint_card(bounds: Bounds<Pixels>, surfaces: Surfaces, window: &mut Window) {
+    let card = Bounds::new(
+        bounds.origin + point(px(CARD_MARGIN), px(CARD_MARGIN)),
+        bounds.size - size(px(CARD_MARGIN), px(2.0 * CARD_MARGIN)),
+    );
+    let around = surfaces.terminal;
+    if around.a >= 1.0 {
+        window.paint_quad(fill(bounds, around));
+    } else {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.paint_quad(quad(
+                card.dilate(px(CARD_FRAME)),
+                px(CARD_RADIUS + CARD_FRAME),
+                Rgba { a: 0.0, ..around },
+                px(CARD_FRAME),
+                around,
+                BorderStyle::Solid,
+            ));
+        });
+    }
+    window.paint_quad(fill(card, surfaces.sidebar).corner_radii(px(CARD_RADIUS)));
+}
+
 impl Workspace {
+    /// The space between the window's edges and the sidebar.
+    fn sidebar_margin(&self) -> f32 {
+        if self.settings.sidebar.floating {
+            CARD_MARGIN
+        } else {
+            0.0
+        }
+    }
+
+    /// Where the sidebar is in the window when it is shown.
+    pub(super) fn sidebar_bounds(&self, window: &Window) -> Bounds<Pixels> {
+        let margin = px(self.sidebar_margin());
+        Bounds::new(
+            point(margin, margin),
+            size(
+                px(self.sidebar_width()),
+                window.viewport_size().height - margin * 2.0,
+            ),
+        )
+    }
+
+    /// What fills the window's regions.
+    pub(super) fn surfaces(&self) -> Surfaces {
+        Surfaces::new(&self.theme, self.settings.sidebar.floating)
+    }
+
+    fn row_colors(&self) -> RowColors {
+        RowColors::new(&self.theme, self.settings.sidebar.floating)
+    }
+
     pub(super) fn render_sidebar(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
-        let theme = &self.theme;
+        let surfaces = self.surfaces();
+        let margin = self.sidebar_margin();
+        let floating = self.settings.sidebar.floating;
         let rows = self.render_rows(window, cx);
         let tabs = div()
             .id("tabs")
@@ -323,13 +397,28 @@ impl Workspace {
 
         div()
             .id("sidebar")
+            .relative()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(self.sidebar_width()))
+            .w(px(margin + self.sidebar_width()))
             .h_full()
-            .pt(px(TITLE_BAR_HEIGHT))
-            .bg(theme.panel_background)
+            .pt(px(HEADER_HEIGHT))
+            .pb(px(margin))
+            .pl(px(margin))
+            .map(|sidebar| match floating {
+                true => sidebar.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| paint_card(bounds, surfaces, window),
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                ),
+                false => sidebar.bg(surfaces.sidebar),
+            })
             .text_size(px(self.settings.ui_font_size * LABEL_SCALE))
             .child(tabs)
             .child(bottom_bar)
@@ -342,6 +431,7 @@ impl Workspace {
 
     fn bottom_button(&self, id: &'static str, icon: &'static str) -> Stateful<gpui::Div> {
         let theme = &self.theme;
+        let colors = self.row_colors();
         div()
             .id(id)
             .flex()
@@ -350,8 +440,8 @@ impl Workspace {
             .justify_center()
             .size(px(ROW_HEIGHT))
             .rounded(px(TAB_RADIUS))
-            .hover(|style| style.bg(theme.element_hover))
-            .active(|style| style.bg(theme.element_active))
+            .hover(|style| style.bg(colors.hover))
+            .active(|style| style.bg(colors.active))
             .cursor_pointer()
             .child(
                 svg()
@@ -442,6 +532,7 @@ impl Workspace {
 
     fn small_plus(&self, id: &'static str) -> Stateful<gpui::Div> {
         let theme = &self.theme;
+        let colors = self.row_colors();
         div()
             .id(id)
             .flex()
@@ -451,7 +542,7 @@ impl Workspace {
             .size(px(CLOSE_BUTTON_SIZE))
             .rounded(px(6.0))
             .cursor_pointer()
-            .hover(|style| style.bg(theme.element_active))
+            .hover(|style| style.bg(colors.active))
             .child(
                 svg()
                     .path(assets::PLUS)
@@ -471,6 +562,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = &self.theme;
+        let colors = self.row_colors();
         let collapsed = project.collapsed;
         let in_project = |id: SessionId| ids.contains(&id);
         let state = project_state(
@@ -534,9 +626,9 @@ impl Workspace {
             .cursor_pointer()
             .group(PROJECT_GROUP)
             .text_color(theme.text)
-            .when(holds_focus, |row| row.bg(theme.element_selected))
+            .when(holds_focus, |row| row.bg(colors.selected))
             .when(!holds_focus, |row| {
-                row.hover(|style| style.bg(theme.element_hover))
+                row.hover(|style| style.bg(colors.hover))
             })
             .drag_over::<DraggedTab>(move |style, _, _, _| style.border_1().border_color(accent))
             .on_drop(on_drop)
@@ -697,6 +789,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let theme = &self.theme;
+        let colors = self.row_colors();
         let id = session.id;
         let title: SharedString = display_title(session).to_string().into();
         let dragged = DraggedTab {
@@ -748,13 +841,13 @@ impl Workspace {
             // The tab with the keyboard has its own background; tabs shown in
             // other panes keep the bright text, hidden ones are muted.
             .map(|tab| match state {
-                TabState::Focused => tab.bg(theme.element_selected).text_color(theme.text),
+                TabState::Focused => tab.bg(colors.selected).text_color(theme.text),
                 TabState::OnScreen => tab
                     .text_color(theme.text)
-                    .hover(|style| style.bg(theme.element_hover)),
+                    .hover(|style| style.bg(colors.hover)),
                 TabState::Hidden => tab
                     .text_color(theme.text_muted)
-                    .hover(|style| style.bg(theme.element_hover).text_color(theme.text)),
+                    .hover(|style| style.bg(colors.hover).text_color(theme.text)),
             })
             .on_click(
                 cx.listener(move |workspace, event: &ClickEvent, window, cx| {
@@ -802,7 +895,7 @@ impl Workspace {
                                 .rounded(px(6.0))
                                 .invisible()
                                 .group_hover(TAB_GROUP, |style| style.visible())
-                                .hover(|style| style.bg(theme.element_active))
+                                .hover(|style| style.bg(colors.active))
                                 .on_click(cx.listener(move |workspace, _, _, cx| {
                                     workspace.close(id, cx);
                                     cx.stop_propagation();
@@ -905,7 +998,7 @@ mod tests {
     fn tab_center(index: usize) -> gpui::Point<gpui::Pixels> {
         let height = tab_height(Settings::default().ui_font_size);
         let labels = 2.0 * (SECTION_HEIGHT + 2.0);
-        let y = TITLE_BAR_HEIGHT + labels + (height + 2.0) * index as f32 + height / 2.0;
+        let y = HEADER_HEIGHT + labels + (height + 2.0) * index as f32 + height / 2.0;
         point(px(60.0), px(y))
     }
 
@@ -916,15 +1009,10 @@ mod tests {
         wait_for_first_session(&workspace, cx);
         let first = workspace.read_with(cx, |workspace, cx| workspace.active_session(cx).unwrap());
 
-        // The button sits at the bottom left of the window.
-        let height = cx.update(|window, _| window.viewport_size().height);
-        click(
-            point(
-                px(8.0 + ROW_HEIGHT / 2.0),
-                height - px(8.0 + ROW_HEIGHT / 2.0),
-            ),
-            cx,
-        );
+        // The button sits at the bottom left of the sidebar.
+        let sidebar = cx.update(|window, cx| workspace.read(cx).sidebar_bounds(window));
+        let inset = px(BOTTOM_BAR_PADDING + ROW_HEIGHT / 2.0);
+        click(sidebar.bottom_left() + point(inset, -inset), cx);
         wait_until(&workspace, cx, |workspace, cx| {
             workspace.sessions.len() == 2 && screen_text(workspace, cx).contains("fake claude")
         });
@@ -1012,7 +1100,7 @@ mod tests {
         };
         let (last, above) = rows.split_last().unwrap();
         let above: f32 = above.iter().map(|row| height(row) + 2.0).sum();
-        point(px(60.0), px(TITLE_BAR_HEIGHT + above + height(last) / 2.0))
+        point(px(60.0), px(HEADER_HEIGHT + above + height(last) / 2.0))
     }
 
     /// Right-clicks, then clicks the first line of the menu.
@@ -1048,10 +1136,10 @@ mod tests {
             workspace.edit_groups(|groups| groups.add_project(folder.clone()), cx);
         });
         cx.update(|window, cx| window.draw(cx).clear());
-        let width = Settings::default().sidebar.width;
+        let sidebar = cx.update(|window, cx| workspace.read(cx).sidebar_bounds(window));
         let project_row = row_center(&[Label, Project]);
         let plus = point(
-            px(width - LIST_PADDING_X - TAB_PADDING_X - CLOSE_BUTTON_SIZE / 2.0),
+            sidebar.right() - px(LIST_PADDING_X + TAB_PADDING_X + CLOSE_BUTTON_SIZE / 2.0),
             project_row.y,
         );
         cx.simulate_mouse_move(plus, None, Modifiers::none());

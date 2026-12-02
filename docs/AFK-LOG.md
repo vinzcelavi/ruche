@@ -635,3 +635,12 @@
   there, it stays hidden and keeps its former width for the next time. A tab
   name being typed is kept. The strip above the terminals was already there
   for the traffic lights.
+- **Floating sidebar: done.** `src/surfaces.rs` (new), `src/app/sidebar.rs`,
+  `src/app/settings_panel.rs`, `src/app/sidebar_edge.rs`, `src/settings.rs`.
+  `sidebar.width` is the card's own width, so the fading texts did not change.
+  The card is the terminal's color one notch lighter (`Surfaces`), or darker
+  when the theme is already next to white (Vercel Light, One Light…). Hover
+  and selection colors that would not show on it give way to a veil of the
+  text's color (`RowColors`). The traffic lights are at (18, 18) in both
+  modes, and the list starts at 40 px. What depends on where the sidebar is
+  (gear, edge, panel, tests) asks `sidebar_bounds`. Looked at on screen.

@@ -55,7 +55,9 @@ fn window_options(theme: &Theme, cx: &App) -> WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Ruche".into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(9.0), px(9.0))),
+            // Inside the sidebar, floating or not: GPUI does not move them
+            // once the window is open.
+            traffic_light_position: Some(point(px(18.0), px(18.0))),
         }),
         window_background: window_background(theme),
         window_min_size: Some(size(px(480.0), px(320.0))),

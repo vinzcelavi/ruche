@@ -1241,6 +1241,7 @@ impl Render for Workspace {
             .as_ref()
             .map(|layout| self.render_layout(layout, &mut Vec::new(), cx));
         let theme = &self.theme;
+        let surfaces = self.surfaces();
         let sidebar = self
             .is_sidebar_shown()
             .then(|| self.render_sidebar(window, cx));
@@ -1291,7 +1292,7 @@ impl Render for Workspace {
             .flex_col()
             .flex_1()
             .h_full()
-            .bg(theme.terminal.background)
+            .bg(surfaces.terminal)
             .child(title_strip)
             .child(content);
 
@@ -1376,14 +1377,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &ActivateTab9, window, cx| {
                 workspace.activate_index(8, window, cx);
             }))
-            .bg(theme.background)
+            .when_some(surfaces.window, |root, color| root.bg(color))
             .text_color(theme.text)
             .font_family(self.settings.ui_font_family.clone())
             .text_size(px(self.settings.ui_font_size))
             .child(self.render_edge_drag_listener(cx))
             .children(sidebar)
             .child(main_area)
-            .children(self.render_sidebar_edge(cx))
+            .children(self.render_sidebar_edge(window, cx))
             .children(settings_panel)
             .children(self.render_edge_drag_cover())
     }

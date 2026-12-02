@@ -53,6 +53,8 @@ pub struct NewTab {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Sidebar {
     pub width: f32,
+    /// Whether it is a card detached from the window's edges.
+    pub floating: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -349,6 +351,7 @@ mod tests {
         assert_eq!(settings.new_tab.command, "claude");
         assert_eq!(settings.new_tab.cwd, "/Users/someone/code");
         assert_eq!(settings.sidebar.width, 220.0);
+        assert!(settings.sidebar.floating);
     }
 
     #[test]
