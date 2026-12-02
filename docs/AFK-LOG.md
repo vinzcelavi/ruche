@@ -681,3 +681,9 @@
     now hears only of the releases whose press it heard.
   - The bottom rule of the real Claude Code was measured on this session: as
     wide as the terminal (195 of 195 columns).
+- **`docs/STATUS-LINE-HISTORY.md`: blocked, half done.** The document holds the
+  patch and the commands to try it on a copy, then to apply it. The command
+  that copied the script to the scratchpad, patched it and ran it was refused
+  by the permission mode, so **the patch has never been run**: it was written
+  from a reading of the script, and only its line numbers were checked. Nothing
+  in `~/.claude` was written.
