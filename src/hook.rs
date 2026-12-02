@@ -20,6 +20,8 @@ pub struct HookPayload {
     pub claude_session_id: Option<String>,
     /// What a notification says.
     pub message: Option<String>,
+    /// Claude's working directory, which follows its `cd`s.
+    pub cwd: Option<String>,
 }
 
 /// Parses a hook's stdin. Anything unexpected (empty, not JSON, other
@@ -35,6 +37,7 @@ pub fn parse_payload(stdin: &str) -> HookPayload {
     HookPayload {
         claude_session_id: text("session_id"),
         message: text("message"),
+        cwd: text("cwd"),
     }
 }
 
@@ -62,6 +65,7 @@ pub fn request(event: &str, session: Option<&str>, stdin: &str) -> Option<Client
         event,
         claude_session_id: payload.claude_session_id,
         message: payload.message,
+        cwd: payload.cwd,
     })
 }
 
@@ -145,6 +149,7 @@ mod tests {
                 event: HookEvent::SessionStart,
                 claude_session_id: Some(CONVERSATION.to_string()),
                 message: None,
+                cwd: Some("/Users/someone/code".to_string()),
             })
         );
         assert_eq!(
@@ -154,6 +159,7 @@ mod tests {
                 event: HookEvent::Notification,
                 claude_session_id: Some(CONVERSATION.to_string()),
                 message: Some("Claude needs your permission to use Bash".to_string()),
+                cwd: Some("/Users/someone/code".to_string()),
             })
         );
         // The payload may be missing altogether; the event still counts.

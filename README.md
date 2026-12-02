@@ -43,7 +43,7 @@ understand each other.
 | `cmd-shift-]` / `cmd-shift-[`, `ctrl-tab` / `ctrl-shift-tab` | Next / previous tab |
 | `cmd-d` / `cmd-shift-d` | Split the focused pane right / down, with a new shell |
 | `cmd-alt-arrows` | Move the keyboard to the pane on that side |
-| `cmd-c` / `cmd-v` | Copy the selection / paste |
+| `cmd-c` / `cmd-v` | Copy the selection / paste. In a Claude tab, pasting an image hands it to Claude Code and shows a thumbnail for a few seconds |
 | `cmd-+` / `cmd--` / `cmd-0` | Bigger / smaller text (terminal and sidebar) / back to the settings' sizes. Not saved |
 | `cmd-k` | Clear the screen and the scrollback |
 | `cmd-q` | Quit the app; sessions keep running |
@@ -54,9 +54,15 @@ submitting, in Claude Code), `alt-left` / `alt-right` move by word,
 deletes the line.
 
 With the mouse: drag to select, double click for a word, triple click for a
-line; hold `shift` to select in a program that tracks the mouse. In the
+line; hold `shift` to select in a program that tracks the mouse. Drop files
+from the Finder to paste their paths (Claude Code turns an image's path into
+the image). In a Claude tab, hover an `[Image #N]` to see the picture, when it
+was pasted or dropped in Ruche. In the
 sidebar: click a tab to show it, double click to rename it, drag to reorder,
-`+` for a new Claude tab, the cross that appears on a hovered tab to close it. Drag the line between two panes to resize them.
+`+` for a new Claude tab, the cross that appears on a hovered tab to close it,
+right click on a Claude tab → **Add Folder to Claude…** to pick a folder that
+Ruche hands to Claude Code as `/add-dir <folder>` (Claude then asks to confirm;
+type it on an empty prompt, as the command is added to whatever is there). Drag the line between two panes to resize them.
 
 A tab closes when its shell ends (`exit`, `ctrl-d`). If the shell is killed
 instead, the tab stays, marked "exited", with Restart and Close.

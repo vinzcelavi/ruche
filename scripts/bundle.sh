@@ -67,4 +67,8 @@ plutil -lint "$app/Contents/Info.plist" >/dev/null
 # (notifications, permissions) on the machine that built it.
 codesign --force --sign - "$app"
 
+# The bundle is rebuilt in place, so its own date does not move; macOS keys
+# its icon cache on it and would keep showing the previous icon.
+touch "$app"
+
 echo "Built $app (version $version)"

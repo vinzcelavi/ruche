@@ -104,6 +104,10 @@ pub struct State {
     pub cwd: PathBuf,
     /// Claude Code's own session id, once its hooks reported it.
     pub claude_session_id: Option<String>,
+    /// Claude's working directory, as its hooks last reported it. It follows
+    /// Claude's `cd`s, which its process and the shell do not; shown in the
+    /// tab, while `cwd` stays the directory to resume the conversation from.
+    pub claude_cwd: Option<PathBuf>,
     /// What Claude is doing here, as told by its hooks.
     pub claude_state: Option<ClaudeState>,
     pub size: WindowSize,
@@ -206,6 +210,7 @@ impl Session {
                 name: None,
                 cwd,
                 claude_session_id: None,
+                claude_cwd: None,
                 claude_state: None,
                 size,
                 exited: None,
@@ -507,6 +512,7 @@ fn read_loop(shared: &Shared, listener: &Listener, mut reader: File, mut writer:
     let mut state = shared.state.lock().unwrap();
     state.exited = Some(status);
     state.claude_state = None;
+    state.claude_cwd = None;
     state.generation += 1;
     drop(state);
     shared.changed.notify_all();

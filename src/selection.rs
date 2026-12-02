@@ -1,6 +1,8 @@
 //! Text selection on the rows the client holds: which cells are selected and
 //! what text that is.
 
+use std::ops::Range;
+
 use crate::protocol::{Cell, Line, flags};
 
 /// Characters that end a word on double-click, besides whitespace.
@@ -130,6 +132,51 @@ impl Selection {
         }
         text
     }
+
+    /// The selection as it is drawn: each row's selected cells up to its
+    /// last character, rather than to the edge of the window. A blank row
+    /// inside the selection keeps one cell, so that the shape stays whole.
+    pub fn highlight_rows(&self, lines: &[Line], cols: usize) -> Vec<(usize, Range<usize>)> {
+        let (_, end) = self.range(lines, cols);
+        (0..lines.len())
+            .filter_map(|row| {
+                let columns = self.columns_on_row(row, lines, cols)?;
+                let text_end = lines[row]
+                    .cells
+                    .iter()
+                    .rposition(|cell| !cell.c.is_whitespace())
+                    .map_or(0, |last| last + 1);
+                let stop = columns.end.min(text_end);
+                if stop > columns.start {
+                    Some((row, columns.start..stop))
+                } else if row != end.row && columns.start < cols {
+                    Some((row, columns.start..columns.start + 1))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+}
+
+/// Which corners of a highlighted row are rounded: those that no row above
+/// or below covers, so that the rows draw one shape. Order: top left, top
+/// right, bottom right, bottom left.
+pub fn exposed_corners(
+    above: Option<&Range<usize>>,
+    row: &Range<usize>,
+    below: Option<&Range<usize>>,
+) -> [bool; 4] {
+    let covers = |other: Option<&Range<usize>>, column: usize| {
+        other.is_some_and(|other| other.contains(&column))
+    };
+    let (first, last) = (row.start, row.end.saturating_sub(1));
+    [
+        !covers(above, first),
+        !covers(above, last),
+        !covers(below, last),
+        !covers(below, first),
+    ]
 }
 
 fn is_word_cell(cell: Option<&Cell>) -> bool {
@@ -261,5 +308,55 @@ mod tests {
         );
         // The spacer belongs to the word of its wide character.
         assert_eq!(word_at(&wide, 1), (0, 2));
+    }
+
+    #[test]
+    fn highlights_stop_at_the_end_of_each_rows_text() {
+        let lines = [
+            line("first line"),
+            line("ab   "),
+            line(""),
+            line("last row here"),
+        ];
+        let selection = Selection {
+            anchor: CellPoint { row: 0, column: 6 },
+            head: CellPoint { row: 3, column: 3 },
+            granularity: Granularity::Cell,
+        };
+        assert_eq!(
+            selection.highlight_rows(&lines, 40),
+            [(0, 6..10), (1, 0..2), (2, 0..1), (3, 0..4)]
+        );
+        // Past the text of the last row, nothing is drawn there.
+        let past_the_end = Selection {
+            anchor: CellPoint { row: 0, column: 0 },
+            head: CellPoint { row: 1, column: 30 },
+            granularity: Granularity::Cell,
+        };
+        assert_eq!(
+            past_the_end.highlight_rows(&lines[..3], 40),
+            [(0, 0..10), (1, 0..2)]
+        );
+    }
+
+    #[test]
+    fn only_corners_no_neighbor_covers_are_rounded() {
+        // Alone: all four.
+        assert_eq!(exposed_corners(None, &(2..8), None), [true; 4]);
+        // Under a wider row: the top corners are covered.
+        assert_eq!(
+            exposed_corners(Some(&(0..10)), &(2..8), None),
+            [false, false, true, true]
+        );
+        // Over a shorter row: the bottom right corner is out of it.
+        assert_eq!(
+            exposed_corners(None, &(0..10), Some(&(0..4))),
+            [true, true, true, false]
+        );
+        // A row starting where the one above ends shares no corner with it.
+        assert_eq!(
+            exposed_corners(Some(&(0..3)), &(3..6), None),
+            [true, true, true, true]
+        );
     }
 }

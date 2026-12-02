@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use ruche::client::Connection;
 use ruche::daemon::{Daemon, DaemonConfig};
-use ruche::protocol::{ClaudeState, ClientMessage, Frame, ServerMessage, SessionId, SessionKind};
+use ruche::protocol::{
+    ClaudeState, ClientMessage, Frame, HookEvent, ServerMessage, SessionId, SessionKind,
+};
 use ruche::screen::Screen;
 
 /// A fresh state directory under `target/tmp`, short enough for a socket path.
@@ -650,6 +652,45 @@ fn a_killed_session_stays_and_can_be_restarted() {
 }
 
 #[test]
+fn add_dir_is_typed_only_where_claude_runs() {
+    let (daemon, config) = start("add-dir", "cat");
+    let id = create(&mut connect(&config), SessionKind::Claude);
+    let mut viewer = Viewer::attach(&config, id);
+    let error_for = |viewer: &mut Viewer, id: SessionId, path: &str| {
+        viewer.send(ClientMessage::AddDir {
+            id,
+            path: path.to_string(),
+        });
+        recv_until(&mut viewer.connection, |message| match message {
+            ServerMessage::Error { message } => Some(message),
+            _ => None,
+        })
+    };
+    // The fake command, standing for Claude, holds the terminal.
+    viewer.type_text("marker\n");
+    viewer.wait_for(|viewer| viewer.screen.text().matches("marker").count() == 2);
+    viewer.send(ClientMessage::AddDir {
+        id,
+        path: "/some dir".to_string(),
+    });
+    // `cat` echoes the typed line, then prints it back once submitted.
+    viewer.wait_for(|viewer| viewer.screen.text().matches("/add-dir /some dir").count() == 2);
+    let error = error_for(&mut viewer, id, "/a\n/b");
+    assert!(error.contains("unusable"), "{error}");
+
+    // Back to the bare shell: nothing is typed into it.
+    viewer.type_text("\u{4}");
+    viewer.type_text("echo idle-$((1+1))\n");
+    viewer.wait_for_text("idle-2");
+    let error = error_for(&mut viewer, id, "/tmp");
+    assert!(error.contains("not running"), "{error}");
+    let shell = create(&mut connect(&config), SessionKind::Shell);
+    let error = error_for(&mut viewer, shell, "/tmp");
+    assert!(error.contains("not running"), "{error}");
+    daemon.shutdown();
+}
+
+#[test]
 fn a_running_session_cannot_be_restarted() {
     let (daemon, config) = start("restart-running", "cat");
     let mut connection = connect(&config);
@@ -1288,5 +1329,61 @@ fn the_layout_is_kept_across_clients_and_daemons() {
     daemon.shutdown();
     let daemon = Daemon::start(config.clone()).unwrap();
     assert_eq!(get(&mut connect(&config)), Some(layout));
+    daemon.shutdown();
+}
+
+#[test]
+fn a_claude_tab_shows_the_directory_its_hooks_report() {
+    let (daemon, config) = start("claude-cwd", "cat");
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+    let launch = config.state_dir.display().to_string();
+    let hook = |connection: &mut Connection, event: HookEvent, cwd: Option<&str>| {
+        connection
+            .send(&ClientMessage::Hook {
+                id,
+                event,
+                claude_session_id: Some("abc".to_string()),
+                message: None,
+                cwd: cwd.map(str::to_string),
+            })
+            .unwrap();
+    };
+    let shown_cwd_is = |connection: &mut Connection, expected: &str| {
+        recv_until(connection, |message| match message {
+            ServerMessage::Sessions(sessions) if sessions[0].cwd == expected => Some(()),
+            _ => None,
+        })
+    };
+
+    // Claude did `cd`: the tab follows, the saved directory stays where the
+    // conversation can be resumed from.
+    hook(
+        &mut connection,
+        HookEvent::PostToolUse,
+        Some("/tmp/elsewhere"),
+    );
+    shown_cwd_is(&mut connection, "/tmp/elsewhere");
+    saved_sessions(&config, |sessions| {
+        sessions[0]["claude_session_id"] == "abc"
+    });
+    let saved = saved_sessions(&config, |_| true);
+    assert_eq!(saved[0]["cwd"], launch.as_str());
+    // A hook without a directory keeps the last one.
+    hook(&mut connection, HookEvent::Stop, None);
+    recv_until(&mut connection, |message| match message {
+        ServerMessage::Sessions(sessions) => {
+            assert_eq!(sessions[0].cwd, "/tmp/elsewhere");
+            Some(())
+        }
+        _ => None,
+    });
+    // Claude is gone: back to the shell's directory.
+    hook(
+        &mut connection,
+        HookEvent::SessionEnd,
+        Some("/tmp/elsewhere"),
+    );
+    shown_cwd_is(&mut connection, &launch);
     daemon.shutdown();
 }

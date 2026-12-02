@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Rgba, SharedString, Stateful, Window,
-    div, prelude::*, pulsating_between, px, svg,
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, HighlightStyle, MouseButton,
+    MouseDownEvent, Pixels, Point, Rgba, SharedString, Stateful, StyledText, TextRun, Window,
+    anchored, deferred, div, font, prelude::*, px, svg,
 };
 
 use super::assets;
@@ -43,36 +44,161 @@ enum TabState {
 /// button.
 const TAB_GROUP: &str = "tab";
 
-/// Diameter of the dot showing what Claude is doing in a tab.
-const STATUS_DOT_SIZE: f32 = 8.0;
+/// The folder line under a tab's title, in the terminal's monospace font,
+/// relative to the UI font size.
+const PATH_SCALE: f32 = 0.6875;
 
-/// The dot's color: the accent while Claude works, the warning color when
-/// it waits for the user, a muted one when it is done.
+/// Line height of a tab's title and folder lines, relative to their size.
+const LINE_HEIGHT: f32 = 1.35;
+
+/// Space above and below a tab's two lines.
+const TAB_PADDING_Y: f32 = 6.0;
+
+/// Sides: between the list and the panel's edges, and inside a tab.
+const LIST_PADDING_X: f32 = 8.0;
+const TAB_PADDING_X: f32 = 10.0;
+
+/// Between the status icon and the text.
+const ICON_GAP: f32 = 8.0;
+
+/// Width over which a text too long for its tab fades out.
+const FADE_WIDTH: f32 = 24.0;
+
+/// The close button, and the room it takes at the right of a hovered tab.
+const CLOSE_BUTTON_SIZE: f32 = 20.0;
+const CLOSE_ROOM: f32 = CLOSE_BUTTON_SIZE + 4.0;
+
+/// Glyphs Claude Code puts before its terminal title: a half circle turning
+/// while it works, a star when idle, `>` / `*` in a mode of its own. The
+/// sidebar draws its own status icon instead.
+const CLAUDE_TITLE_PREFIXES: [&str; 5] = ["◐ ", "◑ ", "✳ ", "> ", "* "];
+
+/// Height of a tab row for a UI font size: two lines and some room.
+pub(super) fn tab_height(ui_font_size: f32) -> f32 {
+    let lines = ui_font_size * (LABEL_SCALE + PATH_SCALE) * LINE_HEIGHT;
+    (lines + 2.0 * TAB_PADDING_Y).round()
+}
+
+/// The title to show: a Claude tab's title loses the glyph Claude Code
+/// prefixes it with.
+fn display_title(session: &SessionInfo) -> &str {
+    if session.kind != SessionKind::Claude {
+        return &session.title;
+    }
+    CLAUDE_TITLE_PREFIXES
+        .iter()
+        .find_map(|prefix| session.title.strip_prefix(prefix))
+        .unwrap_or(&session.title)
+}
+
+/// A directory as the folder line shows it: the home directory is `~`.
+fn short_path(cwd: &str, home: &str) -> String {
+    match cwd.strip_prefix(home) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+        _ => cwd.to_string(),
+    }
+}
+
+/// How much a glyph centered at `x` fades when the text has `available`
+/// width: nothing before the fade, fully gone at the edge.
+fn fade_at(x: f32, available: f32) -> f32 {
+    ((x - (available - FADE_WIDTH)) / FADE_WIDTH).clamp(0.0, 1.0)
+}
+
+/// `text` on one line, its end fading out when it is wider than
+/// `available`. The glyphs themselves fade, so the effect holds over the
+/// translucent backgrounds of the blurred themes.
+fn fading_text(
+    text: SharedString,
+    family: SharedString,
+    size: Pixels,
+    available: f32,
+    window: &mut Window,
+) -> StyledText {
+    let run = TextRun {
+        len: text.len(),
+        font: font(family),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let layout = window.text_system().layout_line(&text, size, &[run], None);
+    if f32::from(layout.width) <= available {
+        return StyledText::new(text);
+    }
+    let highlights: Vec<_> = text
+        .char_indices()
+        .filter_map(|(start, c)| {
+            let end = start + c.len_utf8();
+            let middle = f32::from(layout.x_for_index(start) + layout.x_for_index(end)) / 2.0;
+            let fade = fade_at(middle, available);
+            (fade > 0.0).then(|| {
+                let style = HighlightStyle {
+                    fade_out: Some(fade),
+                    ..HighlightStyle::default()
+                };
+                (start..end, style)
+            })
+        })
+        .collect();
+    StyledText::new(text).with_highlights(highlights)
+}
+
+/// The status color: Claude's pink while it works (the terminal's red, as
+/// Claude Code's own spinner shows in it), the warning color when it waits
+/// for the user, a muted one when it is done.
 fn status_color(theme: &Theme, state: ClaudeState) -> Rgba {
     match state {
-        ClaudeState::Working => theme.text_accent,
+        ClaudeState::Working => theme.terminal.ansi[1],
         ClaudeState::Waiting => theme.warning,
         ClaudeState::Done => theme.icon_muted,
     }
 }
 
-/// The dot itself; it breathes while Claude works.
-fn status_dot(theme: &Theme, id: SessionId, state: ClaudeState) -> AnyElement {
-    let dot = div()
+/// Claude Code's own "thinking" animation: a star that grows from a dot and
+/// shrinks back.
+const SPINNER_FRAMES: [&str; 6] = ["·", "✢", "✳", "✶", "✻", "✽"];
+
+/// One way and back, the two ends held for two steps each.
+const SPINNER_STEPS: usize = SPINNER_FRAMES.len() * 2;
+
+/// Duration of a whole cycle, as in Claude Code.
+const SPINNER_CYCLE: Duration = Duration::from_millis(2000);
+
+/// Room kept for the star, whose frames differ in width, so that the title
+/// beside it does not move.
+const SPINNER_WIDTH: f32 = 14.0;
+
+/// The frame to show at `progress` (0 to 1) of a cycle.
+fn spinner_frame(progress: f32) -> &'static str {
+    let step = ((progress.clamp(0.0, 1.0) * SPINNER_STEPS as f32) as usize).min(SPINNER_STEPS - 1);
+    let last = SPINNER_FRAMES.len() - 1;
+    SPINNER_FRAMES[if step <= last {
+        step
+    } else {
+        SPINNER_STEPS - 1 - step
+    }]
+}
+
+/// The icon at the left of a Claude tab: the animated star while Claude
+/// works, a still one otherwise, in the warning color when it waits for the
+/// user.
+fn status_icon(theme: &Theme, id: SessionId, state: Option<ClaudeState>) -> AnyElement {
+    let slot = div()
+        .flex()
         .flex_none()
-        .ml(px(6.0))
-        .size(px(STATUS_DOT_SIZE))
-        .rounded_full()
-        .bg(status_color(theme, state));
-    if state != ClaudeState::Working {
-        return dot.into_any_element();
+        .items_center()
+        .justify_center()
+        .w(px(SPINNER_WIDTH))
+        .text_color(state.map_or(theme.icon_muted, |state| status_color(theme, state)));
+    if state != Some(ClaudeState::Working) {
+        return slot.child("✳").into_any_element();
     }
-    dot.with_animation(
+    slot.with_animation(
         ("working", id as usize),
-        Animation::new(Duration::from_millis(1600))
-            .repeat()
-            .with_easing(pulsating_between(0.35, 1.0)),
-        |dot, opacity| dot.opacity(opacity),
+        Animation::new(SPINNER_CYCLE).repeat(),
+        |spinner, progress| spinner.child(spinner_frame(progress)),
     )
     .into_any_element()
 }
@@ -107,7 +233,11 @@ impl Render for DraggedTab {
 }
 
 impl Workspace {
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    pub(super) fn render_sidebar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
         let theme = &self.theme;
         let active = self.active_session(cx);
         let tabs = div()
@@ -116,7 +246,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .px(px(8.0))
+            .px(px(LIST_PADDING_X))
             .overflow_y_scroll()
             // Dropped below the last tab: goes to the end.
             .on_drop(cx.listener(|workspace, dragged: &DraggedTab, _, cx| {
@@ -130,7 +260,7 @@ impl Workspace {
                 } else {
                     TabState::Hidden
                 };
-                self.render_tab(index, session, state, cx)
+                self.render_tab(index, session, state, window, cx)
             }));
         let new_tab = div()
             .id("new-tab")
@@ -172,6 +302,51 @@ impl Workspace {
             .text_size(px(self.settings.ui_font_size * LABEL_SCALE))
             .child(tabs)
             .child(bottom_bar)
+            .children(
+                self.tab_menu
+                    .map(|(id, position)| self.render_tab_menu(id, position, cx)),
+            )
+    }
+
+    /// The menu a right click on a Claude tab opens. A click anywhere else
+    /// closes it.
+    fn render_tab_menu(
+        &self,
+        id: SessionId,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let add_folder = div()
+            .id("add-folder")
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.element_hover))
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                workspace.tab_menu = None;
+                workspace.add_folder(id, window, cx);
+                cx.notify();
+            }))
+            .child("Add Folder to Claude…");
+        let menu = div()
+            .id("tab-menu")
+            .occlude()
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_md()
+            .text_color(theme.text)
+            .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
+                workspace.tab_menu = None;
+                cx.notify();
+            }))
+            .child(add_folder);
+        deferred(anchored().position(position).child(menu)).with_priority(1)
     }
 
     fn render_tab(
@@ -179,14 +354,16 @@ impl Workspace {
         index: usize,
         session: &SessionInfo,
         state: TabState,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let theme = &self.theme;
         let id = session.id;
+        let title: SharedString = display_title(session).to_string().into();
         let dragged = DraggedTab {
             id,
             index,
-            title: session.title.clone().into(),
+            title: title.clone(),
             text_color: theme.text,
             background: theme.element_selected,
             border: theme.border,
@@ -210,14 +387,24 @@ impl Workspace {
                 workspace.move_tab(dragged.id, index, cx);
                 cx.stop_propagation();
             }))
+            .relative()
             .flex()
             .flex_none()
             .items_center()
-            .h(px(ROW_HEIGHT))
-            .px(px(10.0))
+            .gap(px(ICON_GAP))
+            .h(px(tab_height(self.settings.ui_font_size)))
+            .px(px(TAB_PADDING_X))
             .rounded(px(TAB_RADIUS))
             .cursor_pointer()
             .group(TAB_GROUP)
+            .on_hover(cx.listener(move |workspace, hovered: &bool, _, cx| {
+                if *hovered {
+                    workspace.hovered_tab = Some(id);
+                } else if workspace.hovered_tab == Some(id) {
+                    workspace.hovered_tab = None;
+                }
+                cx.notify();
+            }))
             // The tab with the keyboard has its own background; tabs shown in
             // other panes keep the bright text, hidden ones are muted.
             .map(|tab| match state {
@@ -238,61 +425,127 @@ impl Workspace {
                     }
                 }),
             )
-            .map(|tab| match &self.renaming {
-                Some((renamed, editor)) if *renamed == id => tab.child(editor.clone()),
-                _ => tab.child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(session.title.clone()),
-                ),
-            })
-            .children(
-                session
-                    .claude_state
-                    .map(|state| status_dot(theme, id, state)),
+            // Claude Code can be handed more folders while it runs.
+            .when(
+                session.kind == SessionKind::Claude && session.exited.is_none(),
+                |tab| {
+                    tab.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
+                            workspace.tab_menu = Some((id, event.position));
+                            cx.notify();
+                            cx.stop_propagation();
+                        }),
+                    )
+                },
             )
-            // A session whose process is gone says so.
-            .when(session.exited.is_some(), |tab| {
-                tab.child(
-                    div()
-                        .flex_none()
-                        .pl(px(6.0))
-                        .italic()
-                        .text_color(theme.text_muted)
-                        .child("exited"),
-                )
+            .child(match session.kind {
+                SessionKind::Claude => status_icon(theme, id, session.claude_state),
+                SessionKind::Shell => div().flex_none().w(px(SPINNER_WIDTH)).into_any_element(),
             })
-            // Shown while the row is hovered; closing asks first when
-            // something still runs in the tab.
+            .child(self.render_tab_text(session, title, renaming, window))
+            // Shown while the row is hovered, over the end of the text;
+            // closing asks first when something still runs in the tab.
             .when(!renaming, |tab| {
                 tab.child(
                     div()
                         .id(("close-tab", id as usize))
+                        .absolute()
+                        .right(px(TAB_PADDING_X - 4.0))
+                        .top_0()
+                        .bottom_0()
                         .flex()
-                        .flex_none()
                         .items_center()
-                        .justify_center()
-                        .ml(px(4.0))
-                        .size(px(20.0))
-                        .rounded(px(6.0))
-                        .invisible()
-                        .group_hover(TAB_GROUP, |style| style.visible())
-                        .hover(|style| style.bg(theme.element_active))
-                        .on_click(cx.listener(move |workspace, _, _, cx| {
-                            workspace.close(id, cx);
-                            cx.stop_propagation();
-                        }))
                         .child(
-                            svg()
-                                .path(assets::CLOSE)
-                                .size(px(CLOSE_ICON_SIZE))
-                                .text_color(theme.text_muted),
+                            div()
+                                .id(("close-tab-button", id as usize))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(CLOSE_BUTTON_SIZE))
+                                .rounded(px(6.0))
+                                .invisible()
+                                .group_hover(TAB_GROUP, |style| style.visible())
+                                .hover(|style| style.bg(theme.element_active))
+                                .on_click(cx.listener(move |workspace, _, _, cx| {
+                                    workspace.close(id, cx);
+                                    cx.stop_propagation();
+                                }))
+                                .child(
+                                    svg()
+                                        .path(assets::CLOSE)
+                                        .size(px(CLOSE_ICON_SIZE))
+                                        .text_color(theme.text_muted),
+                                ),
                         ),
                 )
             })
+    }
+
+    /// A tab's title, or its editor while it is renamed, over the folder;
+    /// both fade out when too long, before the close button of a hovered
+    /// tab.
+    fn render_tab_text(
+        &self,
+        session: &SessionInfo,
+        title: SharedString,
+        renaming: bool,
+        window: &mut Window,
+    ) -> gpui::Div {
+        let theme = &self.theme;
+        let family = self.settings.ui_font_family.clone();
+        let title_size = self.settings.ui_font_size * LABEL_SCALE;
+        let path_size = self.settings.ui_font_size * PATH_SCALE;
+        let mut available = self.settings.sidebar.width
+            - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
+            - SPINNER_WIDTH
+            - ICON_GAP;
+        if self.hovered_tab == Some(session.id) {
+            available -= CLOSE_ROOM;
+        }
+        let home = crate::paths::home_dir().display().to_string();
+        let mut path = short_path(&session.cwd, &home);
+        // A session whose process is gone says so.
+        if session.exited.is_some() {
+            path = format!("exited · {path}");
+        }
+        let line = |size: f32| {
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(size))
+                .line_height(px(size * LINE_HEIGHT))
+        };
+        let title_line = match &self.renaming {
+            Some((_, editor)) if renaming => line(title_size).child(editor.clone()),
+            _ => line(title_size).child(fading_text(
+                title,
+                family.clone().into(),
+                px(title_size),
+                available,
+                window,
+            )),
+        };
+        let mono = self.settings.buffer_font_family.clone();
+        let path_line = line(path_size)
+            .font_family(mono.clone())
+            .text_color(theme.text_muted)
+            .when(session.exited.is_some(), |line| line.italic())
+            .child(fading_text(
+                path.into(),
+                mono.into(),
+                px(path_size),
+                available,
+                window,
+            ));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .child(title_line)
+            .child(path_line)
     }
 }
 
@@ -302,6 +555,7 @@ mod tests {
 
     use super::*;
     use crate::app::workspace::test_support::*;
+    use crate::settings::Settings;
 
     fn click(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
         cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
@@ -310,7 +564,8 @@ mod tests {
 
     /// The middle of the `index`th tab row.
     fn tab_center(index: usize) -> gpui::Point<gpui::Pixels> {
-        let y = TITLE_BAR_HEIGHT + (ROW_HEIGHT + 2.0) * index as f32 + ROW_HEIGHT / 2.0;
+        let height = tab_height(Settings::default().ui_font_size);
+        let y = TITLE_BAR_HEIGHT + (height + 2.0) * index as f32 + height / 2.0;
         point(px(60.0), px(y))
     }
 
@@ -359,6 +614,37 @@ mod tests {
             workspace.active_session(cx) == Some(second)
                 && screen_text(workspace, cx).contains("only-second-2")
         });
+        daemon.shutdown();
+    }
+
+    fn right_click(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn right_clicking_a_claude_tab_opens_its_menu(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("tab-menu");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let first = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        let menu = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.tab_menu.map(|(id, _)| id))
+        };
+
+        right_click(tab_center(0), cx);
+        assert_eq!(menu(cx), Some(first));
+        // A click elsewhere closes it.
+        cx.update(|window, cx| window.draw(cx).clear());
+        click(point(px(400.0), px(300.0)), cx);
+        assert_eq!(menu(cx), None);
+
+        // A plain shell has nothing to add folders to.
+        cx.simulate_keystrokes("cmd-shift-t");
+        wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
+        cx.update(|window, cx| window.draw(cx).clear());
+        right_click(tab_center(1), cx);
+        assert_eq!(menu(cx), None);
         daemon.shutdown();
     }
 
@@ -484,14 +770,79 @@ mod tests {
         let theme = Theme::builtin(Theme::DEFAULT).unwrap();
         assert_eq!(
             status_color(&theme, ClaudeState::Working),
-            theme.text_accent
+            theme.terminal.ansi[1]
         );
         assert_eq!(status_color(&theme, ClaudeState::Waiting), theme.warning);
         assert_eq!(status_color(&theme, ClaudeState::Done), theme.icon_muted);
         // Three states the eye can tell apart.
-        assert_ne!(theme.text_accent, theme.warning);
+        assert_ne!(theme.terminal.ansi[1], theme.warning);
         assert_ne!(theme.warning, theme.icon_muted);
-        assert_ne!(theme.text_accent, theme.icon_muted);
+        assert_ne!(theme.terminal.ansi[1], theme.icon_muted);
+    }
+
+    fn info(kind: SessionKind, title: &str) -> SessionInfo {
+        SessionInfo {
+            id: 1,
+            kind,
+            title: title.to_string(),
+            cwd: "/".to_string(),
+            exited: None,
+            claude_state: None,
+        }
+    }
+
+    #[test]
+    fn claude_tabs_lose_the_glyph_of_claudes_title() {
+        fn shown(kind: SessionKind, title: &str) -> String {
+            display_title(&info(kind, title)).to_string()
+        }
+        for prefix in CLAUDE_TITLE_PREFIXES {
+            assert_eq!(
+                shown(SessionKind::Claude, &format!("{prefix}Fix it")),
+                "Fix it"
+            );
+        }
+        assert_eq!(shown(SessionKind::Claude, "Plain"), "Plain");
+        // Only the first glyph, and only in Claude tabs.
+        assert_eq!(shown(SessionKind::Claude, "✳ * notes"), "* notes");
+        assert_eq!(shown(SessionKind::Shell, "> prompt"), "> prompt");
+    }
+
+    #[test]
+    fn the_home_directory_is_a_tilde() {
+        assert_eq!(short_path("/Users/me", "/Users/me"), "~");
+        assert_eq!(
+            short_path("/Users/me/code/ruche", "/Users/me"),
+            "~/code/ruche"
+        );
+        assert_eq!(
+            short_path("/Users/meg/code", "/Users/me"),
+            "/Users/meg/code"
+        );
+        assert_eq!(short_path("/tmp", "/Users/me"), "/tmp");
+    }
+
+    #[test]
+    fn text_fades_over_the_last_pixels() {
+        assert_eq!(fade_at(0.0, 100.0), 0.0);
+        assert_eq!(fade_at(100.0 - FADE_WIDTH, 100.0), 0.0);
+        assert_eq!(fade_at(100.0 - FADE_WIDTH / 2.0, 100.0), 0.5);
+        assert_eq!(fade_at(100.0, 100.0), 1.0);
+        assert_eq!(fade_at(140.0, 100.0), 1.0);
+    }
+
+    #[test]
+    fn the_spinner_grows_then_shrinks() {
+        let cycle: Vec<&str> = (0..SPINNER_STEPS)
+            .map(|step| spinner_frame((step as f32 + 0.5) / SPINNER_STEPS as f32))
+            .collect();
+        assert_eq!(
+            cycle,
+            ["·", "✢", "✳", "✶", "✻", "✽", "✽", "✻", "✶", "✳", "✢", "·"]
+        );
+        assert_eq!(spinner_frame(0.0), "·");
+        assert_eq!(spinner_frame(1.0), "·");
+        assert_eq!(spinner_frame(7.5), "·");
     }
 
     #[gpui::test]
@@ -520,6 +871,7 @@ mod tests {
                     event,
                     claude_session_id: None,
                     message: None,
+                    cwd: None,
                 };
                 workspace.send(hook, cx);
             });

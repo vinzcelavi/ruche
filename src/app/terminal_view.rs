@@ -1,20 +1,26 @@
 //! Draws one session's screen as a grid of cells.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ContentMask, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, Font, FontStyle, FontWeight, KeyDownEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, SharedString,
-    StrikethroughStyle, TextRun, UTF16Selection, UnderlineStyle, Window, actions, canvas, div,
-    fill, font, outline, point, prelude::*, px, size,
+    App, Bounds, ContentMask, Context, Corner, Corners, ElementInputHandler, EntityInputHandler,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, FontStyle, FontWeight, KeyDownEvent,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
+    SharedString, StrikethroughStyle, TextRun, UTF16Selection, UnderlineStyle, Window, actions,
+    anchored, canvas, deferred, div, fill, font, outline, point, prelude::*, px, size,
 };
 
+use super::image_tags::{ImageTags, tags_in};
 use crate::keys::{encode_keystroke, encode_paste};
 use crate::mouse::{Button, MouseAction, MouseModifiers, encode_mouse, reports_mouse};
 use crate::protocol::{ClientMessage, Cursor, CursorShape, Frame, Line, SessionId};
 use crate::screen::Screen;
-use crate::selection::{CellPoint, Granularity, Selection};
+use crate::selection::{CellPoint, Granularity, Selection, exposed_corners};
 use crate::settings::Settings;
 use crate::spans::{TextSpan, TextStyle, layout_line};
 use crate::theme::{TerminalColors, Theme};
@@ -28,6 +34,35 @@ pub const KEY_CONTEXT: &str = "Terminal";
 pub enum TerminalEvent {
     /// Send this to the daemon.
     Request(ClientMessage),
+}
+
+/// How long the thumbnail of a pasted image stays, unless the prompt is sent
+/// first.
+const IMAGE_PREVIEW_DURATION: Duration = Duration::from_secs(6);
+
+/// Largest size of that thumbnail.
+const IMAGE_PREVIEW_WIDTH: f32 = 96.0;
+const IMAGE_PREVIEW_HEIGHT: f32 = 70.0;
+
+/// Largest size of the picture shown on hovering an `[Image #N]`.
+const HOVER_PREVIEW_WIDTH: f32 = 360.0;
+const HOVER_PREVIEW_HEIGHT: f32 = 260.0;
+
+/// ctrl-v: what makes Claude Code read an image from the clipboard itself.
+const CONTROL_V: u8 = 0x16;
+
+/// `path` as one shell word: a backslash before anything but letters,
+/// digits and the punctuation paths are made of, as the macOS Terminal
+/// does on a drop.
+fn escape_path(path: &str) -> String {
+    let mut escaped = String::with_capacity(path.len());
+    for c in path.chars() {
+        if !(c.is_alphanumeric() || "_-./+@%,:=^~".contains(c)) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
 }
 
 /// Space between the grid and the edges of the terminal area.
@@ -94,6 +129,22 @@ pub struct TerminalView {
     reported_cell: Option<CellPoint>,
     /// Wheel movement not yet turned into whole lines.
     scroll_remainder: f32,
+    /// Whether the program here takes images from the clipboard (Claude
+    /// Code does; a shell does not).
+    accepts_images: bool,
+    /// The image just pasted, shown as a thumbnail for a moment.
+    pasted_image: Option<gpui::ImageSource>,
+    /// Which picture each `[Image #N]` of this session stands for; kept by
+    /// the workspace, so that it outlives the view.
+    image_tags: Rc<RefCell<ImageTags>>,
+    /// The `[Image #N]` under the pointer whose picture Ruche knows, and where
+    /// its tag starts, in window coordinates.
+    hovered_image: Option<(u32, gpui::Point<Pixels>)>,
+    /// Reads the file a Finder copy put on the pasteboard; tests replace it,
+    /// so as not to depend on the real pasteboard.
+    copied_file: fn() -> Option<PathBuf>,
+    /// Takes the thumbnail away after a while.
+    preview_task: gpui::Task<()>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -120,6 +171,16 @@ impl TerminalView {
             drag_origin: None,
             reported_cell: None,
             scroll_remainder: 0.0,
+            accepts_images: false,
+            pasted_image: None,
+            image_tags: Rc::default(),
+            hovered_image: None,
+            copied_file: if cfg!(test) {
+                || None
+            } else {
+                super::pasteboard::copied_file
+            },
+            preview_task: gpui::Task::ready(()),
         }
     }
 
@@ -131,6 +192,27 @@ impl TerminalView {
         self.font_size = px(settings.buffer_font_size);
         self.option_as_meta = settings.terminal.option_as_meta;
         cx.notify();
+    }
+
+    /// Tells the view whether its program reads images from the clipboard,
+    /// which is what `cmd-v` on an image relies on.
+    pub fn set_accepts_images(&mut self, accepts_images: bool) {
+        self.accepts_images = accepts_images;
+    }
+
+    /// Hands the view its session's image tags.
+    pub fn set_image_tags(&mut self, image_tags: Rc<RefCell<ImageTags>>) {
+        self.image_tags = image_tags;
+    }
+
+    /// The visible rows as text, one character per cell, so that a column
+    /// is a character index.
+    fn rows(&self) -> Vec<String> {
+        self.screen
+            .lines
+            .iter()
+            .map(|line| line.cells.iter().map(|cell| cell.c).collect())
+            .collect()
     }
 
     /// Columns and rows last announced to the daemon.
@@ -150,6 +232,12 @@ impl TerminalView {
             self.drag_origin = None;
         }
         self.screen.apply(frame);
+        if self.image_tags.borrow().is_waiting() {
+            let rows = self.rows();
+            self.image_tags
+                .borrow_mut()
+                .observe(rows.iter().map(String::as_str), Instant::now());
+        }
         cx.notify();
     }
 
@@ -191,6 +279,37 @@ impl TerminalView {
                 self.screen.cols,
             ),
         })
+    }
+
+    /// Shows the picture of the `[Image #N]` under the pointer, when Ruche
+    /// knows it; nothing while a button is held.
+    fn hover_image(
+        &mut self,
+        position: gpui::Point<Pixels>,
+        pressed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let hovered = self
+            .layout
+            .filter(|(bounds, _)| !pressed && bounds.contains(&position))
+            .and_then(|(bounds, metrics)| {
+                let cell = self.cell_at(position)?;
+                let line = self.screen.lines.get(cell.row)?;
+                let row: String = line.cells.iter().map(|cell| cell.c).collect();
+                let (columns, number) = tags_in(&row)
+                    .into_iter()
+                    .find(|(columns, _)| columns.contains(&cell.column))?;
+                self.image_tags.borrow().image(number)?;
+                let start = point(
+                    bounds.origin.x + metrics.width * columns.start as f32,
+                    bounds.origin.y + metrics.height * cell.row as f32,
+                );
+                Some((number, start))
+            });
+        if hovered != self.hovered_image {
+            self.hovered_image = hovered;
+            cx.notify();
+        }
     }
 
     /// Whether mouse events go to the program rather than to the selection.
@@ -247,6 +366,7 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.hover_image(event.position, event.pressed_button.is_some(), cx);
         let Some(cell) = self.cell_at(event.position) else {
             return;
         };
@@ -382,6 +502,10 @@ impl TerminalView {
         if self.marked_text.is_some() {
             return;
         }
+        // Sending the prompt ends the preview of what was pasted in it.
+        if event.keystroke.key == "enter" && self.pasted_image.take().is_some() {
+            cx.notify();
+        }
         let encoded = encode_keystroke(&event.keystroke, &self.screen.mode, self.option_as_meta);
         if let Some(bytes) = encoded {
             self.input(bytes, cx);
@@ -391,12 +515,94 @@ impl TerminalView {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-        if !text.is_empty() {
+        if let Some(text) = item.text().filter(|text| !text.is_empty()) {
+            // A file copied in the Finder comes as its name; Claude Code
+            // finds the file itself, and the thumbnail shows it here.
+            let image_file = (self.copied_file)()
+                .filter(|path| self.accepts_images && super::pasteboard::is_image(path));
+            if let Some(path) = image_file {
+                self.hand_over(path.into(), cx);
+            }
             self.input(encode_paste(&text, self.screen.mode.bracketed_paste), cx);
+            return;
         }
+        let image = item.into_entries().find_map(|entry| match entry {
+            gpui::ClipboardEntry::Image(image) => Some(image),
+            gpui::ClipboardEntry::String(_) => None,
+        });
+        if let Some(image) = image.filter(|_| self.accepts_images) {
+            self.paste_image(image, cx);
+        }
+    }
+
+    /// Files dropped from the Finder: their paths are pasted, escaped for a
+    /// shell, as other terminals do. Claude Code turns an image's path into
+    /// the image, and the thumbnail shows the first one.
+    fn drop_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let mut text = String::new();
+        for path in paths {
+            text.push_str(&escape_path(&path.to_string_lossy()));
+            text.push(' ');
+        }
+        if text.is_empty() {
+            return;
+        }
+        if self.accepts_images {
+            // In order: Claude numbers them as it reads the paths. The
+            // thumbnail shows the first.
+            let images: Vec<&PathBuf> = paths
+                .iter()
+                .filter(|path| super::pasteboard::is_image(path))
+                .collect();
+            for path in &images {
+                self.tag_image((*path).clone().into());
+            }
+            if let Some(first) = images.first() {
+                self.show_preview((*first).clone().into(), cx);
+            }
+        }
+        self.input(encode_paste(&text, self.screen.mode.bracketed_paste), cx);
+    }
+
+    /// An image cannot travel through a terminal. The program is told to
+    /// fetch it from the clipboard itself (ctrl-v), and a thumbnail shows
+    /// the user what went in.
+    fn paste_image(&mut self, image: gpui::Image, cx: &mut Context<Self>) {
+        self.input(vec![CONTROL_V], cx);
+        self.hand_over(Arc::new(image).into(), cx);
+    }
+
+    /// An image went to Claude: its thumbnail shows for a moment, and the
+    /// `[Image #N]` Claude writes for it will show it on hover.
+    fn hand_over(&mut self, image: gpui::ImageSource, cx: &mut Context<Self>) {
+        self.tag_image(image.clone());
+        self.show_preview(image, cx);
+    }
+
+    /// Waits for the `[Image #N]` Claude will write for `image`.
+    fn tag_image(&mut self, image: gpui::ImageSource) {
+        let rows = self.rows();
+        self.image_tags.borrow_mut().handed_over(
+            image,
+            rows.iter().map(String::as_str),
+            Instant::now(),
+        );
+    }
+
+    /// Shows the thumbnail of what was just pasted, for a moment.
+    fn show_preview(&mut self, image: gpui::ImageSource, cx: &mut Context<Self>) {
+        self.pasted_image = Some(image);
+        self.preview_task = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(IMAGE_PREVIEW_DURATION).await;
+            let _ = view.update(cx, |view, cx| {
+                view.pasted_image = None;
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     fn clear(&mut self, _: &Clear, _: &mut Window, cx: &mut Context<Self>) {
@@ -526,7 +732,58 @@ impl Render for TerminalView {
         };
         let view = cx.entity();
         let focus_handle = self.focus_handle.clone();
-        div()
+        // The thumbnail of a pasted image, in the bottom right corner.
+        let preview = self.pasted_image.clone().map(|image| {
+            div()
+                .absolute()
+                .bottom(px(PADDING * 2.0))
+                .right(px(PADDING * 2.0))
+                .p(px(4.0))
+                .rounded(px(10.0))
+                .bg(self.colors.background)
+                .border_1()
+                .border_color(self.colors.dim_foreground)
+                .shadow_lg()
+                .child(
+                    gpui::img(image)
+                        .max_w(px(IMAGE_PREVIEW_WIDTH))
+                        .max_h(px(IMAGE_PREVIEW_HEIGHT))
+                        .rounded(px(6.0))
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+        });
+        // The picture of the `[Image #N]` under the pointer, just above it.
+        let hovered = self.hovered_image.and_then(|(number, start)| {
+            let image = self.image_tags.borrow().image(number)?.clone();
+            let popup = div()
+                .p(px(4.0))
+                .rounded(px(10.0))
+                .bg(self.colors.background)
+                .border_1()
+                .border_color(self.colors.dim_foreground)
+                .shadow_lg()
+                .child(
+                    gpui::img(image)
+                        .max_w(px(HOVER_PREVIEW_WIDTH))
+                        .max_h(px(HOVER_PREVIEW_HEIGHT))
+                        .rounded(px(6.0))
+                        .object_fit(gpui::ObjectFit::Contain),
+                );
+            Some(deferred(
+                anchored()
+                    .position(start - point(px(0.0), px(4.0)))
+                    .anchor(Corner::BottomLeft)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(popup),
+            ))
+        });
+        let grid_area = div()
+            .id("terminal-grid")
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                if !*hovered && view.hovered_image.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .size_full()
             .p(px(PADDING))
             .key_context(KEY_CONTEXT)
@@ -544,6 +801,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::clear))
+            .on_drop(cx.listener(|view, files: &ExternalPaths, _, cx| {
+                view.drop_files(files.paths(), cx);
+            }))
             .child(
                 canvas(
                     {
@@ -563,9 +823,18 @@ impl Render for TerminalView {
                     },
                 )
                 .size_full(),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(grid_area)
+            .children(preview)
+            .children(hovered)
     }
 }
+
+/// Radius of the selection's outer corners.
+const SELECTION_RADIUS: Pixels = px(4.0);
 
 /// Everything one paint needs, detached from the view.
 struct Grid {
@@ -595,6 +864,10 @@ impl Grid {
             )
         };
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let highlights = self
+                .selection
+                .map(|selection| selection.highlight_rows(&self.lines, self.cols))
+                .unwrap_or_default();
             for (row, line) in self.lines.iter().enumerate() {
                 let (backgrounds, texts) = layout_line(line, &self.colors);
                 for span in backgrounds {
@@ -604,15 +877,36 @@ impl Grid {
                         span.color,
                     ));
                 }
-                let selected = self
-                    .selection
-                    .and_then(|selection| selection.columns_on_row(row, &self.lines, self.cols));
-                if let Some(columns) = selected {
+                if let Some(index) = highlights.iter().position(|(other, _)| *other == row) {
+                    // Neighbors only count when they are the adjacent rows.
+                    let neighbor = |index: Option<usize>, expected: usize| {
+                        index
+                            .and_then(|index| highlights.get(index))
+                            .filter(|(other, _)| *other == expected)
+                            .map(|(_, columns)| columns)
+                    };
+                    let columns = &highlights[index].1;
+                    let above = neighbor(index.checked_sub(1), row.wrapping_sub(1));
+                    let below = neighbor(Some(index + 1), row + 1);
+                    let [top_left, top_right, bottom_right, bottom_left] =
+                        exposed_corners(above, columns, below)
+                            .map(|rounded| if rounded { SELECTION_RADIUS } else { px(0.0) });
                     let width = metrics.width * columns.len() as f32;
-                    window.paint_quad(fill(
-                        Bounds::new(cell_origin(row, columns.start), size(width, metrics.height)),
-                        self.colors.selection,
-                    ));
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                cell_origin(row, columns.start),
+                                size(width, metrics.height),
+                            ),
+                            self.colors.selection,
+                        )
+                        .corner_radii(Corners {
+                            top_left,
+                            top_right,
+                            bottom_right,
+                            bottom_left,
+                        }),
+                    );
                 }
                 for span in &texts {
                     self.paint_text(span, cell_origin(row, span.column), metrics, window, cx);
@@ -1126,6 +1420,200 @@ mod tests {
         cx.simulate_mouse_up(to, MouseButton::Left, shift);
         assert_eq!(selected_text(&view, cx).as_deref(), Some("hello"));
         assert!(requests.borrow().is_empty());
+    }
+
+    /// A 1x1 PNG.
+    fn tiny_png() -> gpui::Image {
+        let bytes: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99,
+            0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec())
+    }
+
+    #[gpui::test]
+    fn pasting_an_image_tells_claude_to_fetch_it_and_shows_a_thumbnail(cx: &mut TestAppContext) {
+        let (view, requests, cx) = focused_view(cx);
+        requests.take();
+        let has_preview = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| view.pasted_image.is_some())
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&tiny_png()));
+
+        // In a plain shell an image paste does nothing.
+        cx.simulate_keystrokes("cmd-v");
+        assert!(requests.borrow().is_empty());
+        assert!(!has_preview(cx));
+
+        // In a Claude tab: ctrl-v goes to the program, the thumbnail shows.
+        view.update(cx, |view, _| view.set_accepts_images(true));
+        cx.simulate_keystrokes("cmd-v");
+        assert_eq!(
+            requests.take(),
+            [ClientMessage::Input {
+                id: 7,
+                bytes: vec![0x16]
+            }]
+        );
+        assert!(has_preview(cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+        // Typing keeps it; sending the prompt takes it away.
+        cx.simulate_input("what is this?");
+        assert!(has_preview(cx));
+        cx.simulate_keystrokes("enter");
+        assert!(!has_preview(cx));
+
+        // Left alone, it goes away by itself.
+        cx.simulate_keystrokes("cmd-v");
+        assert!(has_preview(cx));
+        cx.executor().advance_clock(IMAGE_PREVIEW_DURATION);
+        cx.run_until_parked();
+        assert!(!has_preview(cx));
+
+        // Text in the clipboard is pasted as text, as before.
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("plain".to_string()));
+        requests.take();
+        cx.simulate_keystrokes("cmd-v");
+        assert_eq!(requests.take(), [input("plain")]);
+        assert!(!has_preview(cx));
+
+        // A file copied in the Finder comes as its name, pasted as text for
+        // Claude to find; an image file also gets its thumbnail.
+        let paste_copied_file = |name: &str, cx: &mut gpui::VisualTestContext| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(name.to_string()));
+            requests.take();
+            cx.simulate_keystrokes("cmd-v");
+            assert_eq!(requests.take(), [input(name)]);
+        };
+        view.update(cx, |view, _| {
+            view.copied_file = || Some(PathBuf::from("/Users/me/bottom panel.png"));
+        });
+        paste_copied_file("bottom panel.png", cx);
+        assert!(has_preview(cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("enter");
+        // Not an image: no thumbnail.
+        view.update(cx, |view, _| {
+            view.copied_file = || Some(PathBuf::from("/Users/me/notes.md"));
+        });
+        paste_copied_file("notes.md", cx);
+        assert!(!has_preview(cx));
+        // In a plain shell: no thumbnail either.
+        view.update(cx, |view, _| {
+            view.set_accepts_images(false);
+            view.copied_file = || Some(PathBuf::from("/Users/me/bottom panel.png"));
+        });
+        paste_copied_file("bottom panel.png", cx);
+        assert!(!has_preview(cx));
+    }
+
+    #[test]
+    fn dropped_paths_are_escaped_like_the_macos_terminal_does() {
+        assert_eq!(
+            escape_path("/Users/me/Downloads/bottom panel.png"),
+            "/Users/me/Downloads/bottom\\ panel.png"
+        );
+        assert_eq!(
+            escape_path("/tmp/Screenshot 2026-11-29 à 20.26.24.png"),
+            "/tmp/Screenshot\\ 2026-11-29\\ à\\ 20.26.24.png"
+        );
+        assert_eq!(
+            escape_path("/tmp/it's (1) & $HOME.txt"),
+            "/tmp/it\\'s\\ \\(1\\)\\ \\&\\ \\$HOME.txt"
+        );
+        assert_eq!(
+            escape_path("/plain/path_v2-1.0+x@y"),
+            "/plain/path_v2-1.0+x@y"
+        );
+    }
+
+    #[gpui::test]
+    fn dropped_files_paste_their_paths_and_show_an_image(cx: &mut TestAppContext) {
+        let (view, requests, cx) = focused_view(cx);
+        requests.take();
+        let drop = |paths: &[&str], cx: &mut gpui::VisualTestContext| {
+            let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            view.update(cx, |view, cx| view.drop_files(&paths, cx));
+            view.read_with(cx, |view, _| view.pasted_image.is_some())
+        };
+
+        // In a Claude tab: the paths, escaped, and a thumbnail of the image.
+        view.update(cx, |view, _| view.set_accepts_images(true));
+        let shown = drop(&["/Users/me/notes.md", "/Users/me/bottom panel.png"], cx);
+        assert_eq!(
+            requests.take(),
+            [input("/Users/me/notes.md /Users/me/bottom\\ panel.png ")]
+        );
+        assert!(shown);
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("enter");
+        requests.take();
+        // No image among the files: no thumbnail.
+        assert!(!drop(&["/Users/me/notes.md"], cx));
+        assert_eq!(requests.take(), [input("/Users/me/notes.md ")]);
+
+        // In a shell: the paths only.
+        view.update(cx, |view, _| view.set_accepts_images(false));
+        assert!(!drop(&["/Users/me/bottom panel.png"], cx));
+        assert_eq!(requests.take(), [input("/Users/me/bottom\\ panel.png ")]);
+    }
+
+    #[gpui::test]
+    fn hovering_an_image_tag_shows_its_picture(cx: &mut TestAppContext) {
+        let (view, _, cx) = focused_view(cx);
+        show_text(&view, Default::default(), cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+        let hovered = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let (number, _) = view.hovered_image?;
+                match view.image_tags.borrow().image(number)? {
+                    gpui::ImageSource::Resource(gpui::Resource::Path(path)) => {
+                        Some((number, path.to_string_lossy().into_owned()))
+                    }
+                    _ => None,
+                }
+            })
+        };
+        let over = |row: usize, column: usize, cx: &mut gpui::VisualTestContext| {
+            let (bounds, metrics) = view.read_with(cx, |view, _| view.layout.unwrap());
+            let position = bounds.origin
+                + point(
+                    metrics.width * (column as f32 + 0.5),
+                    metrics.height * (row as f32 + 0.5),
+                );
+            cx.simulate_mouse_move(position, None, Modifiers::none());
+        };
+
+        // Two images dropped; Claude then writes their tags.
+        view.update(cx, |view, cx| {
+            view.set_accepts_images(true);
+            let paths = [PathBuf::from("/me/a.png"), PathBuf::from("/me/b.png")];
+            view.drop_files(&paths, cx);
+            let frame = Frame {
+                cols: 20,
+                rows: 3,
+                lines: vec![
+                    (1, text_line("> [Image #1]")),
+                    (2, text_line("  [Image #2]")),
+                ],
+                ..Frame::default()
+            };
+            view.apply(frame, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        over(1, 5, cx);
+        assert_eq!(hovered(cx), Some((1, "/me/a.png".to_string())));
+        cx.update(|window, cx| window.draw(cx).clear());
+        over(2, 11, cx);
+        assert_eq!(hovered(cx), Some((2, "/me/b.png".to_string())));
+        // Next to a tag, or on a row without one: nothing.
+        over(2, 1, cx);
+        assert_eq!(hovered(cx), None);
+        over(0, 3, cx);
+        assert_eq!(hovered(cx), None);
     }
 
     #[test]

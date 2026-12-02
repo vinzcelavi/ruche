@@ -1,13 +1,17 @@
 //! The window's root view: sidebar on the left, terminal area on the right.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use futures::StreamExt;
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, MouseButton, MouseMoveEvent,
-    Pixels, PromptLevel, Task, Window, actions, canvas, div, prelude::*, px, relative,
+    PathPromptOptions, Pixels, PromptLevel, Task, Window, actions, canvas, div, prelude::*, px,
+    relative,
 };
 
+use super::image_tags::ImageTags;
 use super::link::{self, LinkEvent};
 use super::name_editor::{NameEditor, NameEditorEvent};
 use super::notifications::{self, Notification};
@@ -94,6 +98,10 @@ pub struct Workspace {
     panes: HashMap<SessionId, Entity<TerminalView>>,
     /// The pane that holds the keyboard, or held it last.
     focused: Option<SessionId>,
+    /// Sessions asked for and not yet confirmed by the daemon. Between the
+    /// daemon's new list and its confirmation, the new tab is listed but not
+    /// on screen yet.
+    pub(super) pending_creates: usize,
     /// A split asked for and not yet confirmed by the daemon: the pane to
     /// cut and the axis. The next session created fills the new half.
     pending_split: Option<(SessionId, Axis)>,
@@ -108,6 +116,13 @@ pub struct Workspace {
     sent_layout: Option<SavedLayout>,
     /// The tab being renamed and its editor.
     pub(super) renaming: Option<(SessionId, Entity<NameEditor>)>,
+    /// The tab whose context menu is open, and where it was right-clicked.
+    pub(super) tab_menu: Option<(SessionId, gpui::Point<Pixels>)>,
+    /// The tab under the pointer: its text makes room for the close button.
+    pub(super) hovered_tab: Option<SessionId>,
+    /// Per session, which picture each `[Image #N]` stands for; here rather
+    /// than in the view, which goes away with its pane.
+    image_tags: HashMap<SessionId, Rc<RefCell<ImageTags>>>,
     /// Posts a notification; replaced in tests, which must stay silent.
     pub(super) notifier: Box<dyn Fn(Notification)>,
     /// Holds the keyboard when no terminal does, so that shortcuts still
@@ -139,12 +154,16 @@ impl Workspace {
             layout: None,
             panes: HashMap::new(),
             focused: None,
+            pending_creates: 0,
             pending_split: None,
             dragged_divider: None,
             main_bounds: None,
             layout_received: false,
             sent_layout: None,
             renaming: None,
+            tab_menu: None,
+            hovered_tab: None,
+            image_tags: HashMap::new(),
             notifier: if cfg!(test) {
                 Box::new(|_| {})
             } else {
@@ -303,6 +322,9 @@ impl Workspace {
                     .iter()
                     .position(|session| Some(session.id) == active);
                 self.sessions = sessions;
+                let sessions = &self.sessions;
+                self.image_tags
+                    .retain(|id, _| sessions.iter().any(|session| session.id == *id));
                 // The saved layout decides what goes on screen first.
                 if self.layout_received {
                     self.sync_panes(active_index, window, cx);
@@ -334,6 +356,7 @@ impl Workspace {
         self.layout = None;
         self.panes.clear();
         self.focused = None;
+        self.pending_creates = 0;
         self.pending_split = None;
         self.dragged_divider = None;
     }
@@ -419,21 +442,14 @@ impl Workspace {
             self.activate(neighbor, window, cx);
         } else if !self.asked_for_first_session {
             self.asked_for_first_session = true;
-            self.send(
-                ClientMessage::Create {
-                    kind: SessionKind::Claude,
-                    cwd: None,
-                    cols: 80,
-                    rows: 24,
-                },
-                cx,
-            );
+            self.create(SessionKind::Claude, 80, 24, cx);
         }
     }
 
     /// The daemon confirmed a session this app asked for: it fills the half
     /// of a pending split, or takes the focused pane.
     fn on_created(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_creates = self.pending_creates.saturating_sub(1);
         let split = self.pending_split.take().and_then(|(target, axis)| {
             let layout = self.layout.as_mut()?;
             layout.split(target, axis, id).then_some(())
@@ -486,7 +502,18 @@ impl Workspace {
     /// Creates the view of a session that just got a pane, and attaches to
     /// it.
     fn show(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        let terminal = cx.new(|cx| TerminalView::new(id, &self.settings, &self.theme, cx));
+        let claude = self
+            .sessions
+            .iter()
+            .any(|session| session.id == id && session.kind == SessionKind::Claude);
+        let image_tags = self.image_tags.entry(id).or_default().clone();
+        let terminal = cx.new(|cx| {
+            let mut terminal = TerminalView::new(id, &self.settings, &self.theme, cx);
+            // Claude Code reads images from the clipboard; shells do not.
+            terminal.set_accepts_images(claude);
+            terminal.set_image_tags(image_tags);
+            terminal
+        });
         cx.subscribe(&terminal, |workspace, _, event, cx| match event {
             TerminalEvent::Request(message) => workspace.send(message.clone(), cx),
         })
@@ -657,6 +684,37 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Asks for a folder, then has Claude Code in the tab add it to its
+    /// working directories. The tab comes on screen, since Claude asks there
+    /// for a confirmation.
+    pub(super) fn add_folder(
+        &mut self,
+        id: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.activate(id, window, cx);
+                let path = path.display().to_string();
+                workspace.send(ClientMessage::AddDir { id, path }, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Moves a tab to `target` (an index in the current order) and asks the
     /// daemon to keep the new order.
     pub(super) fn move_tab(&mut self, id: SessionId, target: usize, cx: &mut Context<Self>) {
@@ -814,6 +872,11 @@ impl Workspace {
             .focused_terminal()
             .and_then(|terminal| terminal.read(cx).grid_size())
             .unwrap_or((80, 24));
+        self.create(kind, cols, rows, cx);
+    }
+
+    fn create(&mut self, kind: SessionKind, cols: u16, rows: u16, cx: &mut Context<Self>) {
+        self.pending_creates += 1;
         self.send(
             ClientMessage::Create {
                 kind,
@@ -999,14 +1062,14 @@ impl Workspace {
 const DIVIDER_GRIP: f32 = 5.0;
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let link_status = self.render_link_status(cx);
         let panes = self
             .layout
             .as_ref()
             .map(|layout| self.render_layout(layout, &mut Vec::new(), cx));
         let theme = &self.theme;
-        let sidebar = self.render_sidebar(cx);
+        let sidebar = self.render_sidebar(window, cx);
         let workspace = cx.entity();
         // Under the transparent title bar the system moves the window on a
         // drag; a terminal there would start selecting text as well. The
@@ -1198,7 +1261,12 @@ pub(super) mod test_support {
         loop {
             cx.update(|window, cx| window.draw(cx).clear());
             cx.run_until_parked();
-            if workspace.read_with(cx, |workspace, cx| done(workspace, cx)) {
+            // A tab the daemon has listed but not confirmed yet is not on
+            // screen: nothing is settled until it is.
+            let settled = workspace.read_with(cx, |workspace, cx| {
+                workspace.pending_creates == 0 && done(workspace, cx)
+            });
+            if settled {
                 return;
             }
             assert!(Instant::now() < deadline, "the workspace never got there");
@@ -1581,6 +1649,7 @@ mod tests {
                     event: HookEvent::Notification,
                     claude_session_id: None,
                     message,
+                    cwd: None,
                 };
                 workspace.send(notification, cx);
             });
@@ -1594,6 +1663,7 @@ mod tests {
                     event: HookEvent::UserPromptSubmit,
                     claude_session_id: None,
                     message: None,
+                    cwd: None,
                 };
                 workspace.send(prompt, cx);
             });

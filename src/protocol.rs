@@ -94,6 +94,10 @@ pub enum ClientMessage {
         claude_session_id: Option<String>,
         /// What a notification says.
         message: Option<String>,
+        /// Claude's working directory, which follows its `cd`s. Last, so
+        /// that an older daemon, which stops reading before it, still
+        /// understands the message.
+        cwd: Option<String>,
     },
     /// Stops every session and the daemon itself. The saved tabs stay: the
     /// next daemon recreates them.
@@ -104,6 +108,14 @@ pub enum ClientMessage {
     Close {
         id: SessionId,
         force: bool,
+    },
+    // New variants go last: postcard numbers them by position, and a
+    // `ruche hook` from a newer build may talk to an older daemon.
+    /// Types `/add-dir <path>` at Claude Code's prompt in the tab, which then
+    /// asks the user to confirm. Refused when only the shell runs there.
+    AddDir {
+        id: SessionId,
+        path: String,
     },
 }
 
@@ -429,6 +441,7 @@ mod tests {
                 event: HookEvent::Notification,
                 claude_session_id: Some("3f2c9d1e".to_string()),
                 message: Some("Claude needs your permission".to_string()),
+                cwd: Some("/Users/someone/code/ruche".to_string()),
             },
             ClientMessage::Shutdown,
             ClientMessage::Restart { id: 7 },
@@ -440,6 +453,10 @@ mod tests {
             ClientMessage::Close {
                 id: u64::MAX,
                 force: true,
+            },
+            ClientMessage::AddDir {
+                id: 3,
+                path: "/Users/someone/code/other repo".to_string(),
             },
         ];
         let server = vec![

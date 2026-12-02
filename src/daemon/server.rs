@@ -21,8 +21,8 @@ use super::store::{SavedSession, SavedState, write_atomically};
 use crate::layout::SavedLayout;
 use crate::paths;
 use crate::protocol::{
-    ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind, read_frame,
-    write_frame,
+    ClaudeState, ClientMessage, HookEvent, ServerMessage, SessionId, SessionInfo, SessionKind,
+    read_frame, write_frame,
 };
 use crate::settings::{Settings, expand_tilde};
 
@@ -120,7 +120,7 @@ impl State {
 
 fn session_info(session: &Session) -> SessionInfo {
     let state = session.state();
-    let cwd = &state.cwd;
+    let cwd = state.claude_cwd.as_ref().unwrap_or(&state.cwd);
     // The user's name wins, then the program's title, then the directory's
     // name.
     let title = state
@@ -483,9 +483,10 @@ impl Inner {
                 event,
                 claude_session_id,
                 message,
+                cwd,
             } => {
                 let session = session(id)?;
-                let (conversation_changed, state_change) = {
+                let (conversation_changed, state_change, cwd_changed) = {
                     let mut session_state = session.state();
                     // Any hook can tell which conversation the tab holds; it
                     // changes when the user resumes another one or clears.
@@ -497,7 +498,14 @@ impl Inner {
                     let next = ClaudeState::after(session_state.claude_state, event);
                     let state_change = (next != session_state.claude_state).then_some(next);
                     session_state.claude_state = next;
-                    (conversation_changed, state_change)
+                    // Once Claude is gone, the tab shows the shell's directory.
+                    let claude_cwd = match event {
+                        HookEvent::SessionEnd => None,
+                        _ => cwd.map(PathBuf::from).or(session_state.claude_cwd.take()),
+                    };
+                    let cwd_changed = claude_cwd != session_state.claude_cwd;
+                    session_state.claude_cwd = claude_cwd;
+                    (conversation_changed, state_change, cwd_changed)
                 };
                 let mut state = self.state.lock().unwrap();
                 if let Some(next) = state_change {
@@ -506,6 +514,8 @@ impl Inner {
                         state: next,
                         message,
                     });
+                    self.announce(&mut state);
+                } else if cwd_changed {
                     self.announce(&mut state);
                 } else if conversation_changed {
                     self.persist(&mut state);
@@ -529,6 +539,19 @@ impl Inner {
             ClientMessage::Clear { id } => session(id)?
                 .clear()
                 .map_err(|error| format!("clear failed: {error}"))?,
+            ClientMessage::AddDir { id, path } => {
+                let session = session(id)?;
+                if session.kind() != SessionKind::Claude || session.foreground_process().is_none() {
+                    return Err(format!("Claude is not running in session {id}"));
+                }
+                // A line break would submit early, an escape would be a key.
+                if path.chars().any(char::is_control) {
+                    return Err(format!("unusable directory: {path:?}"));
+                }
+                session
+                    .input(format!("/add-dir {path}\r").as_bytes())
+                    .map_err(|error| format!("input failed: {error}"))?;
+            }
             ClientMessage::Close { id, force } => {
                 let session = session(id)?;
                 if !force && let Some(process) = session.foreground_process() {

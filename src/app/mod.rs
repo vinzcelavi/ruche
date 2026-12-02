@@ -2,9 +2,11 @@
 
 mod assets;
 mod bundle_notifications;
+mod image_tags;
 mod link;
 mod name_editor;
 mod notifications;
+mod pasteboard;
 mod sidebar;
 mod terminal_view;
 mod workspace;
