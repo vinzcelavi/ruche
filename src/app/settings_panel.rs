@@ -1,0 +1,469 @@
+//! The settings panel: picks the theme, with the app itself as the preview.
+//! Everything goes through `settings.json`, as if the user had edited it.
+
+use gpui::{
+    Context, Corner, Deferred, FocusHandle, KeyDownEvent, MouseDownEvent, PromptLevel, Rgba,
+    ScrollHandle, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
+};
+
+use super::sidebar::{BOTTOM_BAR_PADDING, LABEL_SCALE, ROW_HEIGHT};
+use super::workspace::Workspace;
+use crate::settings::{self, ThemeMode};
+use crate::theme::{Appearance, Theme};
+
+const PANEL_WIDTH: f32 = 300.0;
+
+/// Between the panel and the edges of the terminal area.
+const PANEL_MARGIN: f32 = 8.0;
+
+/// Tallest the list of themes gets, and what the rest of the panel needs
+/// when the window is too low for that.
+const LIST_HEIGHT: f32 = 400.0;
+const PANEL_CHROME: f32 = 120.0;
+
+const THEME_ROW_HEIGHT: f32 = 36.0;
+
+const MODES: [(ThemeMode, &str, &str); 3] = [
+    (ThemeMode::Dark, "dark", "Dark"),
+    (ThemeMode::Light, "light", "Light"),
+    (ThemeMode::System, "system", "System"),
+];
+
+/// What the panel holds while it is open.
+pub(super) struct SettingsPanel {
+    /// Read when the panel opens.
+    themes: Vec<Theme>,
+    focus_handle: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+/// How tall the list of themes may be in this window.
+fn list_height(window: &Window) -> f32 {
+    (f32::from(window.viewport_size().height) - PANEL_CHROME).clamp(0.0, LIST_HEIGHT)
+}
+
+impl Workspace {
+    /// `cmd-,` and the gear: opens the panel, or closes it.
+    pub(super) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_panel.is_some() {
+            self.close_settings(window, cx);
+            return;
+        }
+        let panel = SettingsPanel {
+            themes: Theme::all(&super::themes_dir(&self.daemon.settings_path)),
+            focus_handle: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+        };
+        window.focus(&panel.focus_handle);
+        self.settings_panel = Some(panel);
+        self.center_theme(window);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_panel = None;
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    /// The themes to choose from: the dark or the light ones, whichever the
+    /// app shows at the moment.
+    fn offered_themes(&self, window: &Window) -> Vec<&Theme> {
+        let appearance = self.shown_appearance(window);
+        self.settings_panel
+            .iter()
+            .flat_map(|panel| &panel.themes)
+            .filter(|theme| theme.appearance == appearance)
+            .collect()
+    }
+
+    fn shown_appearance(&self, window: &Window) -> Appearance {
+        match self.settings.theme.mode {
+            ThemeMode::Dark => Appearance::Dark,
+            ThemeMode::Light => Appearance::Light,
+            ThemeMode::System => super::system_appearance(window.appearance()),
+        }
+    }
+
+    /// Where the current theme is in the list.
+    fn theme_index(&self, window: &Window) -> Option<usize> {
+        self.offered_themes(window)
+            .iter()
+            .position(|theme| theme.name == self.theme.name)
+    }
+
+    /// Puts the current theme in the middle of a list that just appeared.
+    /// `scroll_to_item` does nothing there: it needs the list to have been
+    /// drawn once. GPUI keeps the offset within the list.
+    fn center_theme(&self, window: &Window) {
+        if let (Some(panel), Some(index)) = (&self.settings_panel, self.theme_index(window)) {
+            let middle = (index as f32 + 0.5) * THEME_ROW_HEIGHT;
+            let offset = list_height(window) / 2.0 - middle;
+            panel.scroll.set_offset(point(px(0.0), px(offset)));
+        }
+    }
+
+    /// Writes a setting of the `theme` section, then applies the file.
+    fn set_theme_setting(
+        &mut self,
+        key: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = self.daemon.settings_path.clone();
+        if let Err(error) = settings::save_theme_setting(&path, key, value) {
+            // Nothing to choose: the answer does not matter.
+            drop(window.prompt(
+                PromptLevel::Warning,
+                "The settings could not be saved",
+                Some(&format!("{}: {error}", path.display())),
+                &["OK"],
+                cx,
+            ));
+            return;
+        }
+        self.reload_settings(window, cx);
+    }
+
+    fn pick_theme(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = match self.shown_appearance(window) {
+            Appearance::Dark => "dark",
+            Appearance::Light => "light",
+        };
+        self.set_theme_setting(key, name, window, cx);
+    }
+
+    /// Up and down go through the themes, escape and enter close.
+    fn on_settings_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let step = match event.keystroke.key.as_str() {
+            "up" => -1,
+            "down" => 1,
+            "escape" | "enter" => {
+                self.close_settings(window, cx);
+                return;
+            }
+            _ => return,
+        };
+        let themes = self.offered_themes(window);
+        let current = themes
+            .iter()
+            .position(|theme| theme.name == self.theme.name);
+        let next = current.map_or(Some(0), |index| index.checked_add_signed(step));
+        let name = next
+            .and_then(|index| themes.get(index))
+            .map(|theme| theme.name.clone());
+        if let Some(name) = name {
+            self.pick_theme(&name, window, cx);
+            if let (Some(panel), Some(index)) = (&self.settings_panel, self.theme_index(window)) {
+                panel.scroll.scroll_to_item(index);
+            }
+        }
+    }
+
+    pub(super) fn render_settings_panel(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Deferred> {
+        let panel = self.settings_panel.as_ref()?;
+        let theme = &self.theme;
+        let viewport = window.viewport_size();
+
+        let modes = MODES.map(|(mode, value, label)| {
+            let chosen = self.settings.theme.mode == mode;
+            div()
+                .id(value)
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .map(|button| match chosen {
+                    true => button.bg(theme.element_selected),
+                    false => button
+                        .text_color(theme.text_muted)
+                        .hover(|style| style.bg(theme.element_hover)),
+                })
+                .on_click(cx.listener(move |workspace, _, window, cx| {
+                    workspace.set_theme_setting("mode", value, window, cx);
+                    workspace.center_theme(window);
+                }))
+                .child(label)
+        });
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .p(px(8.0))
+            .child(
+                div()
+                    .pl(px(4.0))
+                    .text_color(theme.text_muted)
+                    .child("Theme"),
+            )
+            .child(div().flex().gap(px(2.0)).children(modes));
+
+        let rows: Vec<_> = self
+            .offered_themes(window)
+            .into_iter()
+            .map(|offered| self.render_theme_row(offered, cx))
+            .collect();
+        let list = div()
+            .id("themes")
+            .flex()
+            .flex_col()
+            .max_h(px(list_height(window)))
+            .px(px(8.0))
+            .overflow_y_scroll()
+            .track_scroll(&panel.scroll)
+            .children(rows);
+
+        let open_file = div()
+            .id("open-settings-file")
+            .flex_none()
+            .m(px(8.0))
+            .px(px(4.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .text_color(theme.text_muted)
+            .hover(|style| style.bg(theme.element_hover).text_color(theme.text))
+            .on_click(cx.listener(|workspace, _, _, cx| {
+                cx.open_with_system(&workspace.daemon.settings_path);
+            }))
+            .child("Open settings.json");
+
+        let panel = div()
+            .id("settings-panel")
+            .occlude()
+            .track_focus(&panel.focus_handle)
+            .on_key_down(cx.listener(Self::on_settings_key))
+            .on_mouse_down_out(
+                cx.listener(|workspace, event: &MouseDownEvent, window, cx| {
+                    // The gear closes the panel by itself.
+                    if !workspace.is_over_gear(event.position, window) {
+                        workspace.close_settings(window, cx);
+                    }
+                }),
+            )
+            .flex()
+            .flex_col()
+            .w(px(PANEL_WIDTH))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.elevated_surface)
+            .shadow_lg()
+            .text_color(theme.text)
+            .text_size(px(self.settings.ui_font_size * LABEL_SCALE))
+            .child(header)
+            .child(list)
+            .child(open_file);
+        // Next to the sidebar, which shows the theme too.
+        let corner = point(
+            px(self.settings.sidebar.width + PANEL_MARGIN),
+            viewport.height - px(PANEL_MARGIN),
+        );
+        Some(
+            deferred(
+                anchored()
+                    .position(corner)
+                    .anchor(Corner::BottomLeft)
+                    .child(panel),
+            )
+            .with_priority(1),
+        )
+    }
+
+    /// Whether a window position is on the gear, at the right end of the
+    /// sidebar's bottom bar.
+    fn is_over_gear(&self, position: gpui::Point<gpui::Pixels>, window: &Window) -> bool {
+        let right = self.settings.sidebar.width - BOTTOM_BAR_PADDING;
+        let bottom = f32::from(window.viewport_size().height) - BOTTOM_BAR_PADDING;
+        let within =
+            |value: gpui::Pixels, end: f32| (end - ROW_HEIGHT..end).contains(&f32::from(value));
+        within(position.x, right) && within(position.y, bottom)
+    }
+
+    /// A theme of the list: a miniature terminal in its colors, its name.
+    fn render_theme_row(&self, offered: &Theme, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let theme = &self.theme;
+        let name: SharedString = offered.name.clone().into();
+        let dot = |color: Rgba| div().size(px(5.0)).rounded_full().bg(color);
+        let colors = &offered.terminal;
+        let swatch = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(3.0))
+            .w(px(44.0))
+            .h(px(22.0))
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(colors.background)
+            .child(dot(colors.foreground))
+            .children([1, 2, 4].map(|index| dot(colors.ansi[index])));
+        div()
+            .id(name.clone())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.0))
+            .h(px(THEME_ROW_HEIGHT))
+            .px(px(6.0))
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .map(|row| match offered.name == theme.name {
+                true => row.bg(theme.element_selected),
+                false => row.hover(|style| style.bg(theme.element_hover)),
+            })
+            .on_click(cx.listener({
+                let name = name.clone();
+                move |workspace, _, window, cx| workspace.pick_theme(&name, window, cx)
+            }))
+            .child(swatch)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(name),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::app::workspace::test_support::*;
+    use crate::settings::Settings;
+
+    fn theme_name(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+        workspace.read_with(cx, |workspace, _| workspace.theme.name.clone())
+    }
+
+    fn is_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| window.draw(cx).clear());
+        workspace.read_with(cx, |workspace, _| workspace.settings_panel.is_some())
+    }
+
+    #[gpui::test]
+    fn the_arrows_go_through_the_themes_and_the_file_follows(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("settings-panel");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        assert_eq!(theme_name(&workspace, cx), Theme::DEFAULT);
+
+        cx.simulate_keystrokes("cmd-,");
+        assert!(is_open(&workspace, cx));
+        cx.simulate_keystrokes("down");
+        assert_eq!(theme_name(&workspace, cx), "Dracula");
+        cx.simulate_keystrokes("up up");
+        assert_eq!(theme_name(&workspace, cx), "Catppuccin Mocha");
+        // The file says the same, and keeps the rest.
+        let saved = Settings::load_from(&config.settings_path);
+        assert_eq!(saved.theme.dark, "Catppuccin Mocha");
+        assert_eq!(saved.new_tab.command, "echo fake claude");
+
+        // The light mode has its own theme and its own list.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.set_theme_setting("mode", "light", window, cx);
+            assert_eq!(workspace.theme.name, "Catppuccin Latte (Blue Blur+)");
+            let offered = workspace.offered_themes(window);
+            assert!(
+                offered
+                    .iter()
+                    .all(|theme| theme.appearance == Appearance::Light)
+            );
+            workspace.pick_theme("One Light", window, cx);
+        });
+        let saved = Settings::load_from(&config.settings_path);
+        assert_eq!(saved.theme.light, "One Light");
+        assert_eq!(saved.theme.dark, "Catppuccin Mocha");
+
+        // Closing gives the keyboard back to the terminal.
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(&workspace, cx));
+        cx.simulate_input("echo back-$((2+3))");
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains("back-5")
+        });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_gear_opens_and_closes_the_panel(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("gear");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let height = cx.update(|window, _| window.viewport_size().height);
+        let inset = BOTTOM_BAR_PADDING + ROW_HEIGHT / 2.0;
+        let gear = point(
+            px(Settings::default().sidebar.width - inset),
+            height - px(inset),
+        );
+        cx.simulate_click(gear, Modifiers::none());
+        assert!(is_open(&workspace, cx));
+        cx.simulate_click(gear, Modifiers::none());
+        assert!(!is_open(&workspace, cx));
+
+        // So does a click anywhere else; one inside does not.
+        cx.simulate_click(gear, Modifiers::none());
+        assert!(is_open(&workspace, cx));
+        let inside = point(
+            px(Settings::default().sidebar.width + PANEL_MARGIN + 20.0),
+            height - px(80.0),
+        );
+        cx.simulate_click(inside, Modifiers::none());
+        assert!(is_open(&workspace, cx));
+        assert_ne!(theme_name(&workspace, cx), Theme::DEFAULT);
+        cx.simulate_click(point(px(900.0), px(100.0)), Modifiers::none());
+        assert!(!is_open(&workspace, cx));
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_panel_opens_on_the_current_theme(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("settings-scroll");
+        settings::save_theme_setting(&config.settings_path, "dark", "Tokyo Night").unwrap();
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.reload_settings(window, cx);
+        });
+        cx.simulate_keystrokes("cmd-,");
+        assert!(is_open(&workspace, cx));
+        let is_in_view = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear();
+                let workspace = workspace.read(cx);
+                let index = workspace.theme_index(window).unwrap();
+                let scroll = &workspace.settings_panel.as_ref().unwrap().scroll;
+                let row = scroll.bounds_for_item(index).unwrap();
+                let top = row.top() + scroll.offset().y;
+                top >= scroll.bounds().top() && top + row.size.height <= scroll.bounds().bottom()
+            })
+        };
+        assert!(is_in_view(cx));
+        // It stays in view through the arrows.
+        for _ in 0..30 {
+            cx.simulate_keystrokes("up");
+        }
+        assert_eq!(theme_name(&workspace, cx), "Ayu Dark");
+        assert!(is_in_view(cx));
+        daemon.shutdown();
+    }
+}

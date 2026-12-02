@@ -12,8 +12,24 @@ use serde_json::Value;
 use crate::protocol::Color;
 use crate::settings::{Settings, ThemeMode};
 
-/// The theme family shipped in the binary.
-pub const BUILTIN_FAMILY: &str = include_str!("../assets/themes/catppuccin-blur.json");
+/// The theme families shipped in the binary. Those under `zed/` come from
+/// `scripts/vendor-themes.py`.
+const BUILTIN_FAMILIES: [&str; 14] = [
+    include_str!("../assets/themes/catppuccin-blur.json"),
+    include_str!("../assets/themes/noctis-obscuro.json"),
+    include_str!("../assets/themes/zed/ayu.json"),
+    include_str!("../assets/themes/zed/catppuccin.json"),
+    include_str!("../assets/themes/zed/dracula.json"),
+    include_str!("../assets/themes/zed/everforest.json"),
+    include_str!("../assets/themes/zed/github.json"),
+    include_str!("../assets/themes/zed/gruvbox.json"),
+    include_str!("../assets/themes/zed/kanagawa.json"),
+    include_str!("../assets/themes/zed/nord.json"),
+    include_str!("../assets/themes/zed/one.json"),
+    include_str!("../assets/themes/zed/rose-pine.json"),
+    include_str!("../assets/themes/zed/tokyo-night.json"),
+    include_str!("../assets/themes/zed/vercel.json"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Appearance {
@@ -98,6 +114,8 @@ pub struct Theme {
     pub background: Rgba,
     pub title_bar_background: Rgba,
     pub panel_background: Rgba,
+    /// Of what floats over the rest: menus, the settings panel. Opaque.
+    pub elevated_surface: Rgba,
     pub border: Rgba,
     pub border_variant: Rgba,
     pub element_hover: Rgba,
@@ -142,22 +160,35 @@ impl Theme {
         })
     }
 
-    /// Looks for a theme by name in the `*.json` files of `themes_dir`
-    /// (Zed theme families, in file name order), then in the built-in
-    /// family.
+    /// Every theme there is, by name. A file of `themes_dir` hides the
+    /// built-in themes it replaces; themes that do not load are left out.
+    pub fn all(themes_dir: &Path) -> Vec<Theme> {
+        let files = theme_files(themes_dir);
+        let families = files
+            .iter()
+            .filter_map(|file| std::fs::read_to_string(file).ok());
+        let mut themes: Vec<Theme> = Vec::new();
+        for json in families.chain(BUILTIN_FAMILIES.map(str::to_string)) {
+            let Ok(family) = parse_family(&json) else {
+                continue;
+            };
+            for theme in family
+                .iter()
+                .filter_map(|theme| Theme::from_json(theme).ok())
+            {
+                if themes.iter().all(|known| known.name != theme.name) {
+                    themes.push(theme);
+                }
+            }
+        }
+        themes.sort_by_key(|theme| theme.name.to_lowercase());
+        themes
+    }
+
+    /// Looks for a theme by name in the files of `themes_dir`, then in the
+    /// built-in families.
     fn find(name: &str, themes_dir: &Path) -> Option<Theme> {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(themes_dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "json")
-            })
-            .collect();
-        files.sort();
-        for file in files {
+        for file in theme_files(themes_dir) {
             let loaded = std::fs::read_to_string(&file)
                 .map_err(|error| ThemeError::Invalid(error.to_string()))
                 .and_then(|json| Theme::from_family_json(&json, name));
@@ -170,27 +201,35 @@ impl Theme {
         Theme::builtin(name).ok()
     }
 
-    /// Loads a theme of the built-in family.
+    /// Loads a built-in theme.
     pub fn builtin(name: &str) -> Result<Theme, ThemeError> {
-        Theme::from_family_json(BUILTIN_FAMILY, name)
+        BUILTIN_FAMILIES
+            .iter()
+            .map(|family| Theme::from_family_json(family, name))
+            .find(|loaded| *loaded != Err(ThemeError::NotFound))
+            .unwrap_or(Err(ThemeError::NotFound))
     }
 
     /// Picks the theme called `name` in a Zed theme family file.
+    pub fn from_family_json(json: &str, name: &str) -> Result<Theme, ThemeError> {
+        parse_family(json)?
+            .iter()
+            .find(|theme| theme["name"] == name)
+            .ok_or(ThemeError::NotFound)
+            .and_then(Theme::from_json)
+    }
+
+    /// Reads one theme of a family.
     ///
     /// Only `background` and `text` are required. Zed themes leave out keys
     /// freely (Zed has its own defaults); each missing key falls back to a
     /// neighbor: panel and title bar to the background, terminal colors to
     /// the editor ones, ANSI colors to the xterm palette, bright and dim
     /// variants to their base color.
-    pub fn from_family_json(json: &str, name: &str) -> Result<Theme, ThemeError> {
-        let family = crate::settings::parse_jsonc(json)
-            .map_err(|error| ThemeError::Invalid(format!("invalid theme JSON: {error}")))?;
-        let theme = family["themes"]
-            .as_array()
-            .ok_or_else(|| ThemeError::Invalid("no `themes` array".to_string()))?
-            .iter()
-            .find(|theme| theme["name"] == name)
-            .ok_or(ThemeError::NotFound)?;
+    fn from_json(theme: &Value) -> Result<Theme, ThemeError> {
+        let name = theme["name"]
+            .as_str()
+            .ok_or_else(|| ThemeError::Invalid("a theme has no name".to_string()))?;
         let style = &theme["style"];
         // A key that is absent or null is `None`; one that is not a color is
         // an error.
@@ -218,6 +257,10 @@ impl Theme {
         let text_accent = color("text.accent")?.unwrap_or(text);
         let border = color("border")?.unwrap_or(faded(text, 0.15));
         let foreground = color("terminal.foreground")?.unwrap_or(text);
+        let terminal_background = color("terminal.background")?.unwrap_or(Rgba {
+            a: 1.0,
+            ..background
+        });
 
         let mut ansi = [Rgba::default(); 16];
         let mut dim_ansi = [Rgba::default(); 8];
@@ -251,6 +294,10 @@ impl Theme {
             background,
             title_bar_background: color("title_bar.background")?.unwrap_or(background),
             panel_background: color("panel.background")?.unwrap_or(background),
+            elevated_surface: Rgba {
+                a: 1.0,
+                ..color("elevated_surface.background")?.unwrap_or(terminal_background)
+            },
             border,
             border_variant: color("border.variant")?.unwrap_or(border),
             element_hover: color("element.hover")?.unwrap_or(faded(text, 0.08)),
@@ -264,10 +311,7 @@ impl Theme {
             error: color("error")?.unwrap_or(ansi[1]),
             success: color("success")?.unwrap_or(ansi[2]),
             terminal: TerminalColors {
-                background: color("terminal.background")?.unwrap_or(Rgba {
-                    a: 1.0,
-                    ..background
-                }),
+                background: terminal_background,
                 foreground,
                 dim_foreground: color("terminal.dim_foreground")?.unwrap_or(faded(foreground, 0.7)),
                 bright_foreground: color("terminal.bright_foreground")?.unwrap_or(foreground),
@@ -279,6 +323,32 @@ impl Theme {
             },
         })
     }
+}
+
+/// The `*.json` files of a directory, in name order.
+fn theme_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The themes of a family file.
+fn parse_family(json: &str) -> Result<Vec<Value>, ThemeError> {
+    let family = crate::settings::parse_jsonc(json)
+        .map_err(|error| ThemeError::Invalid(format!("invalid theme JSON: {error}")))?;
+    family["themes"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| ThemeError::Invalid("no `themes` array".to_string()))
 }
 
 /// Why a theme could not be loaded from a family file.
@@ -353,11 +423,23 @@ mod tests {
 
     #[test]
     fn every_builtin_theme_loads() {
-        let family: Value = serde_json::from_str(BUILTIN_FAMILY).unwrap();
-        for theme in family["themes"].as_array().unwrap() {
-            let name = theme["name"].as_str().unwrap();
-            Theme::builtin(name).unwrap_or_else(|error| panic!("{error}"));
+        let mut names = Vec::new();
+        for theme in BUILTIN_FAMILIES
+            .iter()
+            .flat_map(|json| parse_family(json).unwrap())
+        {
+            let loaded = Theme::from_json(&theme).unwrap_or_else(|error| panic!("{error}"));
+            // What text is drawn on is opaque.
+            for background in [loaded.terminal.background, loaded.elevated_surface] {
+                assert_eq!(background.a, 1.0, "{}", loaded.name);
+            }
+            assert_eq!(Theme::builtin(&loaded.name).unwrap(), loaded);
+            names.push(loaded.name);
         }
+        let count = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "two themes have the same name");
         assert_eq!(
             Theme::builtin("Catppuccin Latte (Blue Blur+)")
                 .unwrap()
@@ -413,6 +495,7 @@ mod tests {
         assert_eq!(theme.background_appearance, BackgroundAppearance::Opaque);
         assert_eq!(theme.panel_background, theme.background);
         assert_eq!(theme.title_bar_background, theme.background);
+        assert_eq!(theme.elevated_surface, gpui::rgb(0xfafafa));
         assert_eq!(theme.text_muted, theme.text);
         assert_eq!(
             theme.border,
@@ -494,10 +577,23 @@ mod tests {
             ("Sparse Light", gpui::rgb(0x202020))
         );
 
+        // It is listed with the built-in ones, in order.
+        let names = |dir: &Path| -> Vec<String> {
+            Theme::all(dir)
+                .into_iter()
+                .map(|theme| theme.name)
+                .collect()
+        };
+        let all = names(&dir);
+        let position = |name: &str| all.iter().position(|other| other == name).unwrap();
+        assert!(position("Ayu Dark") < position("Sparse Light"));
+        assert!(position("Sparse Light") < position("Tokyo Night"));
+
         // A file may replace a built-in theme.
         let replacement = SPARSE_FAMILY.replace("Sparse Light", "Catppuccin Latte (Blue Blur+)");
         std::fs::write(dir.join("a-override.json"), replacement).unwrap();
         settings.theme.light = "Catppuccin Latte (Blue Blur+)".to_string();
+        assert_eq!(names(&dir), all);
         assert_eq!(
             Theme::resolve(&settings, Appearance::Dark, &dir).text,
             gpui::rgb(0x202020)

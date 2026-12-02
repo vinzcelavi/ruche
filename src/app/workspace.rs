@@ -16,6 +16,7 @@ use super::image_tags::ImageTags;
 use super::link::{self, LinkEvent};
 use super::name_editor::{NameEditor, NameEditorEvent};
 use super::notifications::{self, Notification};
+use super::settings_panel::SettingsPanel;
 use super::sidebar::MenuTarget;
 use super::terminal_view::{TerminalEvent, TerminalView};
 use crate::client::ConnectionWriter;
@@ -32,6 +33,7 @@ actions!(
     workspace,
     [
         QuitAndStopAll,
+        ToggleSettings,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -82,7 +84,7 @@ enum Link {
 pub struct Workspace {
     pub(super) settings: Settings,
     pub(super) theme: Theme,
-    daemon: DaemonConfig,
+    pub(super) daemon: DaemonConfig,
     link: Link,
     /// Forwards the link's events; dropped (and so cancelled) on reconnect.
     link_task: Task<()>,
@@ -124,6 +126,8 @@ pub struct Workspace {
     pub(super) groups: Option<Groups>,
     /// What the open context menu is about, and where it was right-clicked.
     pub(super) menu: Option<(MenuTarget, gpui::Point<Pixels>)>,
+    /// The settings panel, while it is open.
+    pub(super) settings_panel: Option<SettingsPanel>,
     /// The tab under the pointer: its text makes room for the close button.
     pub(super) hovered_tab: Option<SessionId>,
     /// Per session, which picture each `[Image #N]` stands for; here rather
@@ -169,6 +173,7 @@ impl Workspace {
             renaming: None,
             groups: None,
             menu: None,
+            settings_panel: None,
             hovered_tab: None,
             image_tags: HashMap::new(),
             notifier: if cfg!(test) {
@@ -261,7 +266,7 @@ impl Workspace {
     }
 
     /// Reads the settings again and applies them to everything on screen.
-    fn reload_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reload_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = zoomed(Settings::load_from(&self.daemon.settings_path), self.zoom);
         let theme = Theme::resolve(
             &settings,
@@ -690,11 +695,16 @@ impl Workspace {
             let name = Some(name.trim().to_string()).filter(|name| !name.is_empty());
             self.send(ClientMessage::Rename { id, name }, cx);
         }
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    /// Gives the keyboard back to the focused pane.
+    pub(super) fn focus_terminal(&self, window: &mut Window, cx: &gpui::App) {
         match self.focused_terminal() {
             Some(terminal) => window.focus(&terminal.focus_handle(cx)),
             None => window.focus(&self.focus_handle),
         }
-        cx.notify();
     }
 
     /// Asks for a folder, then has Claude Code in the tab add it to its
@@ -1211,6 +1221,7 @@ impl Render for Workspace {
             .map(|layout| self.render_layout(layout, &mut Vec::new(), cx));
         let theme = &self.theme;
         let sidebar = self.render_sidebar(window, cx);
+        let settings_panel = self.render_settings_panel(window, cx);
         let workspace = cx.entity();
         // Under the transparent title bar the system moves the window on a
         // drag; a terminal there would start selecting text as well. The
@@ -1268,6 +1279,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &QuitAndStopAll, _, cx| {
                 workspace.stop_all(cx);
                 cx.quit();
+            }))
+            .on_action(cx.listener(|workspace, _: &ToggleSettings, window, cx| {
+                workspace.toggle_settings(window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &ZoomIn, window, cx| {
                 workspace.set_zoom(workspace.zoom + 1.0, window, cx);
@@ -1342,6 +1356,7 @@ impl Render for Workspace {
             .text_size(px(self.settings.ui_font_size))
             .child(sidebar)
             .child(main_area)
+            .children(settings_panel)
     }
 }
 

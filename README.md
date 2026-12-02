@@ -48,6 +48,7 @@ understand each other.
 | `cmd-alt-arrows` | Move the keyboard to the pane on that side |
 | `cmd-c` / `cmd-v` | Copy the selection / paste. In a Claude tab, pasting an image hands it to Claude Code and shows a thumbnail for a few seconds |
 | `cmd-+` / `cmd--` / `cmd-0` | Bigger / smaller text (terminal and sidebar) / back to the settings' sizes. Not saved |
+| `cmd-,` | Theme panel |
 | `cmd-k` | Clear the screen and the scrollback |
 | `cmd-q` | Quit the app; sessions keep running |
 
@@ -104,9 +105,17 @@ the app runs; a file that cannot be read falls back to the defaults.
 | `new_tab.status_hooks` | `true` | Give the command Ruche's hooks (`--settings <file>`), which feed the tab's status. Turn off if the command is not Claude Code |
 | `sidebar.width` | `220` | In pixels |
 
-Themes are Zed theme files. Besides the built-in Catppuccin Blue Blur+ family
-(Latte, Frappé, Macchiato, Mocha), any `*.json` in `~/.config/ruche/themes/`
-is read, so a Zed theme drops in; name it in `theme.dark` or `theme.light`.
+The gear at the bottom of the sidebar (`cmd-,`) opens a panel to pick the theme:
+click one, or go through them with the up and down arrows; the app changes at
+once. It writes the `theme` keys of `settings.json` and leaves the rest of the
+file, comments included, alone.
+
+Themes are Zed theme files. Built in: Zed's own (One, Ayu, Gruvbox), Catppuccin
+with and without blur, Dracula, Everforest, GitHub, Kanagawa, Noctis Obscuro,
+Nord, Rosé Pine, Tokyo Night and Vercel. Any `*.json` in
+`~/.config/ruche/themes/` is read too, so a Zed theme drops in.
+`scripts/vendor-themes.py` downloads the ones in `assets/themes/zed/`, each with
+its license (all MIT).
 
 Lilex and IBM Plex Sans are embedded in the binary. Nothing is read from a Zed
 installation.

@@ -1,0 +1,192 @@
+{
+  "name": "Tokyo Night",
+  "author": "Tokyo Night: Zed Theme Importer",
+  "source": "https://github.com/ssaunderss/zed-tokyo-night",
+  "themes": [
+    {
+      "name": "Tokyo Night",
+      "appearance": "dark",
+      "style": {
+        "background.appearance": "opaque",
+        "border": "#101014",
+        "border.variant": "#101014",
+        "elevated_surface.background": "#14141b",
+        "background": "#1a1b26",
+        "element.hover": "#565f89",
+        "element.active": "#202330",
+        "element.selected": "#565f89",
+        "text": "#a9b1d6",
+        "text.muted": "#787c99",
+        "text.accent": "#7dcfff",
+        "icon.muted": "#787c99",
+        "title_bar.background": "#16161e",
+        "panel.background": "#16161e",
+        "terminal.background": "#16161e",
+        "terminal.ansi.background": "#16161e",
+        "terminal.ansi.black": "#363b54",
+        "terminal.ansi.bright_black": "#363b54",
+        "terminal.ansi.red": "#f7768e",
+        "terminal.ansi.bright_red": "#f7768e",
+        "terminal.ansi.green": "#73daca",
+        "terminal.ansi.bright_green": "#41a6b5",
+        "terminal.ansi.yellow": "#e0af68",
+        "terminal.ansi.bright_yellow": "#e0af68",
+        "terminal.ansi.blue": "#7aa2f7",
+        "terminal.ansi.bright_blue": "#7aa2f7",
+        "terminal.ansi.magenta": "#bb9af7",
+        "terminal.ansi.bright_magenta": "#bb9af7",
+        "terminal.ansi.cyan": "#7dcfff",
+        "terminal.ansi.bright_cyan": "#7dcfff",
+        "terminal.ansi.white": "#787c99",
+        "terminal.ansi.bright_white": "#acb0d0",
+        "error": "#f7768e",
+        "success": "#9ece6a",
+        "warning": "#e0af68",
+        "players": [
+          {
+            "cursor": "#7c7f93",
+            "selection": "#267ead3d"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Tokyo Night Light",
+      "appearance": "light",
+      "style": {
+        "background.appearance": "opaque",
+        "border": "#c1c2c7",
+        "border.variant": "#c1c2c7",
+        "elevated_surface.background": "#d5d6db",
+        "background": "#d5d6db",
+        "element.hover": "#9699a3",
+        "element.active": "#E7E7EE",
+        "element.selected": "#9699a3",
+        "text": "#343b58",
+        "text.muted": "#4c505e",
+        "text.accent": "#0f4b6e",
+        "icon.muted": "#4c505e",
+        "title_bar.background": "#cbccd1",
+        "panel.background": "#cbccd1",
+        "terminal.background": "#cbccd1",
+        "terminal.ansi.black": "#0f0f14",
+        "terminal.ansi.bright_black": "#0f0f14",
+        "terminal.ansi.red": "#8c4351",
+        "terminal.ansi.bright_red": "#8c4351",
+        "terminal.ansi.green": "#33635c",
+        "terminal.ansi.bright_green": "#33635c",
+        "terminal.ansi.yellow": "#8f5e15",
+        "terminal.ansi.bright_yellow": "#8f5e15",
+        "terminal.ansi.blue": "#34548a",
+        "terminal.ansi.bright_blue": "#34548a",
+        "terminal.ansi.magenta": "#5a4a78",
+        "terminal.ansi.bright_magenta": "#5a4a78",
+        "terminal.ansi.cyan": "#0f4b6e",
+        "terminal.ansi.bright_cyan": "#0f4b6e",
+        "terminal.ansi.white": "#828594",
+        "terminal.ansi.bright_white": "#828594",
+        "error": "#8c4351",
+        "success": "#485e30",
+        "warning": "#8f5e15",
+        "players": [
+          {
+            "cursor": "#7c7f93",
+            "selection": "#267ead3d"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Tokyo Night Storm",
+      "appearance": "dark",
+      "style": {
+        "background.appearance": "opaque",
+        "border": "#1b1e2e",
+        "border.variant": "#1b1e2e",
+        "elevated_surface.background": "#1b1e2e",
+        "background": "#24283b",
+        "element.hover": "#565f89",
+        "element.active": "#2C324A",
+        "element.selected": "#565f89",
+        "text": "#a9b1d6",
+        "text.muted": "#7982a9",
+        "text.accent": "#7dcfff",
+        "icon.muted": "#787c99",
+        "title_bar.background": "#1f2335",
+        "panel.background": "#1f2335",
+        "terminal.background": "#1f2335",
+        "terminal.ansi.black": "#414868",
+        "terminal.ansi.bright_black": "#414868",
+        "terminal.ansi.red": "#f7768e",
+        "terminal.ansi.bright_red": "#f7768e",
+        "terminal.ansi.green": "#73daca",
+        "terminal.ansi.bright_green": "#73daca",
+        "terminal.ansi.yellow": "#e0af68",
+        "terminal.ansi.bright_yellow": "#e0af68",
+        "terminal.ansi.blue": "#7aa2f7",
+        "terminal.ansi.bright_blue": "#7aa2f7",
+        "terminal.ansi.magenta": "#bb9af7",
+        "terminal.ansi.bright_magenta": "#bb9af7",
+        "terminal.ansi.cyan": "#7dcfff",
+        "terminal.ansi.bright_cyan": "#7dcfff",
+        "terminal.ansi.white": "#7982a9",
+        "terminal.ansi.bright_white": "#a9b1d6",
+        "error": "#f7768e",
+        "success": "#9ece6a",
+        "warning": "#e0af68",
+        "players": [
+          {
+            "cursor": "#7c7f93",
+            "selection": "#267ead3d"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Tokyo Night Moon",
+      "appearance": "dark",
+      "style": {
+        "background.appearance": "opaque",
+        "border": "#1b1e2e",
+        "border.variant": "#1b1e2e",
+        "elevated_surface.background": "#1b1e2e",
+        "background": "#222436",
+        "element.hover": "#636da6",
+        "element.active": "#2A2E4A",
+        "element.selected": "#636da6",
+        "text": "#828bb8",
+        "text.muted": "#7982a9",
+        "text.accent": "#86e1fc",
+        "icon.muted": "#787c99",
+        "title_bar.background": "#1e2030",
+        "panel.background": "#1e2030",
+        "terminal.background": "#1e2030",
+        "terminal.ansi.black": "#444a73",
+        "terminal.ansi.bright_black": "#444a73",
+        "terminal.ansi.red": "#ff757f",
+        "terminal.ansi.bright_red": "#ff757f",
+        "terminal.ansi.green": "#4fd6be",
+        "terminal.ansi.bright_green": "#4fd6be",
+        "terminal.ansi.yellow": "#ffc777",
+        "terminal.ansi.bright_yellow": "#ffc777",
+        "terminal.ansi.blue": "#82aaff",
+        "terminal.ansi.bright_blue": "#82aaff",
+        "terminal.ansi.magenta": "#c099ff",
+        "terminal.ansi.bright_magenta": "#c099ff",
+        "terminal.ansi.cyan": "#86e1fc",
+        "terminal.ansi.bright_cyan": "#86e1fc",
+        "terminal.ansi.white": "#7982a9",
+        "terminal.ansi.bright_white": "#828bb8",
+        "error": "#ff757f",
+        "success": "#c3e88d",
+        "warning": "#ffc777",
+        "players": [
+          {
+            "cursor": "#7c7f93",
+            "selection": "#267ead3d"
+          }
+        ]
+      }
+    }
+  ]
+}

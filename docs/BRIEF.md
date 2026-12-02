@@ -25,7 +25,7 @@ take the simplest reversible option and log it.
 | `cmd-shift-t` | Plain login zsh in `~/code` |
 | Persistence | A home-made Rust daemon owns every PTY. Quitting the app leaves the sessions running; relaunching reattaches to them |
 | Config | `~/.config/ruche/settings.json`, JSONC, key names mirror Zed's where an equivalent exists |
-| Theme | Zed theme JSON format; Catppuccin Blue Blur+ built in (`assets/themes/catppuccin-blur.json`), default `Catppuccin Mocha (Blue Blur+)`, blurred window background |
+| Theme | Zed theme JSON format; Catppuccin Blue Blur+ and popular Zed themes built in (`assets/themes/`), picked in a panel that edits `settings.json`; default `Catppuccin Mocha (Blue Blur+)`, blurred window background |
 | Fonts | Lilex (terminal) and IBM Plex Sans (UI), Zed's defaults, vendored in `assets/fonts/` and embedded in the binary |
 | v1 extras | Claude status per tab + notifications, auto tab titles, tab shortcuts, splits |
 | Language | Everything in English: code, comments, commits, README, `docs/` |

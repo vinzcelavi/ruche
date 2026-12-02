@@ -1,0 +1,116 @@
+{
+  "name": "Nord",
+  "author": "Sergei <Mikasius> Metlenkin",
+  "source": "https://github.com/mikasius/zed-nord-theme",
+  "themes": [
+    {
+      "name": "Nord Dark",
+      "appearance": "dark",
+      "style": {
+        "border": "#3b4252",
+        "border.variant": "#4b5262",
+        "elevated_surface.background": "#3b4252",
+        "background": "#2e3440",
+        "element.hover": "#6c99a666",
+        "element.active": "#6c99a666",
+        "element.selected": "#6c99a6",
+        "text": "#eceff4",
+        "text.muted": "#d8dee9",
+        "text.accent": "#88C0D0",
+        "title_bar.background": "#2e3440",
+        "panel.background": "#2e3440",
+        "terminal.background": "#2e3440",
+        "terminal.ansi.black": "#3b4252",
+        "terminal.ansi.bright_black": "#4c566a",
+        "terminal.ansi.red": "#bf616a",
+        "terminal.ansi.bright_red": "#bf616a",
+        "terminal.ansi.green": "#a3be8c",
+        "terminal.ansi.bright_green": "#a3be8c",
+        "terminal.ansi.yellow": "#ebcb8b",
+        "terminal.ansi.bright_yellow": "#ebcb8b",
+        "terminal.ansi.blue": "#81a1c1",
+        "terminal.ansi.bright_blue": "#81a1c1",
+        "terminal.ansi.magenta": "#b48ead",
+        "terminal.ansi.bright_magenta": "#b48ead",
+        "terminal.ansi.cyan": "#6c99a6",
+        "terminal.ansi.bright_cyan": "#8fbcbb",
+        "terminal.ansi.white": "#e5e9f0",
+        "terminal.ansi.bright_white": "#eceff4",
+        "error": "#bf616a",
+        "warning": "#ebcb8b",
+        "players": [
+          {
+            "cursor": "#eceff4",
+            "selection": "#434c5e99"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Nord Darker",
+      "appearance": "dark",
+      "style": {
+        "border": "#3b4252",
+        "border.variant": "#4b5262",
+        "elevated_surface.background": "#3b4252",
+        "background": "#191C29FF",
+        "element.hover": "#6c99a666",
+        "element.active": "#6c99a666",
+        "element.selected": "#6c99a6",
+        "text": "#eceff4",
+        "text.muted": "#d8dee9",
+        "text.accent": "#88C0D0",
+        "icon.muted": "#d8dee9",
+        "title_bar.background": "#191C29FF",
+        "panel.background": "#191C29FF",
+        "terminal.background": "#191C29FF",
+        "terminal.foreground": "#d8dee9",
+        "terminal.ansi.black": "#3b4252",
+        "terminal.ansi.bright_black": "#4c566a",
+        "terminal.ansi.red": "#bf616a",
+        "terminal.ansi.bright_red": "#bf616a",
+        "terminal.ansi.green": "#a3be8c",
+        "terminal.ansi.bright_green": "#a3be8c",
+        "terminal.ansi.yellow": "#ebcb8b",
+        "terminal.ansi.bright_yellow": "#ebcb8b",
+        "terminal.ansi.blue": "#81a1c1",
+        "terminal.ansi.bright_blue": "#81a1c1",
+        "terminal.ansi.magenta": "#b48ead",
+        "terminal.ansi.bright_magenta": "#b48ead",
+        "terminal.ansi.cyan": "#6c99a6",
+        "terminal.ansi.bright_cyan": "#8fbcbb",
+        "terminal.ansi.white": "#e5e9f0",
+        "terminal.ansi.bright_white": "#eceff4",
+        "error": "#bf616a",
+        "warning": "#ebcb8b",
+        "players": [
+          {
+            "cursor": "#eceff4",
+            "selection": "#434c5e99"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Nord Light",
+      "appearance": "light",
+      "style": {
+        "border": "#e1e4e8",
+        "border.variant": "#e1e4e8",
+        "elevated_surface.background": "#fafbfc",
+        "background": "#eceff4",
+        "element.hover": "#ebf0f4",
+        "element.active": "#ebf0f4",
+        "element.selected": "#e2e5e9",
+        "text": "#444d56",
+        "text.muted": "#6a737d",
+        "title_bar.background": "#e5e9f0",
+        "panel.background": "#f6f8fa",
+        "terminal.ansi.yellow": "#bfa76b",
+        "terminal.ansi.bright_yellow": "#bfa76b",
+        "warning": "#bfa76b",
+        "players": []
+      }
+    }
+  ]
+}

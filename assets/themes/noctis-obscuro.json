@@ -1,0 +1,54 @@
+{
+  "name": "Noctis Obscuro",
+  "author": "Liviu Schera (colors, MIT), adapted to Zed's format for Ruche",
+  "source": "https://github.com/liviuschera/noctis",
+  "themes": [
+    {
+      "name": "Noctis Obscuro",
+      "appearance": "dark",
+      "style": {
+        "background.appearance": "opaque",
+        "background": "#020c0e",
+        "title_bar.background": "#0b1518",
+        "panel.background": "#0b1518",
+        "elevated_surface.background": "#101b1d",
+        "border": "#b2cacd26",
+        "border.variant": "#b2cacd14",
+        "element.hover": "#b2cacd12",
+        "element.active": "#b2cacd24",
+        "element.selected": "#b2cacd1c",
+        "text": "#b2cacd",
+        "text.muted": "#748789",
+        "text.accent": "#40d4e7",
+        "icon.muted": "#748789",
+        "warning": "#e4b781",
+        "error": "#e66533",
+        "success": "#49e9a6",
+        "terminal.background": "#020c0e",
+        "terminal.foreground": "#b2cacd",
+        "terminal.ansi.black": "#324a4d",
+        "terminal.ansi.red": "#e66533",
+        "terminal.ansi.green": "#49e9a6",
+        "terminal.ansi.yellow": "#e4b781",
+        "terminal.ansi.blue": "#49ace9",
+        "terminal.ansi.magenta": "#df769b",
+        "terminal.ansi.cyan": "#49d6e9",
+        "terminal.ansi.white": "#b2cacd",
+        "terminal.ansi.bright_black": "#47686c",
+        "terminal.ansi.bright_red": "#e97749",
+        "terminal.ansi.bright_green": "#60ebb1",
+        "terminal.ansi.bright_yellow": "#e69533",
+        "terminal.ansi.bright_blue": "#60b6eb",
+        "terminal.ansi.bright_magenta": "#e798b3",
+        "terminal.ansi.bright_cyan": "#60dbeb",
+        "terminal.ansi.bright_white": "#c1d4d7",
+        "players": [
+          {
+            "cursor": "#40d4e7",
+            "selection": "#40d4e74d"
+          }
+        ]
+      }
+    }
+  ]
+}

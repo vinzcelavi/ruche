@@ -1,6 +1,7 @@
 //! User settings: embedded JSONC defaults, with `~/.config/ruche/settings.json`
 //! merged over them.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -132,6 +133,109 @@ impl Settings {
         settings.terminal.shell.program = expand_tilde(&settings.terminal.shell.program, home);
         (settings, error)
     }
+}
+
+/// Sets a string of the `theme` section in the settings file, leaving the
+/// rest of it, comments included, as it is.
+pub fn save_theme_setting(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DEFAULT_SETTINGS.to_string(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let text = with_string(&text, "theme", key, value)?;
+    // Written in place: the file may be a link into a dotfiles repository.
+    std::fs::write(path, text).map_err(|error| error.to_string())
+}
+
+/// `text` (JSONC) with the string `section.key` set to `value`.
+fn with_string(text: &str, section: &str, key: &str, value: &str) -> Result<String, String> {
+    parse_jsonc(text).map_err(|error| error.to_string())?;
+    let mut chars: Vec<char> = text.chars().collect();
+    // Same length: positions found in one hold in the other.
+    let stripped: Vec<char> = strip_jsonc(text).chars().collect();
+    let quote = |text: &str| Value::from(text).to_string();
+    let is_object = |start: usize| stripped.get(start) == Some(&'{');
+    let root = skip_blanks(&stripped, 0);
+    if !is_object(root) {
+        return Err("the top level must be an object".to_string());
+    }
+    let (range, new) = match find_value(&stripped, root, section) {
+        Some(section) if is_object(section.start) => {
+            match find_value(&stripped, section.start, key) {
+                Some(old) => (old, quote(value)),
+                None => (
+                    section.start + 1..section.start + 1,
+                    format!(" {}: {},", quote(key), quote(value)),
+                ),
+            }
+        }
+        Some(_) => return Err(format!("`{section}` must be an object")),
+        None => (
+            root + 1..root + 1,
+            format!(
+                "\n  {}: {{ {}: {} }},",
+                quote(section),
+                quote(key),
+                quote(value)
+            ),
+        ),
+    };
+    chars.splice(range, new.chars());
+    Ok(chars.into_iter().collect())
+}
+
+fn skip_blanks(chars: &[char], mut index: usize) -> usize {
+    while chars.get(index).is_some_and(|c| c.is_whitespace()) {
+        index += 1;
+    }
+    index
+}
+
+/// Where the value of `key` is in the object that starts at `start`. `chars`
+/// is valid JSON. Of several same keys the last counts, as for the parser.
+fn find_value(chars: &[char], start: usize, key: &str) -> Option<Range<usize>> {
+    let mut found = None;
+    let mut index = skip_blanks(chars, start + 1);
+    while chars.get(index) == Some(&'"') {
+        let key_end = value_end(chars, index);
+        let name: String = chars[index..key_end].iter().collect();
+        // Over the colon.
+        let value_start = skip_blanks(chars, skip_blanks(chars, key_end) + 1);
+        let value_end = value_end(chars, value_start);
+        if serde_json::from_str::<String>(&name).is_ok_and(|name| name == key) {
+            found = Some(value_start..value_end);
+        }
+        // Over the comma, or the closing brace.
+        index = skip_blanks(chars, skip_blanks(chars, value_end) + 1);
+    }
+    found
+}
+
+/// The end of the JSON value that starts at `start`.
+fn value_end(chars: &[char], start: usize) -> usize {
+    let mut depth = 0;
+    let mut in_string = false;
+    let mut index = start;
+    while let Some(c) = chars.get(index) {
+        match c {
+            '\\' if in_string => index += 1,
+            '"' => in_string = !in_string,
+            _ if in_string => {}
+            '{' | '[' => depth += 1,
+            // A number or a word at the end of the object around it.
+            '}' | ']' if depth == 0 => return index,
+            '}' | ']' => depth -= 1,
+            ',' if depth == 0 => return index,
+            c if depth == 0 && c.is_whitespace() => return index,
+            _ => {}
+        }
+        index += 1;
+        if depth == 0 && !in_string && matches!(c, '"' | '}' | ']') {
+            return index;
+        }
+    }
+    index
 }
 
 fn write_defaults(path: &Path) -> std::io::Result<()> {
@@ -318,5 +422,48 @@ mod tests {
         assert_eq!(value["a"], "// not a comment, \" }");
         assert_eq!(value["b"], serde_json::json!([1, 2]));
         assert!(parse_jsonc("{ \"a\": 1,, }").is_err());
+    }
+
+    #[test]
+    fn a_theme_setting_changes_alone() {
+        let changed = with_string(DEFAULT_SETTINGS, "theme", "dark", "Noctis Obscuro").unwrap();
+        assert_eq!(
+            changed,
+            DEFAULT_SETTINGS.replace(
+                r#""dark": "Catppuccin Mocha (Blue Blur+)""#,
+                r#""dark": "Noctis Obscuro""#
+            )
+        );
+        assert_ne!(changed, DEFAULT_SETTINGS);
+    }
+
+    #[test]
+    fn a_theme_setting_is_found_or_added_in_any_file() {
+        let dark = |text: &str| -> Result<String, String> {
+            let changed = with_string(text, "theme", "dark", "A \"B\"")?;
+            let (settings, error) = Settings::from_user_json(Some(&changed), &home());
+            assert_eq!(error, None, "{changed}");
+            assert_eq!(settings.theme.dark, "A \"B\"", "{changed}");
+            Ok(changed)
+        };
+        for text in [
+            "{}",
+            "{ }",
+            r#"{ "ui_font_size": 14 }"#,
+            r#"{ "theme": {} }"#,
+            r#"{ "theme": { "light": "x" }, "ui_font_size": 14 }"#,
+            // Decoys: another object's key, a key inside a string, comments.
+            r#"{ "x": { "dark": "no" }, "y": "\"theme\": {", "theme": { "dark": "é" } }"#,
+            "{ // \"theme\": { \"dark\": \"no\" }\n \"theme\": { /* dark */ \"dark\" : \"old\", }, }",
+            r#"{ "z": [1, {"a": [2]}], "n":-1.5e3,"b":true,"theme":{"mode":"dark","dark":"old"}}"#,
+        ] {
+            dark(text).unwrap();
+        }
+        // Comments stay.
+        assert!(dark("{ // mine\n }").unwrap().contains("// mine"));
+        // What is not settings is left for the user to repair.
+        for text in ["", "{ nope", "[]", r#"{ "theme": "dark" }"#] {
+            assert!(with_string(text, "theme", "dark", "x").is_err(), "{text}");
+        }
     }
 }

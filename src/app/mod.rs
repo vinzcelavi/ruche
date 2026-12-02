@@ -7,6 +7,7 @@ mod link;
 mod name_editor;
 mod notifications;
 mod pasteboard;
+mod settings_panel;
 mod sidebar;
 mod terminal_view;
 mod workspace;
@@ -66,6 +67,7 @@ fn bind_keys(cx: &mut App) {
     let terminal = Some(terminal_view::KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-,", workspace::ToggleSettings, None),
         KeyBinding::new("cmd-=", workspace::ZoomIn, None),
         KeyBinding::new("cmd-+", workspace::ZoomIn, None),
         KeyBinding::new("cmd--", workspace::ZoomOut, None),
@@ -121,6 +123,8 @@ pub fn run() {
                 Menu {
                     name: "Ruche".into(),
                     items: vec![
+                        MenuItem::action("Settings…", workspace::ToggleSettings),
+                        MenuItem::separator(),
                         MenuItem::action("Quit Ruche", Quit),
                         MenuItem::action("Quit and Stop All Sessions", workspace::QuitAndStopAll),
                     ],

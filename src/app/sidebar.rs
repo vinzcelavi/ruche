@@ -18,18 +18,21 @@ use crate::theme::Theme;
 /// lights; it also serves as the window's drag handle.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 34.0;
 
-/// Height of a project row and of the bottom bar's button.
-const ROW_HEIGHT: f32 = 32.0;
+/// Height of a project row and of the bottom bar's buttons.
+pub(super) const ROW_HEIGHT: f32 = 32.0;
 
 /// Corner radius of a tab: generously rounded.
 const TAB_RADIUS: f32 = 10.0;
 
-/// Side of the icon in the new-tab button, and of the one that closes a tab.
-const NEW_TAB_ICON_SIZE: f32 = 18.0;
+/// Side of the icons in the bottom bar, and of the one that closes a tab.
+const BOTTOM_ICON_SIZE: f32 = 18.0;
 const CLOSE_ICON_SIZE: f32 = 12.0;
 
 /// Panel labels are a notch smaller than the UI font size, as in Zed.
-const LABEL_SCALE: f32 = 0.875;
+pub(super) const LABEL_SCALE: f32 = 0.875;
+
+/// Around the buttons of the bottom bar.
+pub(super) const BOTTOM_BAR_PADDING: f32 = 8.0;
 
 /// Height of a section's label ("Pinned", "Projects", "Tabs"), and the part
 /// of it that keeps the label away from the section above.
@@ -296,33 +299,24 @@ impl Workspace {
                 workspace.move_tab(dragged.id, usize::MAX, cx);
             }))
             .children(rows);
-        let new_tab = div()
-            .id("new-tab")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(ROW_HEIGHT))
-            .rounded(px(TAB_RADIUS))
-            .text_color(theme.text_muted)
-            .hover(|style| style.bg(theme.element_hover).text_color(theme.text))
-            .active(|style| style.bg(theme.element_active))
-            .cursor_pointer()
+        let new_tab = self
+            .bottom_button("new-tab", assets::PLUS)
             .on_click(cx.listener(|workspace, _, _, cx| {
                 workspace.new_session(SessionKind::Claude, cx);
-            }))
-            .child(
-                svg()
-                    .path(assets::PLUS)
-                    .size(px(NEW_TAB_ICON_SIZE))
-                    .text_color(theme.text_muted),
-            );
+            }));
+        let gear = self
+            .bottom_button("settings", assets::GEAR)
+            .on_click(cx.listener(|workspace, _, window, cx| {
+                workspace.toggle_settings(window, cx);
+            }));
         let bottom_bar = div()
             .flex()
             .flex_none()
             .items_center()
-            .p(px(8.0))
-            .child(new_tab);
+            .justify_between()
+            .p(px(BOTTOM_BAR_PADDING))
+            .child(new_tab)
+            .child(gear);
 
         div()
             .id("sidebar")
@@ -340,6 +334,27 @@ impl Workspace {
                 self.menu
                     .as_ref()
                     .map(|(target, position)| self.render_menu(target, *position, cx)),
+            )
+    }
+
+    fn bottom_button(&self, id: &'static str, icon: &'static str) -> Stateful<gpui::Div> {
+        let theme = &self.theme;
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(ROW_HEIGHT))
+            .rounded(px(TAB_RADIUS))
+            .hover(|style| style.bg(theme.element_hover))
+            .active(|style| style.bg(theme.element_active))
+            .cursor_pointer()
+            .child(
+                svg()
+                    .path(icon)
+                    .size(px(BOTTOM_ICON_SIZE))
+                    .text_color(theme.text_muted),
             )
     }
 
@@ -582,7 +597,7 @@ impl Workspace {
             .rounded(px(8.0))
             .border_1()
             .border_color(theme.border)
-            .bg(theme.background)
+            .bg(theme.elevated_surface)
             .shadow_md()
             .text_color(theme.text)
             .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
