@@ -12,13 +12,13 @@ use gpui::{
     relative,
 };
 
+use super::drag::Drag;
 use super::image_tags::ImageTags;
 use super::link::{self, LinkEvent};
 use super::name_editor::{NameEditor, NameEditorEvent};
 use super::notifications::{self, Notification};
 use super::settings_panel::SettingsPanel;
 use super::sidebar::MenuTarget;
-use super::sidebar_edge::EdgeDrag;
 use super::terminal_view::{TerminalEvent, TerminalView};
 use crate::client::ConnectionWriter;
 use crate::daemon::DaemonConfig;
@@ -28,6 +28,7 @@ use crate::protocol::{
     ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind,
 };
 use crate::settings::Settings;
+use crate::surfaces::opaque_panel;
 use crate::theme::Theme;
 
 actions!(
@@ -133,8 +134,8 @@ pub struct Workspace {
     /// Whether `cmd-s` (or a drag of its edge) put the sidebar away. Not
     /// saved: a relaunch shows it.
     pub(super) sidebar_hidden: bool,
-    /// The sidebar's edge, while it is dragged.
-    pub(super) edge_drag: Option<EdgeDrag>,
+    /// What the window itself is dragging.
+    pub(super) drag: Option<Drag>,
     /// The tab under the pointer: its text makes room for the close button.
     pub(super) hovered_tab: Option<SessionId>,
     /// Per session, which picture each `[Image #N]` stands for; here rather
@@ -182,7 +183,7 @@ impl Workspace {
             menu: None,
             settings_panel: None,
             sidebar_hidden: false,
-            edge_drag: None,
+            drag: None,
             hovered_tab: None,
             image_tags: HashMap::new(),
             notifier: if cfg!(test) {
@@ -285,9 +286,9 @@ impl Workspace {
         if settings == self.settings && theme == self.theme {
             return;
         }
-        window.set_background_appearance(super::window_background(&theme));
         self.settings = settings;
         self.theme = theme;
+        self.apply_window_background(window);
         for terminal in self.panes.values() {
             terminal.update(cx, |terminal, cx| {
                 terminal.apply_settings(&self.settings, &self.theme, cx);
@@ -537,7 +538,7 @@ impl Workspace {
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalView::new(id, &self.settings, &self.theme, cx);
             terminal.set_runs_claude(claude);
-            terminal.hold_resize(self.edge_drag.is_some());
+            terminal.hold_resize(self.edge_drag().is_some());
             terminal.set_image_tags(image_tags);
             terminal
         });
@@ -940,7 +941,7 @@ impl Workspace {
                 .gap_2()
                 .px_3()
                 .py_1()
-                .bg(theme.panel_background)
+                .bg(opaque_panel(theme))
                 .border_t_1()
                 .border_color(theme.border)
                 .text_size(px(self.settings.ui_font_size * 0.875))
@@ -1381,12 +1382,12 @@ impl Render for Workspace {
             .text_color(theme.text)
             .font_family(self.settings.ui_font_family.clone())
             .text_size(px(self.settings.ui_font_size))
-            .child(self.render_edge_drag_listener(cx))
+            .child(self.render_drag_listener(cx))
             .children(sidebar)
             .child(main_area)
             .children(self.render_sidebar_edge(window, cx))
             .children(settings_panel)
-            .children(self.render_edge_drag_cover())
+            .children(self.render_drag_cover())
     }
 }
 

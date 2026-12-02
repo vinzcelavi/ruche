@@ -109,14 +109,22 @@ the app runs; a file that cannot be read falls back to the defaults.
 | `new_tab.cwd` | `"~/code"` | Directory of new tabs |
 | `new_tab.command` | `"claude"` | What `cmd-t` runs |
 | `new_tab.status_hooks` | `true` | Give the command Ruche's hooks (`--settings <file>`), which feed the tab's status. Turn off if the command is not Claude Code |
+| `window.opacity` | none | From `0.3` to `1` (opaque), for the whole window, terminals included, with any theme. Text, colored cells, menus and panels stay opaque. Left out, the theme decides |
+| `window.blur` | none | With an opacity under 1: whether what is behind the window is blurred or sharp. Left out, the theme decides |
 | `sidebar.width` | `220` | In pixels. Also set by dragging the sidebar's right edge |
 | `sidebar.floating` | `true` | The sidebar is a rounded card detached from the window's edges. `false`: a panel that fills the window's left side |
 
 The gear at the bottom of the sidebar (`cmd-,`) opens a panel to pick the theme:
 click one, or go through them with the up and down arrows; the app changes at
-once. Under the themes, a switch makes the sidebar float or not. The panel
-writes the matching keys of `settings.json` and leaves the rest of the file,
-comments included, alone.
+once. Under the themes, it has a switch for the floating sidebar, a slider
+for the window's opacity and a switch for the blur. The panel writes the
+matching keys of `settings.json` and leaves the rest of the file, comments
+included, alone. To leave the opacity and the blur to the theme again, remove
+them from the file.
+
+macOS does not blur anything when **Reduce transparency** is on (System
+Settings, Accessibility, Display): what is behind the window is then sharp
+whatever the blur setting.
 
 Themes are Zed theme files. Built in: Zed's own (One, Ayu, Gruvbox), Catppuccin
 with and without blur, Dracula, Everforest, GitHub, Kanagawa, Noctis Obscuro,

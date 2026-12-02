@@ -1,11 +1,9 @@
 //! The sidebar's right edge: dragging it sets the sidebar's width, or hides
 //! the sidebar when it goes far to the left.
 
-use gpui::{
-    Context, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Stateful, Window, canvas, div, prelude::*, px,
-};
+use gpui::{Context, MouseButton, MouseDownEvent, Pixels, Stateful, Window, div, prelude::*, px};
 
+use super::drag::Drag;
 use super::sidebar::{CARD_MARGIN, CARD_RADIUS, HEADER_HEIGHT};
 use super::workspace::Workspace;
 use crate::settings::Settings;
@@ -43,17 +41,33 @@ fn width_for(wanted: f32, window_width: f32) -> f32 {
     wanted.clamp(MIN_WIDTH, max).round()
 }
 
+impl EdgeDrag {
+    pub(super) fn move_to(&mut self, x: Pixels, window_width: Pixels) {
+        let wanted = f32::from(x - self.offset);
+        self.hides = wanted < HIDE_BELOW;
+        self.width = width_for(wanted, window_width.into());
+    }
+}
+
 impl Workspace {
+    /// The sidebar's edge, while it is dragged.
+    pub(super) fn edge_drag(&self) -> Option<&EdgeDrag> {
+        match &self.drag {
+            Some(Drag::Edge(drag)) => Some(drag),
+            _ => None,
+        }
+    }
+
     /// How wide the sidebar is: what the settings say, or the drag under way.
     pub(super) fn sidebar_width(&self) -> f32 {
-        match &self.edge_drag {
+        match self.edge_drag() {
             Some(drag) => drag.width,
             None => self.settings.sidebar.width,
         }
     }
 
     pub(super) fn is_sidebar_shown(&self) -> bool {
-        !self.sidebar_hidden && !self.edge_drag.as_ref().is_some_and(|drag| drag.hides)
+        !self.sidebar_hidden && !self.edge_drag().is_some_and(|drag| drag.hides)
     }
 
     /// Where the sidebar ends and the terminals begin, from the window's left.
@@ -68,7 +82,7 @@ impl Workspace {
     /// `cmd-s`: hides the sidebar, or shows it again. Lasts until the app
     /// quits.
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.end_edge_drag(window, cx);
+        self.end_drag(window, cx);
         if self.sidebar_hidden {
             self.sidebar_hidden = false;
             cx.notify();
@@ -95,81 +109,35 @@ impl Workspace {
             return;
         }
         let width = self.sidebar_width();
-        self.edge_drag = Some(EdgeDrag {
+        self.drag = Some(Drag::Edge(EdgeDrag {
             offset: event.position.x - px(width),
             width,
             hides: false,
-        });
+        }));
         self.hold_resizes(true, cx);
         cx.notify();
     }
 
-    fn drag_edge(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = &mut self.edge_drag else {
-            return;
-        };
-        cx.stop_propagation();
-        if event.pressed_button != Some(MouseButton::Left) {
-            // Released where nobody told.
-            self.end_edge_drag(window, cx);
-            return;
-        }
-        let wanted = f32::from(event.position.x - drag.offset);
-        drag.hides = wanted < HIDE_BELOW;
-        drag.width = width_for(wanted, window.viewport_size().width.into());
-        cx.notify();
-    }
-
-    fn release_edge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edge_drag.is_some() {
-            cx.stop_propagation();
-            self.end_edge_drag(window, cx);
-        }
-    }
-
-    /// The drag is over: the width goes to the settings file. When the
+    /// The edge was released: the width goes to the settings file. When the
     /// sidebar hides, it keeps the width it had for when it comes back.
-    fn end_edge_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = self.edge_drag.take() else {
-            return;
-        };
+    pub(super) fn drop_edge(
+        &mut self,
+        drag: EdgeDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.hold_resizes(false, cx);
         if drag.hides {
             self.hide_sidebar(window, cx);
         } else {
             self.save_sidebar_width(drag.width, window, cx);
         }
-        cx.notify();
     }
 
     fn save_sidebar_width(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
         if width != self.settings.sidebar.width {
             self.set_setting("sidebar", "width", (width as u32).into(), window, cx);
         }
-    }
-
-    /// Hears the mouse before everything else while the edge is dragged, and
-    /// wherever the pointer goes. Must be painted before the rest.
-    pub(super) fn render_edge_drag_listener(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let workspace = cx.entity();
-        canvas(
-            |_, _, _| {},
-            move |_, (), window, _| {
-                let moved = workspace.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture {
-                        moved.update(cx, |workspace, cx| workspace.drag_edge(event, window, cx));
-                    }
-                });
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                        workspace.update(cx, |workspace, cx| workspace.release_edge(window, cx));
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_0()
     }
 
     /// The strip over the edge. It starts below the title bar, where the
@@ -188,7 +156,7 @@ impl Workspace {
         } else {
             0.0
         };
-        let dragged = self.edge_drag.is_some();
+        let dragged = self.edge_drag().is_some();
         let line = div()
             .w(px(LINE))
             .h_full()
@@ -214,19 +182,11 @@ impl Workspace {
                 .child(line),
         )
     }
-
-    /// Covers the window during the drag: the pointer keeps its shape and
-    /// nothing under it lights up.
-    pub(super) fn render_edge_drag_cover(&self) -> Option<gpui::Div> {
-        self.edge_drag
-            .as_ref()
-            .map(|_| div().absolute().size_full().occlude().cursor_col_resize())
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+    use gpui::{Entity, Modifiers, MouseUpEvent, TestAppContext, VisualTestContext, point};
 
     use super::*;
     use crate::app::workspace::test_support::*;

@@ -347,7 +347,11 @@ impl Workspace {
 
     /// What fills the window's regions.
     pub(super) fn surfaces(&self) -> Surfaces {
-        Surfaces::new(&self.theme, self.settings.sidebar.floating)
+        Surfaces::new(
+            &self.theme,
+            self.settings.sidebar.floating,
+            self.window_opacity(),
+        )
     }
 
     fn row_colors(&self) -> RowColors {

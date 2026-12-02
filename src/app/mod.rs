@@ -2,10 +2,12 @@
 
 mod assets;
 mod bundle_notifications;
+mod drag;
 mod image_tags;
 mod link;
 mod name_editor;
 mod notifications;
+mod opacity_slider;
 mod pasteboard;
 mod settings_panel;
 mod sidebar;
@@ -39,16 +41,28 @@ fn themes_dir(settings_path: &std::path::Path) -> std::path::PathBuf {
     settings_path.with_file_name("themes")
 }
 
-/// How the window is composited for a theme.
-fn window_background(theme: &Theme) -> WindowBackgroundAppearance {
-    match theme.background_appearance {
-        BackgroundAppearance::Opaque => WindowBackgroundAppearance::Opaque,
-        BackgroundAppearance::Transparent => WindowBackgroundAppearance::Transparent,
-        BackgroundAppearance::Blurred => WindowBackgroundAppearance::Blurred,
+/// How the window is composited: as the theme wants, unless the settings give
+/// an opacity, a blur or both.
+fn window_background(
+    theme: &Theme,
+    opacity: Option<f32>,
+    blur: Option<bool>,
+) -> WindowBackgroundAppearance {
+    let opaque = match opacity {
+        Some(opacity) => opacity >= 1.0,
+        None => theme.background_appearance == BackgroundAppearance::Opaque,
+    };
+    if opaque {
+        WindowBackgroundAppearance::Opaque
+    } else if blur.unwrap_or(theme.background_appearance == BackgroundAppearance::Blurred) {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        // What is behind stays sharp.
+        WindowBackgroundAppearance::Transparent
     }
 }
 
-fn window_options(theme: &Theme, cx: &App) -> WindowOptions {
+fn window_options(theme: &Theme, settings: &Settings, cx: &App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -59,7 +73,7 @@ fn window_options(theme: &Theme, cx: &App) -> WindowOptions {
             // once the window is open.
             traffic_light_position: Some(point(px(18.0), px(18.0))),
         }),
-        window_background: window_background(theme),
+        window_background: window_background(theme, settings.window.opacity, settings.window.blur),
         window_min_size: Some(size(px(480.0), px(320.0))),
         ..Default::default()
     }
@@ -160,7 +174,7 @@ pub fn run() {
             })
             .detach();
 
-            let options = window_options(&theme, cx);
+            let options = window_options(&theme, &settings, cx);
             cx.open_window(options, |window, cx| {
                 cx.new(|cx| Workspace::new(settings, theme, DaemonConfig::from_env(), window, cx))
             })

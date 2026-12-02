@@ -32,8 +32,7 @@ pub struct TextSpan {
     pub style: TextStyle,
 }
 
-/// Foreground and background of a cell once inverse, dim and hidden are
-/// applied. The background is `None` when it is the terminal's own.
+/// Foreground and background of a cell once inverse and dim are applied. The background is `None` when it is the terminal's own.
 pub fn cell_colors(cell: &Cell, colors: &TerminalColors) -> (Rgba, Option<Rgba>) {
     let mut foreground = if cell.flags & flags::DIM != 0 {
         colors.resolve_dim(cell.fg)
@@ -45,9 +44,6 @@ pub fn cell_colors(cell: &Cell, colors: &TerminalColors) -> (Rgba, Option<Rgba>)
         let swapped = background.unwrap_or(colors.background);
         background = Some(foreground);
         foreground = swapped;
-    }
-    if cell.flags & flags::HIDDEN != 0 {
-        foreground = background.unwrap_or(colors.background);
     }
     (foreground, background)
 }
@@ -84,7 +80,7 @@ pub fn layout_line(line: &Line, colors: &TerminalColors) -> (Vec<BackgroundSpan>
             underline: cell.flags & flags::UNDERLINE != 0,
             strikeout: cell.flags & flags::STRIKEOUT != 0,
         };
-        let draws_nothing = cell.flags & flags::WIDE_SPACER != 0
+        let draws_nothing = cell.flags & (flags::WIDE_SPACER | flags::HIDDEN) != 0
             || (cell.c == ' ' && cell.zerowidth.is_empty() && !style.underline && !style.strikeout);
         if draws_nothing {
             batch_open = false;
@@ -277,11 +273,12 @@ mod tests {
             ..Cell::default()
         };
         assert_eq!(cell_colors(&dim, &colors).0, colors.dim_ansi[2]);
-        assert_eq!(cell_colors(&hidden, &colors).0, colors.background);
 
+        // Hidden text is not drawn at all: in the background's color, it would
+        // show on a translucent window.
         let line = Line {
             wrapped: false,
-            cells: vec![underlined_blank, bold_italic],
+            cells: vec![underlined_blank, hidden, bold_italic],
         };
         let (_, texts) = layout_line(&line, &colors);
         assert_eq!(texts.len(), 2);

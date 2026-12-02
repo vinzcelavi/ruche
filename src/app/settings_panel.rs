@@ -1,10 +1,13 @@
 //! The settings panel: picks the theme, with the app itself as the preview.
 //! Everything goes through `settings.json`, as if the user had edited it.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    Bounds, Context, Corner, Deferred, FocusHandle, KeyDownEvent, MouseDownEvent, PromptLevel,
-    Rgba, ScrollHandle, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*,
-    px, size,
+    Bounds, Context, Corner, Deferred, FocusHandle, KeyDownEvent, MouseDownEvent, Pixels,
+    PromptLevel, Rgba, ScrollHandle, SharedString, Stateful, Window, anchored, deferred, div,
+    point, prelude::*, px, size,
 };
 
 use serde_json::Value;
@@ -12,7 +15,7 @@ use serde_json::Value;
 use super::sidebar::{BOTTOM_BAR_PADDING, LABEL_SCALE, ROW_HEIGHT};
 use super::workspace::Workspace;
 use crate::settings::{self, ThemeMode};
-use crate::theme::{Appearance, Theme};
+use crate::theme::{Appearance, BackgroundAppearance, Theme};
 
 const PANEL_WIDTH: f32 = 300.0;
 
@@ -27,7 +30,7 @@ const PANEL_CHROME: f32 = 120.0 + OPTIONS_HEIGHT;
 /// The options under the themes: a row each, with some room around.
 const OPTION_ROW_HEIGHT: f32 = 32.0;
 const OPTIONS_PADDING: f32 = 6.0;
-const OPTIONS_HEIGHT: f32 = OPTION_ROW_HEIGHT + 2.0 * OPTIONS_PADDING;
+const OPTIONS_HEIGHT: f32 = 3.0 * OPTION_ROW_HEIGHT + 2.0 * OPTIONS_PADDING;
 
 /// A switch, and the knob that slides in it.
 const SWITCH_WIDTH: f32 = 34.0;
@@ -48,6 +51,8 @@ pub(super) struct SettingsPanel {
     themes: Vec<Theme>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    /// Where the opacity slider was last painted.
+    slider: Rc<Cell<Bounds<Pixels>>>,
 }
 
 /// How tall the list of themes may be in this window.
@@ -66,6 +71,7 @@ impl Workspace {
             themes: Theme::all(&super::themes_dir(&self.daemon.settings_path)),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            slider: Rc::default(),
         };
         window.focus(&panel.focus_handle);
         self.settings_panel = Some(panel);
@@ -238,7 +244,11 @@ impl Workspace {
             .track_scroll(&panel.scroll)
             .children(rows);
 
-        let floating = self.settings.sidebar.floating;
+        let blur = self
+            .settings
+            .window
+            .blur
+            .unwrap_or(theme.background_appearance == BackgroundAppearance::Blurred);
         let options = div()
             .flex()
             .flex_col()
@@ -247,19 +257,17 @@ impl Workspace {
             .py(px(OPTIONS_PADDING))
             .border_t_1()
             .border_color(theme.border)
-            .child(self.option_row("Floating sidebar").child(
-                self.switch("floating", floating).on_click(cx.listener(
-                    move |workspace, _, window, cx| {
-                        workspace.set_setting(
-                            "sidebar",
-                            "floating",
-                            (!floating).into(),
-                            window,
-                            cx,
-                        );
-                    },
-                )),
-            ));
+            .child(self.switch_row(
+                "Floating sidebar",
+                ("sidebar", "floating"),
+                self.settings.sidebar.floating,
+                cx,
+            ))
+            .child(
+                self.option_row("Opacity")
+                    .child(self.render_opacity_slider(panel.slider.clone(), cx)),
+            )
+            .child(self.switch_row("Blur", ("window", "blur"), blur, cx));
 
         let open_file = div()
             .id("open-settings-file")
@@ -331,15 +339,22 @@ impl Workspace {
             .child(label)
     }
 
-    fn switch(&self, id: &'static str, on: bool) -> Stateful<gpui::Div> {
+    /// A yes or no option, under `section` and `key` in the settings file.
+    fn switch_row(
+        &self,
+        label: &'static str,
+        (section, key): (&'static str, &'static str),
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let theme = &self.theme;
         let (track, knob) = match on {
             true => (theme.text_accent, theme.elevated_surface),
             false => (theme.border, theme.text_muted),
         };
-        div()
-            .id(id)
-            .debug_selector(|| id.to_string())
+        let switch = div()
+            .id(key)
+            .debug_selector(|| key.to_string())
             .flex()
             .flex_none()
             .items_center()
@@ -350,7 +365,11 @@ impl Workspace {
             .rounded_full()
             .bg(track)
             .cursor_pointer()
-            .child(div().size(px(KNOB_SIZE)).rounded_full().bg(knob))
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                workspace.set_setting(section, key, (!on).into(), window, cx);
+            }))
+            .child(div().size(px(KNOB_SIZE)).rounded_full().bg(knob));
+        self.option_row(label).child(switch)
     }
 
     /// Whether a window position is on the gear, at the right end of the

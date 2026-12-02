@@ -48,6 +48,8 @@ pub enum BackgroundAppearance {
 /// Colors of the terminal grid (`terminal.*`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TerminalColors {
+    /// Opaque, whatever the window lets through: text is drawn in this color,
+    /// and popups on it.
     pub background: Rgba,
     pub foreground: Rgba,
     pub dim_foreground: Rgba,
@@ -114,6 +116,9 @@ pub struct Theme {
     pub background: Rgba,
     pub title_bar_background: Rgba,
     pub panel_background: Rgba,
+    /// What fills the terminals' area: their background, translucent when the
+    /// theme wants it so.
+    pub terminal_area: Rgba,
     /// Of what floats over the rest: menus, the settings panel. Opaque.
     pub elevated_surface: Rgba,
     pub border: Rgba,
@@ -266,10 +271,14 @@ impl Theme {
         let text_accent = color("text.accent")?.unwrap_or(text);
         let border = color("border")?.unwrap_or(faded(text, 0.15));
         let foreground = color("terminal.foreground")?.unwrap_or(text);
-        let terminal_background = color("terminal.background")?.unwrap_or(Rgba {
+        let terminal_area = color("terminal.background")?.unwrap_or(Rgba {
             a: 1.0,
             ..background
         });
+        let terminal_background = Rgba {
+            a: 1.0,
+            ..terminal_area
+        };
 
         let mut ansi = [Rgba::default(); 16];
         let mut dim_ansi = [Rgba::default(); 8];
@@ -303,6 +312,7 @@ impl Theme {
             background,
             title_bar_background: color("title_bar.background")?.unwrap_or(background),
             panel_background: color("panel.background")?.unwrap_or(background),
+            terminal_area,
             elevated_surface: Rgba {
                 a: 1.0,
                 ..color("elevated_surface.background")?.unwrap_or(terminal_background)

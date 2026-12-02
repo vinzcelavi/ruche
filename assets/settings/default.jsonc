@@ -31,6 +31,13 @@
     // command is not Claude Code.
     "status_hooks": true
   },
+  // The whole window, terminals included. What is left out is up to the theme.
+  "window": {
+    // From 0.3 to 1 (opaque).
+    // "opacity": 0.8,
+    // Whether what is behind the window is blurred or sharp.
+    // "blur": true
+  },
   "sidebar": {
     "width": 220,
     // true: a card detached from the window's edges. false: a panel that

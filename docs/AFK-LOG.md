@@ -644,3 +644,22 @@
   text's color (`RowColors`). The traffic lights are at (18, 18) in both
   modes, and the list starts at 40 px. What depends on where the sidebar is
   (gear, edge, panel, tests) asks `sidebar_bounds`. Looked at on screen.
+- **Transparency: done; the blur could not be seen.** `src/surfaces.rs`,
+  `src/app/opacity_slider.rs` and `src/app/drag.rs` (new; the latter is the
+  edge's drag made common with the slider's), `src/settings.rs`,
+  `src/theme.rs`, `src/spans.rs`, `src/app/mod.rs`.
+  - Each region is painted once. Around a translucent card, the fill is a
+    frame (the border of a larger rounded quad). Measured on a capture at
+    70 %: alpha 178/255 in the frame, the card and the terminals alike.
+  - `TerminalColors.background` is now always opaque (text under the block
+    cursor, inverse cells, popups); `Theme.terminal_area` keeps the theme's
+    own alpha for the region. Hidden text (SGR 8) is no longer drawn: in the
+    background's color it would show on a translucent window. The "Process
+    exited" bar is opaque.
+  - An opacity without `blur` keeps the theme's choice (blurred for Blur+,
+    sharp for the others). `blur` alone changes a theme that is already
+    translucent and leaves an opaque one opaque.
+  - **Blur not checked:** macOS's "Reduce transparency" is on on this Mac
+    (`shouldReduceTransparency` is true). A bare `NSVisualEffectView`, without
+    any of Ruche's code, comes out solid gray there. So Blur on and off look
+    the same (sharp) as long as that system setting is on. It was not touched.

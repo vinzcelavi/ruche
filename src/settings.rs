@@ -50,6 +50,18 @@ pub struct NewTab {
     pub status_hooks: bool,
 }
 
+/// The least opaque a window can be.
+pub const MIN_OPACITY: f32 = 0.3;
+
+/// What is left out is up to the theme.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WindowSettings {
+    /// Of the whole window, from `MIN_OPACITY` to 1.
+    pub opacity: Option<f32>,
+    /// Whether what is behind the window is blurred.
+    pub blur: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Sidebar {
     pub width: f32,
@@ -66,6 +78,7 @@ pub struct Settings {
     pub buffer_font_size: f32,
     pub terminal: TerminalSettings,
     pub new_tab: NewTab,
+    pub window: WindowSettings,
     pub sidebar: Sidebar,
 }
 
@@ -131,6 +144,10 @@ impl Settings {
         let mut settings: Settings = settings.unwrap_or_else(|| {
             serde_json::from_value(defaults).expect("embedded defaults are complete")
         });
+        settings.window.opacity = settings
+            .window
+            .opacity
+            .map(|opacity| opacity.clamp(MIN_OPACITY, 1.0));
         settings.new_tab.cwd = expand_tilde(&settings.new_tab.cwd, home);
         settings.terminal.shell.program = expand_tilde(&settings.terminal.shell.program, home);
         (settings, error)
@@ -352,6 +369,23 @@ mod tests {
         assert_eq!(settings.new_tab.cwd, "/Users/someone/code");
         assert_eq!(settings.sidebar.width, 220.0);
         assert!(settings.sidebar.floating);
+        // The theme's business.
+        assert_eq!(settings.window.opacity, None);
+        assert_eq!(settings.window.blur, None);
+    }
+
+    #[test]
+    fn the_windows_opacity_stays_within_bounds() {
+        let opacity = |value: &str| {
+            let user = format!(r#"{{ "window": {{ "opacity": {value} }} }}"#);
+            let (settings, error) = Settings::from_user_json(Some(&user), &home());
+            assert_eq!(error, None);
+            settings.window.opacity
+        };
+        assert_eq!(opacity("0.7"), Some(0.7));
+        assert_eq!(opacity("0"), Some(MIN_OPACITY));
+        assert_eq!(opacity("70"), Some(1.0));
+        assert_eq!(opacity("null"), None);
     }
 
     #[test]

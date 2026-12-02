@@ -22,22 +22,45 @@ pub struct Surfaces {
 }
 
 impl Surfaces {
-    pub fn new(theme: &Theme, floating: bool) -> Surfaces {
-        let terminal = theme.terminal.background;
-        if floating {
-            Surfaces {
+    /// `opacity` is the settings' say on the whole window: the theme's colors
+    /// are then made opaque, and each region gets that opacity once. Without
+    /// it, the theme's own translucency stays.
+    pub fn new(theme: &Theme, floating: bool, opacity: Option<f32>) -> Surfaces {
+        let at = |opacity: f32, color: Rgba| Rgba {
+            a: opacity,
+            ..color
+        };
+        let terminal = match opacity {
+            Some(opacity) => at(opacity, theme.terminal.background),
+            None => theme.terminal_area,
+        };
+        match (floating, opacity) {
+            (true, _) => Surfaces {
                 window: None,
                 sidebar: notch_lighter(terminal),
                 terminal,
-            }
-        } else {
-            Surfaces {
+            },
+            (false, Some(opacity)) => Surfaces {
+                window: None,
+                sidebar: at(opacity, opaque_panel(theme)),
+                terminal,
+            },
+            (false, None) => Surfaces {
                 window: Some(theme.background),
                 sidebar: theme.panel_background,
                 terminal,
-            }
+            },
         }
     }
+}
+
+/// The theme's panel color with nothing showing through.
+pub fn opaque_panel(theme: &Theme) -> Rgba {
+    Rgba {
+        a: 1.0,
+        ..theme.background
+    }
+    .blend(theme.panel_background)
 }
 
 /// The colors of the sidebar's rows and buttons, over its background.
@@ -55,7 +78,7 @@ impl RowColors {
     pub fn new(theme: &Theme, floating: bool) -> RowColors {
         let sidebar = Rgba {
             a: 1.0,
-            ..Surfaces::new(theme, floating).sidebar
+            ..Surfaces::new(theme, floating, None).sidebar
         };
         let visible = |color: Rgba, alpha: f32| {
             if !floating || difference(sidebar, sidebar.blend(color)) >= VISIBLE_STEP {
@@ -113,7 +136,7 @@ mod tests {
     fn a_fixed_sidebar_keeps_the_themes_colors() {
         for theme in builtin_themes() {
             assert_eq!(
-                Surfaces::new(&theme, false),
+                Surfaces::new(&theme, false, None),
                 Surfaces {
                     window: Some(theme.background),
                     sidebar: theme.panel_background,
@@ -128,7 +151,7 @@ mod tests {
     #[test]
     fn a_floating_sidebar_stands_out_in_every_theme() {
         for theme in builtin_themes() {
-            let surfaces = Surfaces::new(&theme, true);
+            let surfaces = Surfaces::new(&theme, true, None);
             assert_eq!(surfaces.window, None, "{}", theme.name);
             assert_eq!(surfaces.terminal, theme.terminal.background);
             assert_eq!(surfaces.sidebar.a, surfaces.terminal.a);
@@ -143,11 +166,29 @@ mod tests {
         }
         // Lighter on a dark theme, darker only where white is too close.
         let lighter = |name: &str| {
-            let surfaces = Surfaces::new(&Theme::builtin(name).unwrap(), true);
+            let surfaces = Surfaces::new(&Theme::builtin(name).unwrap(), true, None);
             surfaces.sidebar.g > surfaces.terminal.g
         };
         assert!(lighter(Theme::DEFAULT));
         assert!(lighter("Catppuccin Latte (Blue Blur+)"));
         assert!(!lighter("Vercel Light"));
+    }
+
+    #[test]
+    fn an_opacity_applies_once_to_each_region_of_any_theme() {
+        for theme in builtin_themes() {
+            for floating in [false, true] {
+                let solid = Surfaces::new(&theme, floating, Some(1.0));
+                let through = Surfaces::new(&theme, floating, Some(0.7));
+                assert_eq!((solid.window, through.window), (None, None));
+                for (solid, through) in [
+                    (solid.sidebar, through.sidebar),
+                    (solid.terminal, through.terminal),
+                ] {
+                    assert_eq!((solid.a, through.a), (1.0, 0.7), "{}", theme.name);
+                    assert_eq!(Rgba { a: 1.0, ..through }, solid);
+                }
+            }
+        }
     }
 }
