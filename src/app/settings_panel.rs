@@ -268,9 +268,10 @@ impl Workspace {
             .child(header)
             .child(list)
             .child(open_file);
-        // Next to the sidebar, which shows the theme too.
+        // Next to the sidebar, which shows the theme too; at the window's
+        // edge without it.
         let corner = point(
-            px(self.sidebar_width() + PANEL_MARGIN),
+            px(self.sidebar_right() + PANEL_MARGIN),
             viewport.height - px(PANEL_MARGIN),
         );
         Some(
@@ -287,6 +288,9 @@ impl Workspace {
     /// Whether a window position is on the gear, at the right end of the
     /// sidebar's bottom bar.
     fn is_over_gear(&self, position: gpui::Point<gpui::Pixels>, window: &Window) -> bool {
+        if !self.is_sidebar_shown() {
+            return false;
+        }
         let right = self.sidebar_width() - BOTTOM_BAR_PADDING;
         let bottom = f32::from(window.viewport_size().height) - BOTTOM_BAR_PADDING;
         let within =
@@ -434,6 +438,19 @@ mod tests {
         assert!(is_open(&workspace, cx));
         assert_ne!(theme_name(&workspace, cx), Theme::DEFAULT);
         cx.simulate_click(point(px(900.0), px(100.0)), Modifiers::none());
+        assert!(!is_open(&workspace, cx));
+
+        // Without the sidebar, the panel sits at the window's edge, where the
+        // gear no longer is.
+        cx.simulate_keystrokes("cmd-s cmd-,");
+        assert!(is_open(&workspace, cx));
+        let inside = point(px(PANEL_MARGIN + 20.0), height - px(80.0));
+        cx.simulate_click(inside, Modifiers::none());
+        assert!(is_open(&workspace, cx));
+        cx.simulate_click(
+            point(px(PANEL_MARGIN + PANEL_WIDTH + 20.0), height - px(80.0)),
+            Modifiers::none(),
+        );
         assert!(!is_open(&workspace, cx));
         daemon.shutdown();
     }

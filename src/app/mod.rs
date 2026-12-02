@@ -69,6 +69,7 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-,", workspace::ToggleSettings, None),
+        KeyBinding::new("cmd-s", workspace::ToggleSidebar, None),
         KeyBinding::new("cmd-=", workspace::ZoomIn, None),
         KeyBinding::new("cmd-+", workspace::ZoomIn, None),
         KeyBinding::new("cmd--", workspace::ZoomOut, None),
@@ -143,6 +144,10 @@ pub fn run() {
                         MenuItem::action("Next Tab", workspace::NextTab),
                         MenuItem::action("Previous Tab", workspace::PreviousTab),
                     ],
+                },
+                Menu {
+                    name: "View".into(),
+                    items: vec![MenuItem::action("Toggle Sidebar", workspace::ToggleSidebar)],
                 },
             ]);
             // Closing the window quits the app; the sessions live in the daemon.

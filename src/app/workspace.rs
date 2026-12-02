@@ -35,6 +35,7 @@ actions!(
     [
         QuitAndStopAll,
         ToggleSettings,
+        ToggleSidebar,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -129,6 +130,9 @@ pub struct Workspace {
     pub(super) menu: Option<(MenuTarget, gpui::Point<Pixels>)>,
     /// The settings panel, while it is open.
     pub(super) settings_panel: Option<SettingsPanel>,
+    /// Whether `cmd-s` (or a drag of its edge) put the sidebar away. Not
+    /// saved: a relaunch shows it.
+    pub(super) sidebar_hidden: bool,
     /// The sidebar's edge, while it is dragged.
     pub(super) edge_drag: Option<EdgeDrag>,
     /// The tab under the pointer: its text makes room for the close button.
@@ -177,6 +181,7 @@ impl Workspace {
             groups: None,
             menu: None,
             settings_panel: None,
+            sidebar_hidden: false,
             edge_drag: None,
             hovered_tab: None,
             image_tags: HashMap::new(),
@@ -676,12 +681,8 @@ impl Workspace {
             &editor.focus_handle(cx),
             window,
             move |workspace, window, cx| {
-                let Some((renamed, editor)) = &workspace.renaming else {
-                    return;
-                };
-                if *renamed == id {
-                    let name = editor.read(cx).text().to_string();
-                    workspace.finish_rename(id, Some(name), window, cx);
+                if matches!(&workspace.renaming, Some((renamed, _)) if *renamed == id) {
+                    workspace.commit_rename(window, cx);
                 }
             },
         )
@@ -689,6 +690,14 @@ impl Workspace {
         window.focus(&editor.focus_handle(cx));
         self.renaming = Some((id, editor));
         cx.notify();
+    }
+
+    /// Ends the rename under way, if any, with what was typed.
+    pub(super) fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, editor)) = &self.renaming {
+            let (id, name) = (*id, editor.read(cx).text().to_string());
+            self.finish_rename(id, Some(name), window, cx);
+        }
     }
 
     /// Ends the rename; `name` is sent to the daemon unless the edit was
@@ -1232,7 +1241,9 @@ impl Render for Workspace {
             .as_ref()
             .map(|layout| self.render_layout(layout, &mut Vec::new(), cx));
         let theme = &self.theme;
-        let sidebar = self.render_sidebar(window, cx);
+        let sidebar = self
+            .is_sidebar_shown()
+            .then(|| self.render_sidebar(window, cx));
         let settings_panel = self.render_settings_panel(window, cx);
         let workspace = cx.entity();
         // Under the transparent title bar the system moves the window on a
@@ -1294,6 +1305,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|workspace, _: &ToggleSettings, window, cx| {
                 workspace.toggle_settings(window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &ToggleSidebar, window, cx| {
+                workspace.toggle_sidebar(window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &ZoomIn, window, cx| {
                 workspace.set_zoom(workspace.zoom + 1.0, window, cx);
@@ -1367,9 +1381,9 @@ impl Render for Workspace {
             .font_family(self.settings.ui_font_family.clone())
             .text_size(px(self.settings.ui_font_size))
             .child(self.render_edge_drag_listener(cx))
-            .child(sidebar)
+            .children(sidebar)
             .child(main_area)
-            .child(self.render_sidebar_edge(cx))
+            .children(self.render_sidebar_edge(cx))
             .children(settings_panel)
             .children(self.render_edge_drag_cover())
     }

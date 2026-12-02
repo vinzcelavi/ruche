@@ -48,6 +48,7 @@ understand each other.
 | `cmd-alt-arrows` | Move the keyboard to the pane on that side |
 | `cmd-c` / `cmd-v` | Copy the selection / paste. In a Claude tab, pasting an image hands it to Claude Code and shows a thumbnail for a few seconds |
 | `cmd-+` / `cmd--` / `cmd-0` | Bigger / smaller text (terminal and sidebar) / back to the settings' sizes. Not saved |
+| `cmd-s` | Hide the sidebar, or show it again. A relaunch always shows it |
 | `cmd-,` | Theme panel |
 | `cmd-k` | Clear the screen and the scrollback |
 | `cmd-q` | Quit the app; sessions keep running |
@@ -70,7 +71,8 @@ right click on a Claude tab → **Add Folder to Claude…** to pick a folder tha
 Ruche hands to Claude Code as `/add-dir <folder>` (Claude then asks to confirm;
 type it on an empty prompt, as the command is added to whatever is there). Drag the line between two panes to resize them.
 Drag the sidebar's right edge to make it wider or narrower (160 to 480 pixels);
-a double click on it goes back to 220.
+a double click on it goes back to 220. Dragged far to the left, it hides the
+sidebar, as `cmd-s` does.
 
 The sidebar can hold projects: the `+` next to **Projects** adds a folder, the
 `+` of a hovered project opens a Claude tab in that folder. Tabs are filed by

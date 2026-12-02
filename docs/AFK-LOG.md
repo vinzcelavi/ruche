@@ -628,3 +628,10 @@
   blank on the right) and get one resize on release. Besides 160 and 480, a
   drag leaves 200 px to the terminals in a narrow window. The grip starts
   under the title bar, where macOS moves the window.
+- **`cmd-s` hides the sidebar: done.** `src/app/sidebar_edge.rs`,
+  `src/app/workspace.rs`, `src/app/mod.rs`, `src/app/settings_panel.rs`. The
+  action is `ToggleSidebar`, in a new View menu. Dragged under 80 px the
+  sidebar disappears at once, and reappears if the drag comes back; released
+  there, it stays hidden and keeps its former width for the next time. A tab
+  name being typed is kept. The strip above the terminals was already there
+  for the traffic lights.
