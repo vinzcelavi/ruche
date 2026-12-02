@@ -326,7 +326,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(self.settings.sidebar.width))
+            .w(px(self.sidebar_width()))
             .h_full()
             .pt(px(TITLE_BAR_HEIGHT))
             .bg(theme.panel_background)
@@ -480,7 +480,7 @@ impl Workspace {
                 .filter_map(|session| session.claude_state),
         );
         let holds_focus = collapsed && self.active_session(cx).is_some_and(in_project);
-        let mut available = self.settings.sidebar.width
+        let mut available = self.sidebar_width()
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
             - FOLDER_ICON_SIZE
             - CLOSE_BUTTON_SIZE
@@ -833,7 +833,7 @@ impl Workspace {
         let family = self.settings.ui_font_family.clone();
         let title_size = self.settings.ui_font_size * LABEL_SCALE;
         let path_size = self.settings.ui_font_size * PATH_SCALE;
-        let mut available = self.settings.sidebar.width
+        let mut available = self.sidebar_width()
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
             - SPINNER_WIDTH
             - ICON_GAP

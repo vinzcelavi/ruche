@@ -620,3 +620,11 @@
   default UI size (`SECTION_SCALE`), in `Theme::text_faint`: `text_muted` at
   60 %, so it is more discreet than `text_muted` in every theme by
   construction, light ones included.
+- **Sidebar width by dragging its edge: done.** `src/app/sidebar_edge.rs` (new),
+  `src/settings.rs` (`save_setting` writes any JSON value in any section),
+  `src/app/workspace.rs`, `src/app/terminal_view.rs`. The drag is heard at the
+  window's level, before everything else, so nothing reaches the terminals.
+  While it lasts the sessions keep their size (the text is cut or leaves a
+  blank on the right) and get one resize on release. Besides 160 and 480, a
+  drag leaves 200 px to the terminals in a narrow window. The grip starts
+  under the title bar, where macOS moves the window.

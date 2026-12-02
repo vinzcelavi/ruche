@@ -6,6 +6,8 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
+use serde_json::Value;
+
 use super::sidebar::{BOTTOM_BAR_PADDING, LABEL_SCALE, ROW_HEIGHT};
 use super::workspace::Workspace;
 use crate::settings::{self, ThemeMode};
@@ -103,16 +105,17 @@ impl Workspace {
         }
     }
 
-    /// Writes a setting of the `theme` section, then applies the file.
-    fn set_theme_setting(
+    /// Writes `section.key` in the settings file, then applies the file.
+    pub(super) fn set_setting(
         &mut self,
+        section: &str,
         key: &str,
-        value: &str,
+        value: Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let path = self.daemon.settings_path.clone();
-        if let Err(error) = settings::save_theme_setting(&path, key, value) {
+        if let Err(error) = settings::save_setting(&path, section, key, &value) {
             // Nothing to choose: the answer does not matter.
             drop(window.prompt(
                 PromptLevel::Warning,
@@ -131,7 +134,7 @@ impl Workspace {
             Appearance::Dark => "dark",
             Appearance::Light => "light",
         };
-        self.set_theme_setting(key, name, window, cx);
+        self.set_setting("theme", key, name.into(), window, cx);
     }
 
     /// Up and down go through the themes, escape and enter close.
@@ -190,7 +193,7 @@ impl Workspace {
                         .hover(|style| style.bg(theme.element_hover)),
                 })
                 .on_click(cx.listener(move |workspace, _, window, cx| {
-                    workspace.set_theme_setting("mode", value, window, cx);
+                    workspace.set_setting("theme", "mode", value.into(), window, cx);
                     workspace.center_theme(window);
                 }))
                 .child(label)
@@ -267,7 +270,7 @@ impl Workspace {
             .child(open_file);
         // Next to the sidebar, which shows the theme too.
         let corner = point(
-            px(self.settings.sidebar.width + PANEL_MARGIN),
+            px(self.sidebar_width() + PANEL_MARGIN),
             viewport.height - px(PANEL_MARGIN),
         );
         Some(
@@ -284,7 +287,7 @@ impl Workspace {
     /// Whether a window position is on the gear, at the right end of the
     /// sidebar's bottom bar.
     fn is_over_gear(&self, position: gpui::Point<gpui::Pixels>, window: &Window) -> bool {
-        let right = self.settings.sidebar.width - BOTTOM_BAR_PADDING;
+        let right = self.sidebar_width() - BOTTOM_BAR_PADDING;
         let bottom = f32::from(window.viewport_size().height) - BOTTOM_BAR_PADDING;
         let within =
             |value: gpui::Pixels, end: f32| (end - ROW_HEIGHT..end).contains(&f32::from(value));
@@ -379,7 +382,7 @@ mod tests {
 
         // The light mode has its own theme and its own list.
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.set_theme_setting("mode", "light", window, cx);
+            workspace.set_setting("theme", "mode", "light".into(), window, cx);
             assert_eq!(workspace.theme.name, "Catppuccin Latte (Blue Blur+)");
             let offered = workspace.offered_themes(window);
             assert!(
@@ -438,7 +441,13 @@ mod tests {
     #[gpui::test]
     fn the_panel_opens_on_the_current_theme(cx: &mut TestAppContext) {
         let (daemon, config) = start_daemon("settings-scroll");
-        settings::save_theme_setting(&config.settings_path, "dark", "Tokyo Night").unwrap();
+        settings::save_setting(
+            &config.settings_path,
+            "theme",
+            "dark",
+            &"Tokyo Night".into(),
+        )
+        .unwrap();
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
         workspace.update_in(cx, |workspace, window, cx| {

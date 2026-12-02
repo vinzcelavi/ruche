@@ -135,21 +135,21 @@ impl Settings {
     }
 }
 
-/// Sets a string of the `theme` section in the settings file, leaving the
-/// rest of it, comments included, as it is.
-pub fn save_theme_setting(path: &Path, key: &str, value: &str) -> Result<(), String> {
+/// Sets `section.key` in the settings file, leaving the rest of it, comments
+/// included, as it is.
+pub fn save_setting(path: &Path, section: &str, key: &str, value: &Value) -> Result<(), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => DEFAULT_SETTINGS.to_string(),
         Err(error) => return Err(error.to_string()),
     };
-    let text = with_string(&text, "theme", key, value)?;
+    let text = with_value(&text, section, key, value)?;
     // Written in place: the file may be a link into a dotfiles repository.
     std::fs::write(path, text).map_err(|error| error.to_string())
 }
 
-/// `text` (JSONC) with the string `section.key` set to `value`.
-fn with_string(text: &str, section: &str, key: &str, value: &str) -> Result<String, String> {
+/// `text` (JSONC) with `section.key` set to `value`.
+fn with_value(text: &str, section: &str, key: &str, value: &Value) -> Result<String, String> {
     parse_jsonc(text).map_err(|error| error.to_string())?;
     let mut chars: Vec<char> = text.chars().collect();
     // Same length: positions found in one hold in the other.
@@ -163,22 +163,17 @@ fn with_string(text: &str, section: &str, key: &str, value: &str) -> Result<Stri
     let (range, new) = match find_value(&stripped, root, section) {
         Some(section) if is_object(section.start) => {
             match find_value(&stripped, section.start, key) {
-                Some(old) => (old, quote(value)),
+                Some(old) => (old, value.to_string()),
                 None => (
                     section.start + 1..section.start + 1,
-                    format!(" {}: {},", quote(key), quote(value)),
+                    format!(" {}: {value},", quote(key)),
                 ),
             }
         }
         Some(_) => return Err(format!("`{section}` must be an object")),
         None => (
             root + 1..root + 1,
-            format!(
-                "\n  {}: {{ {}: {} }},",
-                quote(section),
-                quote(key),
-                quote(value)
-            ),
+            format!("\n  {}: {{ {}: {value} }},", quote(section), quote(key)),
         ),
     };
     chars.splice(range, new.chars());
@@ -426,7 +421,8 @@ mod tests {
 
     #[test]
     fn a_theme_setting_changes_alone() {
-        let changed = with_string(DEFAULT_SETTINGS, "theme", "dark", "Noctis Obscuro").unwrap();
+        let changed =
+            with_value(DEFAULT_SETTINGS, "theme", "dark", &"Noctis Obscuro".into()).unwrap();
         assert_eq!(
             changed,
             DEFAULT_SETTINGS.replace(
@@ -440,7 +436,7 @@ mod tests {
     #[test]
     fn a_theme_setting_is_found_or_added_in_any_file() {
         let dark = |text: &str| -> Result<String, String> {
-            let changed = with_string(text, "theme", "dark", "A \"B\"")?;
+            let changed = with_value(text, "theme", "dark", &"A \"B\"".into())?;
             let (settings, error) = Settings::from_user_json(Some(&changed), &home());
             assert_eq!(error, None, "{changed}");
             assert_eq!(settings.theme.dark, "A \"B\"", "{changed}");
@@ -463,7 +459,27 @@ mod tests {
         assert!(dark("{ // mine\n }").unwrap().contains("// mine"));
         // What is not settings is left for the user to repair.
         for text in ["", "{ nope", "[]", r#"{ "theme": "dark" }"#] {
-            assert!(with_string(text, "theme", "dark", "x").is_err(), "{text}");
+            assert!(
+                with_value(text, "theme", "dark", &"x".into()).is_err(),
+                "{text}"
+            );
         }
+    }
+
+    #[test]
+    fn numbers_and_booleans_are_set_too() {
+        let set = |text: &str, value: Value| with_value(text, "sidebar", "width", &value).unwrap();
+        assert_eq!(
+            set(DEFAULT_SETTINGS, 264.into()),
+            DEFAULT_SETTINGS.replace("\"width\": 220", "\"width\": 264")
+        );
+        assert_eq!(
+            set(r#"{ "sidebar": {"width":1.5e2} }"#, true.into()),
+            r#"{ "sidebar": {"width":true} }"#
+        );
+        assert_eq!(
+            set(r#"{ "ui_font_size": 14 }"#, 300.into()),
+            "{\n  \"sidebar\": { \"width\": 300 }, \"ui_font_size\": 14 }"
+        );
     }
 }

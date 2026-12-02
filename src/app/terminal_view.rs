@@ -122,6 +122,8 @@ pub struct TerminalView {
     layout: Option<(Bounds<Pixels>, CellMetrics)>,
     /// The grid size the daemon was last told about.
     sent_size: Option<(u16, u16)>,
+    /// Whether to keep a new size from the daemon for now.
+    resize_held: bool,
     selection: Option<Selection>,
     /// Where the left button went down, while a selection drag is possible.
     drag_origin: Option<CellPoint>,
@@ -173,6 +175,7 @@ impl TerminalView {
             marked_text: None,
             layout: None,
             sent_size: None,
+            resize_held: false,
             selection: None,
             drag_origin: None,
             owns_press: false,
@@ -207,6 +210,12 @@ impl TerminalView {
         self.runs_claude = runs_claude;
     }
 
+    /// Keeps the session at its size, whatever the view's, until told
+    /// otherwise.
+    pub fn hold_resize(&mut self, held: bool) {
+        self.resize_held = held;
+    }
+
     /// Hands the view its session's image tags.
     pub fn set_image_tags(&mut self, image_tags: Rc<RefCell<ImageTags>>) {
         self.image_tags = image_tags;
@@ -230,6 +239,11 @@ impl TerminalView {
     #[cfg(test)]
     pub fn screen(&self) -> &Screen {
         &self.screen
+    }
+
+    #[cfg(test)]
+    pub fn has_selection(&self) -> bool {
+        self.selection.is_some()
     }
 
     /// Applies a `Snapshot` or an `Update` from the daemon.
@@ -504,7 +518,7 @@ impl TerminalView {
     fn set_layout(&mut self, bounds: Bounds<Pixels>, metrics: CellMetrics, cx: &mut Context<Self>) {
         self.layout = Some((bounds, metrics));
         let (cols, rows) = metrics.grid_size(bounds.size);
-        if self.sent_size != Some((cols, rows)) {
+        if self.sent_size != Some((cols, rows)) && !self.resize_held {
             self.sent_size = Some((cols, rows));
             cx.emit(TerminalEvent::Request(ClientMessage::Resize {
                 id: self.session,

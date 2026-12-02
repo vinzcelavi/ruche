@@ -69,6 +69,8 @@ sidebar: click a tab to show it, double click to rename it, drag to reorder,
 right click on a Claude tab → **Add Folder to Claude…** to pick a folder that
 Ruche hands to Claude Code as `/add-dir <folder>` (Claude then asks to confirm;
 type it on an empty prompt, as the command is added to whatever is there). Drag the line between two panes to resize them.
+Drag the sidebar's right edge to make it wider or narrower (160 to 480 pixels);
+a double click on it goes back to 220.
 
 The sidebar can hold projects: the `+` next to **Projects** adds a folder, the
 `+` of a hovered project opens a Claude tab in that folder. Tabs are filed by
@@ -105,7 +107,7 @@ the app runs; a file that cannot be read falls back to the defaults.
 | `new_tab.cwd` | `"~/code"` | Directory of new tabs |
 | `new_tab.command` | `"claude"` | What `cmd-t` runs |
 | `new_tab.status_hooks` | `true` | Give the command Ruche's hooks (`--settings <file>`), which feed the tab's status. Turn off if the command is not Claude Code |
-| `sidebar.width` | `220` | In pixels |
+| `sidebar.width` | `220` | In pixels. Also set by dragging the sidebar's right edge |
 
 The gear at the bottom of the sidebar (`cmd-,`) opens a panel to pick the theme:
 click one, or go through them with the up and down arrows; the app changes at

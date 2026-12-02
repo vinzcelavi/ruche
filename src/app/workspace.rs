@@ -18,6 +18,7 @@ use super::name_editor::{NameEditor, NameEditorEvent};
 use super::notifications::{self, Notification};
 use super::settings_panel::SettingsPanel;
 use super::sidebar::MenuTarget;
+use super::sidebar_edge::EdgeDrag;
 use super::terminal_view::{TerminalEvent, TerminalView};
 use crate::client::ConnectionWriter;
 use crate::daemon::DaemonConfig;
@@ -128,6 +129,8 @@ pub struct Workspace {
     pub(super) menu: Option<(MenuTarget, gpui::Point<Pixels>)>,
     /// The settings panel, while it is open.
     pub(super) settings_panel: Option<SettingsPanel>,
+    /// The sidebar's edge, while it is dragged.
+    pub(super) edge_drag: Option<EdgeDrag>,
     /// The tab under the pointer: its text makes room for the close button.
     pub(super) hovered_tab: Option<SessionId>,
     /// Per session, which picture each `[Image #N]` stands for; here rather
@@ -174,6 +177,7 @@ impl Workspace {
             groups: None,
             menu: None,
             settings_panel: None,
+            edge_drag: None,
             hovered_tab: None,
             image_tags: HashMap::new(),
             notifier: if cfg!(test) {
@@ -528,6 +532,7 @@ impl Workspace {
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalView::new(id, &self.settings, &self.theme, cx);
             terminal.set_runs_claude(claude);
+            terminal.hold_resize(self.edge_drag.is_some());
             terminal.set_image_tags(image_tags);
             terminal
         });
@@ -550,6 +555,14 @@ impl Workspace {
         .detach();
         self.panes.insert(id, terminal);
         self.send(ClientMessage::Attach { id }, cx);
+    }
+
+    /// While the sidebar's edge is dragged, the sessions keep their size: the
+    /// programs in them would redraw at every step.
+    pub(super) fn hold_resizes(&self, held: bool, cx: &mut Context<Self>) {
+        for terminal in self.panes.values() {
+            terminal.update(cx, |terminal, _| terminal.hold_resize(held));
+        }
     }
 
     /// Drops the view of a session that lost its pane.
@@ -1353,9 +1366,12 @@ impl Render for Workspace {
             .text_color(theme.text)
             .font_family(self.settings.ui_font_family.clone())
             .text_size(px(self.settings.ui_font_size))
+            .child(self.render_edge_drag_listener(cx))
             .child(sidebar)
             .child(main_area)
+            .child(self.render_sidebar_edge(cx))
             .children(settings_panel)
+            .children(self.render_edge_drag_cover())
     }
 }
 

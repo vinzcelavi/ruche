@@ -9,6 +9,7 @@ mod notifications;
 mod pasteboard;
 mod settings_panel;
 mod sidebar;
+mod sidebar_edge;
 mod terminal_view;
 mod workspace;
 
