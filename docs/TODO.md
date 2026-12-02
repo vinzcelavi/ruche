@@ -68,6 +68,29 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 - [x] `scripts/bundle.sh` builds `target/release/Ruche.app` (Info.plist, bundle id `dev.ruche.Ruche`, placeholder icon); notifications use `UNUserNotificationCenter` from the bundle. Do not install it outside the repo (done in AFK — bundle built and verified under `target/release`; `UNUserNotificationCenter` code never posted for real)
 - [x] README: install, settings reference, shortcuts, architecture in a few lines (done in AFK — rewritten: install, shortcuts, settings, status, architecture)
 
+## M9 — Sidebar, transparency, prompt history
+
+Settled with the user on 2026-12-02: do not reopen these choices. New settings
+go in `assets/settings/default.jsonc`, the README table and the settings panel
+when the item says so, and are written in place like the theme
+(`settings::save_theme_setting`, to generalize to any section and JSON value).
+
+- [ ] Section labels of the sidebar (`section_label`): `PINNED`, `PROJECTS`, `TABS` in capitals, smaller than the tabs (about 11 px at the default UI size) and in a gray more discreet than `text_muted`, derived from the theme so that it works in light themes too. GPUI 0.2 has no letter spacing: do without. The `+` of Projects keeps its size and color
+- [ ] Sidebar width by dragging its right edge: resize cursor, thin accent line on hover and during the drag, about 160 to 480 px, double click back to 220. Live during the drag, written to `sidebar.width` once, on release. The terminal must not start a selection during the drag, nor the daemon be flooded with resizes
+- [ ] `cmd-s` hides and shows the sidebar; dragging the edge far to the left hides it too. Not saved: a relaunch shows it. While hidden, the traffic lights stay clear of the terminal text, `cmd-,` still opens the settings panel (placed from the window's edge) and every tab shortcut works. Add it to a View menu and to the README
+- [ ] Floating sidebar: `sidebar.floating`, **on by default**, with a switch in the settings panel that applies at once. On: a card detached from the window's edges (about 8 px), all corners rounded (about 16 px), slightly lighter than the window background, which is the terminal's; traffic lights inside the card. Off: today's sidebar. GPUI fixes the traffic lights' position when the window opens: find one that suits both. Mind what assumes a sidebar glued to the edges: `is_over_gear`, the panel's position, `available` widths of the fading texts, tests' positions, resizing from the edge
+- [ ] Transparency: `window.opacity` (0.3 to 1) and `window.blur` (bool), both absent by default, which leaves the theme in charge as today. In the settings panel, a slider (percentage next to it, live while dragging, saved on release) and a Blur switch. They apply to the whole window, terminal included, with any theme: make the theme's colors opaque first, then apply the opacity once per region (a translucent panel painted over a translucent background would come out darker). Text, colored cells, menus, the settings panel and the popups stay opaque. Blur off is `WindowBackgroundAppearance::Transparent`, so that what is behind stays sharp; 100% is opaque
+- [ ] Prompt history: in a Claude tab, hovering the word `history` in Claude Code's status line opens a popup above it with the last 8 prompts of the conversation, the latest at the bottom, each cut to two lines. A click on one copies its full text and says so; the pointer can go from the word to the popup without closing it; nothing reaches Claude from clicks in the popup. Only the word on its own, on the rows below the prompt box (after the last full-width `─` rule), counts: elsewhere it is ordinary text. Source: `history.jsonl` (`display`, `sessionId`) in Claude's configuration directory, read from its end by the daemon, which knows the tab's `claude_session_id`. That directory is not always `~/.claude` (`CLAUDE_CONFIG_DIR`): take it from the hook. New protocol messages and fields go last, see the comments in `src/protocol.rs`
+- [ ] `docs/STATUS-LINE-HISTORY.md`: the change the user will make by hand to `~/.claude/hooks/statusline.sh` (never edit that file, nor anything in `~/.claude`). In Ruche (`RUCHE_SESSION_ID` is set): no first line with the last prompt, and `history` in gray right after the caveman badge. In other terminals: exactly as today. Give it as a patch, tried on a copy in the scratchpad with a sample JSON input, with and without `RUCHE_SESSION_ID`
+- [ ] Look at all of it: screenshots of an isolated instance (see "Checking on screen" below), floating on and off, sidebar hidden, narrow and wide, opacity at 100% and 70% with and without blur, one dark and one light theme, the history popup. Fix what is off, keep the screenshots under `target/` and list them in the log
+
+### Checking on screen
+
+- Run `target/debug/ruche` with its own `RUCHE_STATE_DIR` and `RUCHE_CONFIG_DIR` under `target/tmp/`, a `sessions.json` with a few tabs and groups, and a fake command (`sh -c '…; cat'`) that prints what is needed, a fake status line included. `ruche hook <event>` with `RUCHE_SESSION_ID` sets the tabs' states
+- `screencapture -x -o -l<window id>` works when Ruche has the screen recording permission, the screen is unlocked and the display awake. If it fails, log "not checked visually" and go on
+- Never post mouse or keyboard events: they land in the user's real windows. To show a hover or an open panel, add a temporary line of code, then check with `git diff` that it is gone
+- Never stop or restart the user's own Ruche or its daemon (the session runs in it), and do not run `scripts/bundle.sh`. Stop the isolated instance and its daemon by their pid
+
 ## Later
 
 - Search in scrollback (`cmd-f`), clickable URLs and paths, font ligatures toggle
