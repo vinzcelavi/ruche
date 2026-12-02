@@ -355,7 +355,11 @@ impl Workspace {
     }
 
     fn row_colors(&self) -> RowColors {
-        RowColors::new(&self.theme, self.settings.sidebar.floating)
+        RowColors::new(
+            &self.theme,
+            self.settings.sidebar.floating,
+            self.window_opacity().is_some_and(|opacity| opacity < 1.0),
+        )
     }
 
     pub(super) fn render_sidebar(

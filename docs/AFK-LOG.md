@@ -687,3 +687,65 @@
   by the permission mode, so **the patch has never been run**: it was written
   from a reading of the script, and only its line numbers were checked. Nothing
   in `~/.claude` was written.
+- **Look at all of it: done, with gaps.** Isolated instances ran from a copy of
+  the sources in the scratchpad; the temporary code (no focus taken, states
+  opened without a mouse) never was in the repository. Fixed on the way:
+  - the selected tab came out solid in a translucent sidebar: GPUI adds the
+    opacities of what it paints over each other. Below 100 %, rows use a light
+    veil of the text's color instead of the theme's;
+  - the prompts' ellipsis (GPUI's is wrong on two lines), and the space between
+    the slider and its percentage.
+- **Mistake: the real `claude` was started once**, against the project's rule, at
+  20:05. A typo broke the settings of a backdrop instance, which fell back to the
+  defaults and opened a Claude tab. It stayed about 8 seconds on its first-run
+  screen, with a throwaway `CLAUDE_CONFIG_DIR` under `target/tmp/m9/`, not signed
+  in, and no prompt was sent. The bench now refuses to start without the fake
+  command.
+
+### Captures (`target/m9-screens/`, not tracked)
+
+`-on-screen` ones show the real compositing over another window of the bench;
+the others are the window alone, its transparency in the PNG's alpha.
+
+| File | What |
+|---|---|
+| `floating-dark.png`, `floating-narrow.png`, `floating-wide.png` | Floating, 260, 160 and 480 px |
+| `floating-light-edge.png` | Light theme, the edge being dragged |
+| `floating-split.png` | Floating, three panes |
+| `fixed-light.png`, `theme-in-charge-on-screen.png` | Floating off, light and dark, opacity left to the theme |
+| `hidden-dark.png`, `hidden-settings-light.png` | Sidebar hidden, alone and with the settings panel |
+| `opaque-100.png` | One Dark at 100 % |
+| `settings-dark-70-sharp.png` | Settings panel at 70 %, no blur |
+| `floating-dark-70-sharp-on-screen.png`, `floating-dark-70-over-dark-on-screen.png`, `floating-light-70-sharp-on-screen.png`, `fixed-dark-70-sharp-on-screen.png` | 70 %, no blur |
+| `history-popup.png`, `history-popup-small-hidden-light.png` | Prompt history, in a large and in a tiny window |
+
+### Summary
+
+- End: 2026-12-02 20:07. M9: 7 items done, 1 blocked (the trial of the
+  status line patch). Nothing pushed, `scripts/bundle.sh` not run, nothing
+  written in `~/.claude`, the user's Ruche and daemon left running.
+- Not seen on screen:
+  - the blur, which macOS does not draw on this Mac (Reduce transparency is on);
+  - real mouse moves: hovering the word, going to the popup, dragging the edge
+    and the slider, the resize pointer. Tests cover them in GPUI's test window;
+  - the real Claude Code's status line with the word, as the script is not
+    patched yet; the View menu; the traffic lights in an active window.
+
+### To validate
+
+- With the default theme (Blur+) and no opacity set, a floating sidebar is
+  opaque: it sits on the terminals' color, which that theme wants opaque. The
+  sidebar's former translucency is there with floating off, or with the slider.
+- During a drag of the edge the sessions keep their size and get one resize on
+  release. Alternative: a resize every 100 ms or so.
+- Below 100 %, the hover and selection colors of the rows are no longer the
+  theme's. A dark theme over a light window leaves the selected tab faint.
+- The settings panel cannot hand the opacity and the blur back to the theme:
+  that takes removing the keys from `settings.json`.
+- Once hidden, the sidebar only comes back with `cmd-s` or the View menu; there
+  is no edge to pull.
+- The popup copies what `history.jsonl` holds in `display`, as the TODO says. A
+  large paste is there as `[Pasted text #1 +11 lines]`, and is copied so (46 of
+  the last 3000 prompts). Alternative: put the pasted text back, from
+  `pastedContents`, whose text is only in the file about half of the time.
+- Slash commands count as prompts in the popup.

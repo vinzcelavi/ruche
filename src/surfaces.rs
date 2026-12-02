@@ -72,20 +72,25 @@ pub struct RowColors {
 }
 
 impl RowColors {
-    /// The theme's own, made for its panels. Over a floating sidebar, which
-    /// is not one of the theme's colors, those that would not show are
-    /// replaced by a veil of the text's color.
-    pub fn new(theme: &Theme, floating: bool) -> RowColors {
+    /// The theme's own, made for its panels. Two cases call for a light veil of
+    /// the text's color instead: over a floating sidebar, which is not one of
+    /// the theme's colors, those that would not show; and over a window that
+    /// `lets_through`, all of them, as GPUI adds the opacities of what it
+    /// paints and the row would come out solid.
+    pub fn new(theme: &Theme, floating: bool, lets_through: bool) -> RowColors {
         let sidebar = Rgba {
             a: 1.0,
             ..Surfaces::new(theme, floating, None).sidebar
         };
         let visible = |color: Rgba, alpha: f32| {
-            if !floating || difference(sidebar, sidebar.blend(color)) >= VISIBLE_STEP {
+            let shows = !floating || difference(sidebar, sidebar.blend(color)) >= VISIBLE_STEP;
+            if shows && !lets_through {
                 color
             } else {
+                // What shows through takes some of the contrast away.
+                let strength = if lets_through { 1.5 } else { 1.0 };
                 Rgba {
-                    a: alpha,
+                    a: alpha * strength,
                     ..theme.text
                 }
             }
@@ -143,7 +148,7 @@ mod tests {
                     terminal: theme.terminal.background,
                 }
             );
-            let rows = RowColors::new(&theme, false);
+            let rows = RowColors::new(&theme, false, false);
             assert_eq!(rows.selected, theme.element_selected);
         }
     }
@@ -158,7 +163,7 @@ mod tests {
             let step = difference(surfaces.sidebar, surfaces.terminal);
             assert!(step >= CARD_STEP - 0.001, "{}: {step}", theme.name);
 
-            let rows = RowColors::new(&theme, true);
+            let rows = RowColors::new(&theme, true, false);
             for (color, name) in [(rows.hover, "hover"), (rows.selected, "selected")] {
                 let step = difference(surfaces.sidebar, surfaces.sidebar.blend(color));
                 assert!(step >= VISIBLE_STEP, "{}: {name} {step}", theme.name);
@@ -187,6 +192,11 @@ mod tests {
                 ] {
                     assert_eq!((solid.a, through.a), (1.0, 0.7), "{}", theme.name);
                     assert_eq!(Rgba { a: 1.0, ..through }, solid);
+                }
+                // The rows add little to it.
+                let rows = RowColors::new(&theme, floating, true);
+                for color in [rows.hover, rows.active, rows.selected] {
+                    assert!(color.a > 0.0 && color.a <= 0.2, "{}", theme.name);
                 }
             }
         }

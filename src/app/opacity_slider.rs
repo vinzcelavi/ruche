@@ -152,15 +152,20 @@ impl Workspace {
                             .bg(theme.text),
                     ),
             );
-        div().flex().items_center().child(slider).child(
-            div()
-                .flex()
-                .flex_none()
-                .justify_end()
-                .w(px(VALUE_WIDTH))
-                .text_color(theme.text_muted)
-                .child(format!("{:.0}%", opacity * 100.0)),
-        )
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(slider)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .w(px(VALUE_WIDTH))
+                    .text_color(theme.text_muted)
+                    .child(format!("{:.0}%", opacity * 100.0)),
+            )
     }
 }
 
