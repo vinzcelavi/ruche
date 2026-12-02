@@ -20,6 +20,7 @@ use super::notifications::{self, Notification};
 use super::settings_panel::SettingsPanel;
 use super::sidebar::MenuTarget;
 use super::terminal_view::{TerminalEvent, TerminalView};
+use super::window_state::SavedWindow;
 use crate::client::ConnectionWriter;
 use crate::daemon::DaemonConfig;
 use crate::groups::{Groups, Section};
@@ -96,6 +97,10 @@ pub struct Workspace {
     zoom: f32,
     /// Watches the settings file.
     settings_task: Task<()>,
+    /// Where the window is, when the file does not say so yet, and what will
+    /// write it.
+    pub(super) unsaved_window: Option<SavedWindow>,
+    pub(super) window_task: Task<()>,
     /// Shows the tab of a notification the user clicked.
     notification_task: Task<()>,
     /// The daemon's sessions, in tab order.
@@ -167,6 +172,8 @@ impl Workspace {
             link_task: Task::ready(()),
             zoom: 0.0,
             settings_task: Task::ready(()),
+            unsaved_window: None,
+            window_task: Task::ready(()),
             notification_task: Task::ready(()),
             sessions: Vec::new(),
             layout: None,
@@ -196,6 +203,7 @@ impl Workspace {
         };
         window.focus(&workspace.focus_handle);
         workspace.watch_settings(window, cx);
+        workspace.watch_window(window, cx);
         workspace.watch_notification_clicks(window, cx);
         workspace.connect(window, cx);
         workspace

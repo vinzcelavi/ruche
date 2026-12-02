@@ -14,7 +14,10 @@ mod settings_panel;
 mod sidebar;
 mod sidebar_edge;
 mod terminal_view;
+mod window_state;
 mod workspace;
+
+use std::path::Path;
 
 use gpui::{
     App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowAppearance,
@@ -38,7 +41,7 @@ fn system_appearance(appearance: WindowAppearance) -> Appearance {
 }
 
 /// Where extra themes live: `themes/` next to the settings file.
-fn themes_dir(settings_path: &std::path::Path) -> std::path::PathBuf {
+fn themes_dir(settings_path: &Path) -> std::path::PathBuf {
     settings_path.with_file_name("themes")
 }
 
@@ -63,10 +66,15 @@ fn window_background(
     }
 }
 
-fn window_options(theme: &Theme, settings: &Settings, cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+fn window_options(theme: &Theme, settings: &Settings, state_dir: &Path, cx: &App) -> WindowOptions {
+    // As the last run left it, or in the middle of the screen.
+    let (window_bounds, display_id) = window_state::restore(state_dir, cx).unwrap_or_else(|| {
+        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        (WindowBounds::Windowed(bounds), None)
+    });
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(window_bounds),
+        display_id,
         titlebar: Some(TitlebarOptions {
             title: Some("Ruche".into()),
             appears_transparent: true,
@@ -75,7 +83,10 @@ fn window_options(theme: &Theme, settings: &Settings, cx: &App) -> WindowOptions
             traffic_light_position: Some(point(px(18.0), px(18.0))),
         }),
         window_background: window_background(theme, settings.window.opacity, settings.window.blur),
-        window_min_size: Some(size(px(480.0), px(320.0))),
+        window_min_size: Some(size(
+            px(window_state::MIN_WIDTH),
+            px(window_state::MIN_HEIGHT),
+        )),
         ..Default::default()
     }
 }
@@ -175,9 +186,10 @@ pub fn run() {
             })
             .detach();
 
-            let options = window_options(&theme, &settings, cx);
+            let daemon = DaemonConfig::from_env();
+            let options = window_options(&theme, &settings, &daemon.state_dir, cx);
             cx.open_window(options, |window, cx| {
-                cx.new(|cx| Workspace::new(settings, theme, DaemonConfig::from_env(), window, cx))
+                cx.new(|cx| Workspace::new(settings, theme, daemon, window, cx))
             })
             .expect("the main window opens");
             cx.activate(true);

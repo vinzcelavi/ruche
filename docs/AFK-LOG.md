@@ -761,3 +761,5 @@ the others are the window alone, its transparency in the PNG's alpha.
   `~/.claude/hooks/statusline.sh` at the user's request (2026-12-02). Same output
   as before outside Ruche, one line ending with `history` in Ruche. Backup:
   `statusline.sh.orig`, next to it.
+- The window opens where it was when the app quit (`src/app/window_state.rs`,
+  `window.json` in the state directory): size, place, display, fullscreen.

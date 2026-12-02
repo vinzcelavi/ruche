@@ -175,7 +175,9 @@ Sessions") the daemon recreates them: shells in their last directory, Claude
 tabs with `claude --resume <id>`.
 
 State lives in `~/Library/Application Support/Ruche/`: `daemon.sock`,
-`daemon.lock`, `daemon.log`, `sessions.json`, `claude-settings.json`.
+`daemon.lock`, `daemon.log`, `sessions.json`, `claude-settings.json`, and
+`window.json`, where the app keeps the window's size and place for its next
+launch.
 `RUCHE_STATE_DIR` and `RUCHE_CONFIG_DIR` move the state and settings
 directories, which is how tests and trial runs stay out of the real ones.
 
