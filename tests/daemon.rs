@@ -1387,3 +1387,52 @@ fn a_claude_tab_shows_the_directory_its_hooks_report() {
     shown_cwd_is(&mut connection, &launch);
     daemon.shutdown();
 }
+
+#[test]
+fn the_groups_are_kept_across_clients_and_daemons() {
+    use ruche::groups::{Groups, Section};
+    let (daemon, config) = start("groups", "cat");
+    let mut connection = connect(&config);
+    let filed = create(&mut connection, SessionKind::Shell);
+    let pinned = create(&mut connection, SessionKind::Shell);
+    let get = |connection: &mut Connection| {
+        connection.send(&ClientMessage::GetLayout).unwrap();
+        recv_until(connection, |message| match message {
+            ServerMessage::Groups(groups) => Some(groups),
+            _ => None,
+        })
+    };
+    assert_eq!(get(&mut connection), Groups::default());
+
+    let mut groups = Groups::default();
+    groups.add_project("/tmp".to_string());
+    groups.place(filed, &Section::Project("/tmp".to_string()));
+    groups.place(pinned, &Section::Pinned);
+    connection
+        .send(&ClientMessage::SetGroups {
+            groups: groups.clone(),
+        })
+        .unwrap();
+    assert_eq!(get(&mut connect(&config)), groups);
+
+    // The next daemon still has them, for the same tabs.
+    daemon.shutdown();
+    let daemon = Daemon::start(config.clone()).unwrap();
+    let mut connection = connect(&config);
+    assert_eq!(get(&mut connection), groups);
+
+    // A closed tab leaves the file: its id may be given to another one.
+    connection
+        .send(&ClientMessage::Close {
+            id: pinned,
+            force: true,
+        })
+        .unwrap();
+    saved_sessions(&config, |sessions| sessions.len() == 1);
+    daemon.shutdown();
+    let daemon = Daemon::start(config.clone()).unwrap();
+    let left = get(&mut connect(&config));
+    assert!(left.pinned.is_empty());
+    assert_eq!(left.projects[0].sessions, [filed]);
+    daemon.shutdown();
+}

@@ -5,6 +5,7 @@ pub mod box_drawing;
 pub mod client;
 pub mod daemon;
 pub mod fonts;
+pub mod groups;
 pub mod hook;
 pub mod keys;
 pub mod layout;

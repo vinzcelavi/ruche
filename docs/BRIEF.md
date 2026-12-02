@@ -20,7 +20,7 @@ take the simplest reversible option and log it.
 |---|---|
 | UI | GPUI (`gpui` 0.2.x from crates.io), Zed's own framework |
 | Terminal emulation | `alacritty_terminal` 0.26.x (what Zed uses) |
-| Layout | Left sidebar listing terminals (Zed panel look), active terminal fills the rest; the right area can be split |
+| Layout | Left sidebar listing terminals (Zed panel look), pinned ones first, then by project (a folder; tabs are filed by hand, not by where they run), active terminal fills the rest; the right area can be split |
 | `cmd-t` | Login zsh in `~/code` that runs `claude`; when Claude exits, the zsh stays |
 | `cmd-shift-t` | Plain login zsh in `~/code` |
 | Persistence | A home-made Rust daemon owns every PTY. Quitting the app leaves the sessions running; relaunching reattaches to them |

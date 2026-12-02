@@ -42,7 +42,7 @@ understand each other.
 | `cmd-t` | New Claude tab: a login shell in `new_tab.cwd` that runs `new_tab.command`; the shell stays when the command exits |
 | `cmd-shift-t` | New plain shell tab |
 | `cmd-w` | Close the tab (asks first when something other than the shell runs in it) |
-| `cmd-1` … `cmd-9` | Go to tab 1 … 9 |
+| `cmd-1` … `cmd-9` | Go to tab 1 … 9, counted from the top of the sidebar (tabs of folded projects are skipped) |
 | `cmd-shift-]` / `cmd-shift-[`, `ctrl-tab` / `ctrl-shift-tab` | Next / previous tab |
 | `cmd-d` / `cmd-shift-d` | Split the focused pane right / down, with a new shell |
 | `cmd-alt-arrows` | Move the keyboard to the pane on that side |
@@ -66,6 +66,14 @@ sidebar: click a tab to show it, double click to rename it, drag to reorder,
 right click on a Claude tab → **Add Folder to Claude…** to pick a folder that
 Ruche hands to Claude Code as `/add-dir <folder>` (Claude then asks to confirm;
 type it on an empty prompt, as the command is added to whatever is there). Drag the line between two panes to resize them.
+
+The sidebar can hold projects: the `+` next to **Projects** adds a folder, the
+`+` of a hovered project opens a Claude tab in that folder. Tabs are filed by
+hand, by dropping them on a project or with a right click (**Move to …**);
+filing a tab does not change the folder it runs in. Click a project to fold it:
+it then shows when one of its tabs works or waits. Right click on a tab → **Pin**
+keeps it on top; unpinned, it goes back to its project. Removing a project
+keeps its tabs.
 
 A tab closes when its shell ends (`exit`, `ctrl-d`). If the shell is killed
 instead, the tab stays, marked "exited", with Restart and Close.

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::groups::Groups;
 use crate::layout::SavedLayout;
 use crate::protocol::{SessionId, SessionKind};
 
@@ -20,6 +21,9 @@ pub struct SavedState {
     /// How the app divided its window between them.
     #[serde(default)]
     pub layout: Option<SavedLayout>,
+    /// How the sidebar arranges them.
+    #[serde(default)]
+    pub groups: Groups,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,16 +46,22 @@ impl Default for SavedState {
             version: VERSION,
             sessions: Vec::new(),
             layout: None,
+            groups: Groups::default(),
         }
     }
 }
 
 impl SavedState {
-    pub fn new(sessions: Vec<SavedSession>, layout: Option<SavedLayout>) -> SavedState {
+    pub fn new(
+        sessions: Vec<SavedSession>,
+        layout: Option<SavedLayout>,
+        groups: Groups,
+    ) -> SavedState {
         SavedState {
             version: VERSION,
             sessions,
             layout,
+            groups,
         }
     }
 
@@ -138,6 +148,10 @@ mod tests {
                 },
                 focused: 2,
             }),
+            Groups {
+                pinned: vec![2],
+                projects: Vec::new(),
+            },
         );
         write_atomically(&path, &state.to_json()).unwrap();
         assert_eq!(SavedState::load(&path).unwrap(), state);
@@ -167,6 +181,7 @@ mod tests {
         let state = SavedState::load(&path).unwrap();
         assert_eq!(state.sessions[0].name, None);
         assert_eq!(state.layout, None);
+        assert_eq!(state.groups, Groups::default());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

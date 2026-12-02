@@ -6,10 +6,17 @@ use gpui::{AssetSource, SharedString};
 
 pub const PLUS: &str = "icons/plus.svg";
 pub const CLOSE: &str = "icons/close.svg";
+pub const FOLDER: &str = "icons/folder.svg";
+pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
 
-const ICONS: [(&str, &[u8]); 2] = [
+const ICONS: [(&str, &[u8]); 4] = [
     (PLUS, include_bytes!("../../assets/icons/plus.svg")),
     (CLOSE, include_bytes!("../../assets/icons/close.svg")),
+    (FOLDER, include_bytes!("../../assets/icons/folder.svg")),
+    (
+        FOLDER_OPEN,
+        include_bytes!("../../assets/icons/folder-open.svg"),
+    ),
 ];
 
 pub struct Assets;
@@ -37,11 +44,11 @@ mod tests {
 
     #[test]
     fn icons_are_embedded_svg() {
-        for path in [PLUS, CLOSE] {
+        for path in [PLUS, CLOSE, FOLDER, FOLDER_OPEN] {
             let bytes = Assets.load(path).unwrap().expect("icon embedded");
             assert!(bytes.starts_with(b"<svg"), "{path}");
         }
         assert!(Assets.load("icons/nope.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), 2);
+        assert_eq!(Assets.list("icons/").unwrap().len(), 4);
     }
 }

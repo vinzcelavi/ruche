@@ -73,4 +73,3 @@ Read `docs/BRIEF.md` first. Each milestone ends with `cargo build`,
 - Search in scrollback (`cmd-f`), clickable URLs and paths, font ligatures toggle
 - Command palette
 - Daemon as a launchd agent
-- Sidebar groups per project folder

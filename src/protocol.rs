@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::groups::Groups;
 use crate::layout::SavedLayout;
 
 pub type SessionId = u64;
@@ -65,7 +66,7 @@ pub enum ClientMessage {
         id: SessionId,
         name: Option<String>,
     },
-    /// Asks for `ServerMessage::Layout`.
+    /// Asks for `ServerMessage::Groups`, then `ServerMessage::Layout`.
     GetLayout,
     /// Has the daemon keep how the app divides its window, to find it again
     /// at the next launch.
@@ -116,6 +117,10 @@ pub enum ClientMessage {
     AddDir {
         id: SessionId,
         path: String,
+    },
+    /// Has the daemon keep how the sidebar arranges the tabs.
+    SetGroups {
+        groups: Groups,
     },
 }
 
@@ -203,6 +208,10 @@ pub enum ServerMessage {
     Error {
         message: String,
     },
+    /// How the sidebar arranges the tabs, as last given with `SetGroups`.
+    /// Sent unasked along with `Layout`: an app that does not get it talks
+    /// to an older daemon, which cannot keep groups.
+    Groups(Groups),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,6 +413,13 @@ mod tests {
         }
     }
 
+    fn groups() -> Groups {
+        let mut groups = Groups::default();
+        groups.add_project("/Users/someone/code/ruche".to_string());
+        groups.place(7, &crate::groups::Section::Pinned);
+        groups
+    }
+
     #[test]
     fn messages_round_trip_through_frames() {
         let client = vec![
@@ -458,6 +474,7 @@ mod tests {
                 id: 3,
                 path: "/Users/someone/code/other repo".to_string(),
             },
+            ClientMessage::SetGroups { groups: groups() },
         ];
         let server = vec![
             ServerMessage::Sessions(vec![SessionInfo {
@@ -494,6 +511,7 @@ mod tests {
             ServerMessage::Error {
                 message: "no such session".to_string(),
             },
+            ServerMessage::Groups(groups()),
         ];
 
         let mut wire = Vec::new();

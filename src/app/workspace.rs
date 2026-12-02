@@ -1,7 +1,8 @@
 //! The window's root view: sidebar on the left, terminal area on the right.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::rc::Rc;
 
 use futures::StreamExt;
@@ -15,9 +16,11 @@ use super::image_tags::ImageTags;
 use super::link::{self, LinkEvent};
 use super::name_editor::{NameEditor, NameEditorEvent};
 use super::notifications::{self, Notification};
+use super::sidebar::MenuTarget;
 use super::terminal_view::{TerminalEvent, TerminalView};
 use crate::client::ConnectionWriter;
 use crate::daemon::DaemonConfig;
+use crate::groups::{Groups, Section};
 use crate::layout::{Axis, Direction, Layout, Rect, SavedLayout};
 use crate::protocol::{
     ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind,
@@ -100,8 +103,8 @@ pub struct Workspace {
     focused: Option<SessionId>,
     /// Sessions asked for and not yet confirmed by the daemon. Between the
     /// daemon's new list and its confirmation, the new tab is listed but not
-    /// on screen yet.
-    pub(super) pending_creates: usize,
+    /// on screen yet. Each with the project it goes in, if any.
+    pub(super) pending_creates: VecDeque<Option<String>>,
     /// A split asked for and not yet confirmed by the daemon: the pane to
     /// cut and the axis. The next session created fills the new half.
     pending_split: Option<(SessionId, Axis)>,
@@ -116,8 +119,11 @@ pub struct Workspace {
     sent_layout: Option<SavedLayout>,
     /// The tab being renamed and its editor.
     pub(super) renaming: Option<(SessionId, Entity<NameEditor>)>,
-    /// The tab whose context menu is open, and where it was right-clicked.
-    pub(super) tab_menu: Option<(SessionId, gpui::Point<Pixels>)>,
+    /// How the sidebar arranges the tabs. `None` until the daemon tells, and
+    /// for good with one too old to keep groups: there are none then.
+    pub(super) groups: Option<Groups>,
+    /// What the open context menu is about, and where it was right-clicked.
+    pub(super) menu: Option<(MenuTarget, gpui::Point<Pixels>)>,
     /// The tab under the pointer: its text makes room for the close button.
     pub(super) hovered_tab: Option<SessionId>,
     /// Per session, which picture each `[Image #N]` stands for; here rather
@@ -154,14 +160,15 @@ impl Workspace {
             layout: None,
             panes: HashMap::new(),
             focused: None,
-            pending_creates: 0,
+            pending_creates: VecDeque::new(),
             pending_split: None,
             dragged_divider: None,
             main_bounds: None,
             layout_received: false,
             sent_layout: None,
             renaming: None,
-            tab_menu: None,
+            groups: None,
+            menu: None,
             hovered_tab: None,
             image_tags: HashMap::new(),
             notifier: if cfg!(test) {
@@ -281,6 +288,7 @@ impl Workspace {
         self.sessions.clear();
         self.clear_panes();
         self.layout_received = false;
+        self.groups = None;
         self.asked_for_first_session = false;
         let mut events = link::start(self.daemon.clone());
         self.link_task = cx.spawn_in(window, async move |workspace, cx| {
@@ -318,9 +326,9 @@ impl Workspace {
             ServerMessage::Sessions(sessions) => {
                 let active = self.active_session(cx);
                 let active_index = self
-                    .sessions
+                    .visible_tabs()
                     .iter()
-                    .position(|session| Some(session.id) == active);
+                    .position(|id| Some(*id) == active);
                 self.sessions = sessions;
                 let sessions = &self.sessions;
                 self.image_tags
@@ -330,6 +338,7 @@ impl Workspace {
                     self.sync_panes(active_index, window, cx);
                 }
             }
+            ServerMessage::Groups(groups) => self.groups = Some(groups),
             ServerMessage::Layout(saved) => self.on_saved_layout(saved, window, cx),
             ServerMessage::Created { id } => self.on_created(id, window, cx),
             ServerMessage::Snapshot { id, frame } | ServerMessage::Update { id, frame } => {
@@ -356,7 +365,7 @@ impl Workspace {
         self.layout = None;
         self.panes.clear();
         self.focused = None;
-        self.pending_creates = 0;
+        self.pending_creates.clear();
         self.pending_split = None;
         self.dragged_divider = None;
     }
@@ -433,23 +442,27 @@ impl Workspace {
         self.focused = None;
         self.save_layout(cx);
         window.focus(&self.focus_handle);
-        let neighbor = self
-            .sessions
+        let tabs = self.visible_tabs();
+        let neighbor = tabs
             .get(previous_index.unwrap_or(0))
-            .or(self.sessions.last())
-            .map(|session| session.id);
+            .or(tabs.last())
+            .copied()
+            // All that is left is in collapsed projects.
+            .or(self.sessions.last().map(|session| session.id));
         if let Some(neighbor) = neighbor {
             self.activate(neighbor, window, cx);
         } else if !self.asked_for_first_session {
             self.asked_for_first_session = true;
-            self.create(SessionKind::Claude, 80, 24, cx);
+            self.create(SessionKind::Claude, None, 80, 24, cx);
         }
     }
 
     /// The daemon confirmed a session this app asked for: it fills the half
     /// of a pending split, or takes the focused pane.
     fn on_created(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending_creates = self.pending_creates.saturating_sub(1);
+        if let Some(path) = self.pending_creates.pop_front().flatten() {
+            self.edit_groups(|groups| groups.place(id, &Section::Project(path)), cx);
+        }
         let split = self.pending_split.take().and_then(|(target, axis)| {
             let layout = self.layout.as_mut()?;
             layout.split(target, axis, id).then_some(())
@@ -715,20 +728,114 @@ impl Workspace {
         .detach();
     }
 
-    /// Moves a tab to `target` (an index in the current order) and asks the
-    /// daemon to keep the new order.
+    /// The tabs as the sidebar shows them, by section.
+    pub(super) fn arranged_tabs(&self) -> Vec<(Section, Vec<SessionId>)> {
+        let order: Vec<SessionId> = self.sessions.iter().map(|session| session.id).collect();
+        match &self.groups {
+            Some(groups) => groups.arrange(&order),
+            None => vec![(Section::Loose, order)],
+        }
+    }
+
+    /// The tabs one can see in the sidebar, from top to bottom: those of
+    /// collapsed projects are left out.
+    fn visible_tabs(&self) -> Vec<SessionId> {
+        self.arranged_tabs()
+            .into_iter()
+            .filter(|(section, _)| {
+                !self
+                    .groups
+                    .as_ref()
+                    .is_some_and(|groups| groups.is_collapsed(section))
+            })
+            .flat_map(|(_, tabs)| tabs)
+            .collect()
+    }
+
+    /// Changes how the sidebar arranges the tabs, and has the daemon keep it.
+    pub(super) fn edit_groups(&mut self, edit: impl FnOnce(&mut Groups), cx: &mut Context<Self>) {
+        let Some(groups) = &mut self.groups else {
+            return;
+        };
+        let before = groups.clone();
+        edit(groups);
+        if *groups != before {
+            let groups = groups.clone();
+            self.send(ClientMessage::SetGroups { groups }, cx);
+            cx.notify();
+        }
+    }
+
+    /// Moves a tab where the tab at `target` is (an index in the sidebar,
+    /// collapsed projects included), in the same section. Past the last one,
+    /// it goes to the end, out of any project.
     pub(super) fn move_tab(&mut self, id: SessionId, target: usize, cx: &mut Context<Self>) {
-        let mut ids: Vec<SessionId> = self.sessions.iter().map(|session| session.id).collect();
+        let mut ids: Vec<SessionId> = self
+            .arranged_tabs()
+            .into_iter()
+            .flat_map(|(_, tabs)| tabs)
+            .collect();
         let Some(from) = ids.iter().position(|other| *other == id) else {
             return;
         };
-        let target = target.min(ids.len() - 1);
         if from == target {
             return;
         }
+        let section = match (ids.get(target), &self.groups) {
+            (Some(other), Some(groups)) => groups.section(*other),
+            _ => Section::Loose,
+        };
         ids.remove(from);
-        ids.insert(target, id);
-        self.send(ClientMessage::Reorder { ids }, cx);
+        ids.insert(target.min(ids.len()), id);
+        self.reorder(ids, cx);
+        self.edit_groups(|groups| groups.place(id, &section), cx);
+    }
+
+    /// Moves a tab to the end of a section.
+    pub(super) fn move_to_section(
+        &mut self,
+        id: SessionId,
+        section: &Section,
+        cx: &mut Context<Self>,
+    ) {
+        let mut ids: Vec<SessionId> = self.sessions.iter().map(|session| session.id).collect();
+        ids.retain(|other| *other != id);
+        ids.push(id);
+        self.reorder(ids, cx);
+        self.edit_groups(|groups| groups.place(id, section), cx);
+    }
+
+    /// Asks the daemon to keep a new tab order.
+    fn reorder(&mut self, ids: Vec<SessionId>, cx: &mut Context<Self>) {
+        if !ids
+            .iter()
+            .eq(self.sessions.iter().map(|session| &session.id))
+        {
+            self.send(ClientMessage::Reorder { ids }, cx);
+        }
+    }
+
+    /// Asks for a folder and adds it to the sidebar as a project.
+    pub(super) fn choose_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add Project".into()),
+        });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = workspace.update(cx, |workspace, cx| {
+                let path = path.display().to_string();
+                workspace.edit_groups(|groups| groups.add_project(path), cx);
+            });
+        })
+        .detach();
     }
 
     /// Claude started waiting in a tab: tells the user, unless they are
@@ -825,29 +932,29 @@ impl Workspace {
         )
     }
 
-    /// Shows the tab at `index` (0-based), if there is one.
+    /// Shows the tab at `index` (0-based) in the sidebar, if there is one.
     fn activate_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.sessions.get(index).map(|session| session.id) {
-            self.activate(id, window, cx);
+        if let Some(id) = self.visible_tabs().get(index) {
+            self.activate(*id, window, cx);
         }
     }
 
-    /// Shows the next (`step` 1) or previous (`step` -1) tab, wrapping around.
+    /// Shows the next (`step` 1) or previous (`step` -1) tab of the sidebar,
+    /// wrapping around.
     fn step_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self.active_session(cx);
-        let Some(index) = self
-            .sessions
-            .iter()
-            .position(|session| Some(session.id) == active)
-        else {
+        let tabs = self.visible_tabs();
+        if tabs.is_empty() {
             return;
-        };
-        let count = self.sessions.len() as isize;
-        self.activate_index(
-            (index as isize + step).rem_euclid(count) as usize,
-            window,
-            cx,
-        );
+        }
+        let active = self.active_session(cx);
+        let index = tabs
+            .iter()
+            .position(|id| Some(*id) == active)
+            // From a tab in a collapsed project: the first one.
+            .map_or(0, |index| {
+                (index as isize + step).rem_euclid(tabs.len() as isize) as usize
+            });
+        self.activate(tabs[index], window, cx);
     }
 
     /// The session in the focused pane, if any.
@@ -868,19 +975,51 @@ impl Workspace {
     /// Asks the daemon for a new session, at the size of the focused pane.
     /// It is shown once the daemon confirms it.
     pub(super) fn new_session(&mut self, kind: SessionKind, cx: &mut Context<Self>) {
-        let (cols, rows) = self
-            .focused_terminal()
-            .and_then(|terminal| terminal.read(cx).grid_size())
-            .unwrap_or((80, 24));
-        self.create(kind, cols, rows, cx);
+        let (cols, rows) = self.new_session_size(cx);
+        self.create(kind, None, cols, rows, cx);
     }
 
-    fn create(&mut self, kind: SessionKind, cols: u16, rows: u16, cx: &mut Context<Self>) {
-        self.pending_creates += 1;
+    /// Opens a Claude tab in a project: Claude starts in its folder.
+    pub(super) fn new_session_in(
+        &mut self,
+        project: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !Path::new(&project).is_dir() {
+            // Nothing to choose: the answer does not matter.
+            drop(window.prompt(
+                PromptLevel::Warning,
+                "This project’s folder is gone",
+                Some(&project),
+                &["OK"],
+                cx,
+            ));
+            return;
+        }
+        let (cols, rows) = self.new_session_size(cx);
+        self.create(SessionKind::Claude, Some(project), cols, rows, cx);
+    }
+
+    fn new_session_size(&self, cx: &gpui::App) -> (u16, u16) {
+        self.focused_terminal()
+            .and_then(|terminal| terminal.read(cx).grid_size())
+            .unwrap_or((80, 24))
+    }
+
+    fn create(
+        &mut self,
+        kind: SessionKind,
+        project: Option<String>,
+        cols: u16,
+        rows: u16,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_creates.push_back(project.clone());
         self.send(
             ClientMessage::Create {
                 kind,
-                cwd: None,
+                cwd: project,
                 cols,
                 rows,
             },
@@ -890,7 +1029,9 @@ impl Workspace {
 
     /// Gives a session the keyboard. One that is already on screen is just
     /// focused; a hidden one takes the place of the focused pane's session.
+    /// A collapsed project opens to show it.
     pub(super) fn activate(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_groups(|groups| groups.reveal(id), cx);
         if !self.panes.contains_key(&id) {
             let replaced = self.focused.filter(|focused| {
                 self.layout
@@ -1264,7 +1405,7 @@ pub(super) mod test_support {
             // A tab the daemon has listed but not confirmed yet is not on
             // screen: nothing is settled until it is.
             let settled = workspace.read_with(cx, |workspace, cx| {
-                workspace.pending_creates == 0 && done(workspace, cx)
+                workspace.pending_creates.is_empty() && done(workspace, cx)
             });
             if settled {
                 return;

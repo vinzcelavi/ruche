@@ -18,6 +18,7 @@ use super::claude::{self, shell_quote};
 use super::log::log;
 use super::session::{Session, SessionEvent, SessionOptions};
 use super::store::{SavedSession, SavedState, write_atomically};
+use crate::groups::Groups;
 use crate::layout::SavedLayout;
 use crate::paths;
 use crate::protocol::{
@@ -75,6 +76,8 @@ struct State {
     next_session_id: SessionId,
     /// How the app divides its window, kept for its next launch.
     layout: Option<SavedLayout>,
+    /// How its sidebar arranges the tabs, kept for it too.
+    groups: Groups,
     /// What `sessions.json` holds, to skip writes that would change nothing.
     saved_json: String,
 }
@@ -105,7 +108,8 @@ impl State {
                 claude_session_id: state.claude_session_id.clone(),
             }
         });
-        SavedState::new(sessions.collect(), self.layout.clone())
+        let groups = self.groups.clone().retain(|id| self.session(id).is_some());
+        SavedState::new(sessions.collect(), self.layout.clone(), groups)
     }
 
     fn sessions_message(&self) -> ServerMessage {
@@ -470,12 +474,18 @@ impl Inner {
             }
             ClientMessage::Restart { id } => self.restart(id)?,
             ClientMessage::GetLayout => {
-                let layout = self.state.lock().unwrap().layout.clone();
-                let _ = sender.send(ServerMessage::Layout(layout));
+                let state = self.state.lock().unwrap();
+                let _ = sender.send(ServerMessage::Groups(state.groups.clone()));
+                let _ = sender.send(ServerMessage::Layout(state.layout.clone()));
             }
             ClientMessage::SetLayout { layout } => {
                 let mut state = self.state.lock().unwrap();
                 state.layout = layout;
+                self.persist(&mut state);
+            }
+            ClientMessage::SetGroups { groups } => {
+                let mut state = self.state.lock().unwrap();
+                state.groups = groups;
                 self.persist(&mut state);
             }
             ClientMessage::Hook {
@@ -612,6 +622,7 @@ impl Inner {
         };
         let mut state = self.state.lock().unwrap();
         state.layout = saved.layout;
+        state.groups = saved.groups;
         for saved in saved.sessions {
             state.next_session_id = state.next_session_id.max(saved.id);
             // A directory that is gone falls back to the default one.

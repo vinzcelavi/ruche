@@ -10,6 +10,7 @@ use gpui::{
 
 use super::assets;
 use super::workspace::Workspace;
+use crate::groups::{Project, Section};
 use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
 use crate::theme::Theme;
 
@@ -17,7 +18,7 @@ use crate::theme::Theme;
 /// lights; it also serves as the window's drag handle.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 34.0;
 
-/// Height of a tab row and of the bottom bar's button.
+/// Height of a project row and of the bottom bar's button.
 const ROW_HEIGHT: f32 = 32.0;
 
 /// Corner radius of a tab: generously rounded.
@@ -29,6 +30,26 @@ const CLOSE_ICON_SIZE: f32 = 12.0;
 
 /// Panel labels are a notch smaller than the UI font size, as in Zed.
 const LABEL_SCALE: f32 = 0.875;
+
+/// Height of a section's label ("Pinned", "Projects", "Tabs"), and the part
+/// of it that keeps the label away from the section above.
+const SECTION_HEIGHT: f32 = 38.0;
+const SECTION_GAP: f32 = 10.0;
+
+/// Side of a project's folder icon and of the small plus buttons' icon.
+const FOLDER_ICON_SIZE: f32 = 16.0;
+const SMALL_PLUS_SIZE: f32 = 14.0;
+
+/// How far a project's tabs are from the left of the list.
+const PROJECT_INDENT: f32 = 12.0;
+
+/// What a context menu of the sidebar is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum MenuTarget {
+    Tab(SessionId),
+    /// By path.
+    Project(String),
+}
 
 /// Where a tab's session is with respect to the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +64,9 @@ enum TabState {
 /// Names the hover group of a tab row: hovering the row reveals its close
 /// button.
 const TAB_GROUP: &str = "tab";
+
+/// The same for a project row and its plus button.
+const PROJECT_GROUP: &str = "project";
 
 /// The folder line under a tab's title, in the terminal's monospace font,
 /// relative to the UI font size.
@@ -203,12 +227,31 @@ fn status_icon(theme: &Theme, id: SessionId, state: Option<ClaudeState>) -> AnyE
     .into_any_element()
 }
 
+/// What to call a project: its folder's name, or the path when several
+/// projects share that name.
+fn project_label(projects: &[Project], project: &Project) -> String {
+    let same_name = |other: &&Project| other.name() == project.name();
+    if projects.iter().filter(same_name).count() > 1 {
+        let home = crate::paths::home_dir().display().to_string();
+        return short_path(&project.path, &home);
+    }
+    project.name().to_string()
+}
+
+/// What a collapsed project shows of its tabs: one that waits for the user
+/// first, then one that works.
+fn project_state(states: impl Iterator<Item = ClaudeState>) -> Option<ClaudeState> {
+    states
+        .filter(|state| *state != ClaudeState::Done)
+        .max_by_key(|state| *state == ClaudeState::Waiting)
+}
+
 /// A tab being dragged to another place in the list. Also the view that
 /// follows the pointer during the drag.
 #[derive(Clone)]
 struct DraggedTab {
     id: SessionId,
-    /// Where the tab was when the drag started.
+    /// Where the tab was in the sidebar when the drag started.
     index: usize,
     title: SharedString,
     text_color: Rgba,
@@ -239,7 +282,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let theme = &self.theme;
-        let active = self.active_session(cx);
+        let rows = self.render_rows(window, cx);
         let tabs = div()
             .id("tabs")
             .flex_1()
@@ -252,16 +295,7 @@ impl Workspace {
             .on_drop(cx.listener(|workspace, dragged: &DraggedTab, _, cx| {
                 workspace.move_tab(dragged.id, usize::MAX, cx);
             }))
-            .children(self.sessions.iter().enumerate().map(|(index, session)| {
-                let state = if active == Some(session.id) {
-                    TabState::Focused
-                } else if self.is_on_screen(session.id) {
-                    TabState::OnScreen
-                } else {
-                    TabState::Hidden
-                };
-                self.render_tab(index, session, state, window, cx)
-            }));
+            .children(rows);
         let new_tab = div()
             .id("new-tab")
             .flex()
@@ -303,36 +337,246 @@ impl Workspace {
             .child(tabs)
             .child(bottom_bar)
             .children(
-                self.tab_menu
-                    .map(|(id, position)| self.render_tab_menu(id, position, cx)),
+                self.menu
+                    .as_ref()
+                    .map(|(target, position)| self.render_menu(target, *position, cx)),
             )
     }
 
-    /// The menu a right click on a Claude tab opens. A click anywhere else
-    /// closes it.
-    fn render_tab_menu(
+    /// The list: the pinned tabs, the projects with theirs, then the others.
+    fn render_rows(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let active = self.active_session(cx);
+        let mut rows = Vec::new();
+        // Counts the tabs of collapsed projects too, as `move_tab` does.
+        let mut index = 0;
+        for (section, ids) in self.arranged_tabs() {
+            let project = match (&section, &self.groups) {
+                (Section::Project(path), Some(groups)) => groups.project(path),
+                _ => None,
+            };
+            if let (Some(project), Some(groups)) = (project, &self.groups) {
+                let label = project_label(&groups.projects, project);
+                rows.push(self.render_project(project, label, &ids, window, cx));
+            }
+            let first = index;
+            index += ids.len();
+            if section == Section::Pinned && !ids.is_empty() {
+                rows.push(self.section_label("Pinned").into_any_element());
+            }
+            if section == Section::Loose && !ids.is_empty() && self.groups.is_some() {
+                rows.push(self.section_label("Tabs").into_any_element());
+            }
+            if !project.is_some_and(|project| project.collapsed) {
+                let indent = if project.is_some() {
+                    PROJECT_INDENT
+                } else {
+                    0.0
+                };
+                for (offset, id) in ids.iter().enumerate() {
+                    let Some(session) = self.sessions.iter().find(|session| session.id == *id)
+                    else {
+                        continue;
+                    };
+                    let state = if active == Some(*id) {
+                        TabState::Focused
+                    } else if self.is_on_screen(*id) {
+                        TabState::OnScreen
+                    } else {
+                        TabState::Hidden
+                    };
+                    rows.push(
+                        self.render_tab(first + offset, session, state, indent, window, cx)
+                            .into_any_element(),
+                    );
+                }
+            }
+            // Between the pinned tabs and the first project, there even when
+            // there is no project yet.
+            if section == Section::Pinned && self.groups.is_some() {
+                let add_project = self.small_plus("add-project").on_click(cx.listener(
+                    |workspace, _, window, cx| {
+                        workspace.choose_project(window, cx);
+                    },
+                ));
+                rows.push(
+                    self.section_label("Projects")
+                        .child(add_project)
+                        .into_any_element(),
+                );
+            }
+        }
+        rows
+    }
+
+    fn section_label(&self, label: &'static str) -> gpui::Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(px(SECTION_HEIGHT))
+            .pt(px(SECTION_GAP))
+            .px(px(TAB_PADDING_X))
+            .text_color(self.theme.text_muted)
+            .child(label)
+    }
+
+    fn small_plus(&self, id: &'static str) -> Stateful<gpui::Div> {
+        let theme = &self.theme;
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(CLOSE_BUTTON_SIZE))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.element_active))
+            .child(
+                svg()
+                    .path(assets::PLUS)
+                    .size(px(SMALL_PLUS_SIZE))
+                    .text_color(theme.text_muted),
+            )
+    }
+
+    /// A project's row: a click folds or unfolds it, a tab dropped on it goes
+    /// in. Folded, it stands for its tabs `ids`.
+    fn render_project(
         &self,
-        id: SessionId,
+        project: &Project,
+        label: String,
+        ids: &[SessionId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = &self.theme;
+        let collapsed = project.collapsed;
+        let in_project = |id: SessionId| ids.contains(&id);
+        let state = project_state(
+            self.sessions
+                .iter()
+                .filter(|session| collapsed && in_project(session.id))
+                .filter_map(|session| session.claude_state),
+        );
+        let holds_focus = collapsed && self.active_session(cx).is_some_and(in_project);
+        let mut available = self.settings.sidebar.width
+            - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
+            - FOLDER_ICON_SIZE
+            - CLOSE_BUTTON_SIZE
+            - 2.0 * ICON_GAP;
+        if state.is_some() {
+            available -= SPINNER_WIDTH + ICON_GAP;
+        }
+        let name = fading_text(
+            label.into(),
+            self.settings.ui_font_family.clone().into(),
+            px(self.settings.ui_font_size * LABEL_SCALE),
+            available,
+            window,
+        );
+        let accent = theme.text_accent;
+        let path = project.path.clone();
+        let on_click = cx.listener({
+            let path = path.clone();
+            move |workspace, _: &ClickEvent, _, cx| {
+                workspace.edit_groups(|groups| groups.toggle_collapsed(&path), cx);
+            }
+        });
+        let on_drop = cx.listener({
+            let path = path.clone();
+            move |workspace, dragged: &DraggedTab, _, cx| {
+                workspace.move_to_section(dragged.id, &Section::Project(path.clone()), cx);
+                cx.stop_propagation();
+            }
+        });
+        let on_right_click = cx.listener({
+            let path = path.clone();
+            move |workspace, event: &MouseDownEvent, _, cx| {
+                workspace.menu = Some((MenuTarget::Project(path.clone()), event.position));
+                cx.notify();
+                cx.stop_propagation();
+            }
+        });
+        let on_new_tab = cx.listener(move |workspace, _: &ClickEvent, window, cx| {
+            workspace.new_session_in(path.clone(), window, cx);
+            cx.stop_propagation();
+        });
+        div()
+            .id(SharedString::from(format!("project-{}", project.path)))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(ICON_GAP))
+            .h(px(ROW_HEIGHT))
+            .px(px(TAB_PADDING_X))
+            .rounded(px(TAB_RADIUS))
+            .cursor_pointer()
+            .group(PROJECT_GROUP)
+            .text_color(theme.text)
+            .when(holds_focus, |row| row.bg(theme.element_selected))
+            .when(!holds_focus, |row| {
+                row.hover(|style| style.bg(theme.element_hover))
+            })
+            .drag_over::<DraggedTab>(move |style, _, _, _| style.border_1().border_color(accent))
+            .on_drop(on_drop)
+            .on_click(on_click)
+            .on_mouse_down(MouseButton::Right, on_right_click)
+            .child(
+                svg()
+                    .flex_none()
+                    .path(if collapsed {
+                        assets::FOLDER
+                    } else {
+                        assets::FOLDER_OPEN
+                    })
+                    .size(px(FOLDER_ICON_SIZE))
+                    .text_color(theme.icon_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(name),
+            )
+            .children(state.map(|state| status_icon(theme, ids[0], Some(state))))
+            .child(
+                self.small_plus("new-project-tab")
+                    .invisible()
+                    .group_hover(PROJECT_GROUP, |style| style.visible())
+                    .on_click(on_new_tab),
+            )
+            .into_any_element()
+    }
+
+    /// The menu a right click on a tab or a project opens. A click anywhere
+    /// else closes it.
+    fn render_menu(
+        &self,
+        target: &MenuTarget,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = &self.theme;
-        let add_folder = div()
-            .id("add-folder")
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(6.0))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.element_hover))
-            .on_click(cx.listener(move |workspace, _, window, cx| {
-                workspace.tab_menu = None;
-                workspace.add_folder(id, window, cx);
-                cx.notify();
-            }))
-            .child("Add Folder to Claude…");
+        let items = match target {
+            MenuTarget::Tab(id) => self.tab_menu_items(*id, cx),
+            MenuTarget::Project(path) => {
+                let (new_tab, removed) = (path.clone(), path.clone());
+                vec![
+                    self.menu_item("New Claude Tab", cx, move |workspace, window, cx| {
+                        workspace.new_session_in(new_tab.clone(), window, cx);
+                    }),
+                    self.menu_item("Remove Project", cx, move |workspace, _, cx| {
+                        workspace.edit_groups(|groups| groups.remove_project(&removed), cx);
+                    }),
+                ]
+            }
+        };
         let menu = div()
-            .id("tab-menu")
+            .id("sidebar-menu")
             .occlude()
             .p(px(4.0))
             .rounded(px(8.0))
@@ -342,11 +586,86 @@ impl Workspace {
             .shadow_md()
             .text_color(theme.text)
             .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
-                workspace.tab_menu = None;
+                workspace.menu = None;
                 cx.notify();
             }))
-            .child(add_folder);
+            .children(items);
         deferred(anchored().position(position).child(menu)).with_priority(1)
+    }
+
+    /// What one can do with a tab: pin it, file it under a project, hand
+    /// Claude another folder.
+    fn tab_menu_items(&self, id: SessionId, cx: &mut Context<Self>) -> Vec<Stateful<gpui::Div>> {
+        let mut items = Vec::new();
+        if let Some(groups) = &self.groups {
+            let section = groups.section(id);
+            items.push(if section == Section::Pinned {
+                self.menu_item("Unpin", cx, move |workspace, _, cx| {
+                    workspace.edit_groups(|groups| groups.unpin(id), cx);
+                })
+            } else {
+                self.menu_item("Pin", cx, move |workspace, _, cx| {
+                    workspace.edit_groups(|groups| groups.place(id, &Section::Pinned), cx);
+                })
+            });
+            for project in &groups.projects {
+                let target = Section::Project(project.path.clone());
+                if target != section {
+                    let label = format!("Move to {}", project_label(&groups.projects, project));
+                    items.push(self.menu_item(label, cx, move |workspace, _, cx| {
+                        workspace.move_to_section(id, &target, cx);
+                    }));
+                }
+            }
+            if matches!(section, Section::Project(_)) {
+                items.push(
+                    self.menu_item("Remove from Project", cx, move |workspace, _, cx| {
+                        workspace.move_to_section(id, &Section::Loose, cx);
+                    }),
+                );
+            }
+        }
+        // Claude Code can be handed more folders while it runs.
+        if self.can_add_folder(id) {
+            items.push(self.menu_item(
+                "Add Folder to Claude…",
+                cx,
+                move |workspace, window, cx| {
+                    workspace.add_folder(id, window, cx);
+                },
+            ));
+        }
+        items
+    }
+
+    fn can_add_folder(&self, id: SessionId) -> bool {
+        self.sessions.iter().any(|session| {
+            session.id == id && session.kind == SessionKind::Claude && session.exited.is_none()
+        })
+    }
+
+    /// A line of a menu; clicking it closes the menu, then runs `action`.
+    fn menu_item(
+        &self,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> Stateful<gpui::Div> {
+        let label = label.into();
+        div()
+            .id(label.clone())
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|style| style.bg(self.theme.element_hover))
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                workspace.menu = None;
+                action(workspace, window, cx);
+                cx.notify();
+            }))
+            .child(label)
     }
 
     fn render_tab(
@@ -354,6 +673,7 @@ impl Workspace {
         index: usize,
         session: &SessionInfo,
         state: TabState,
+        indent: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
@@ -393,6 +713,7 @@ impl Workspace {
             .items_center()
             .gap(px(ICON_GAP))
             .h(px(tab_height(self.settings.ui_font_size)))
+            .ml(px(indent))
             .px(px(TAB_PADDING_X))
             .rounded(px(TAB_RADIUS))
             .cursor_pointer()
@@ -425,25 +746,21 @@ impl Workspace {
                     }
                 }),
             )
-            // Claude Code can be handed more folders while it runs.
-            .when(
-                session.kind == SessionKind::Claude && session.exited.is_none(),
-                |tab| {
-                    tab.on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
-                            workspace.tab_menu = Some((id, event.position));
-                            cx.notify();
-                            cx.stop_propagation();
-                        }),
-                    )
-                },
-            )
+            .when(self.groups.is_some() || self.can_add_folder(id), |tab| {
+                tab.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
+                        workspace.menu = Some((MenuTarget::Tab(id), event.position));
+                        cx.notify();
+                        cx.stop_propagation();
+                    }),
+                )
+            })
             .child(match session.kind {
                 SessionKind::Claude => status_icon(theme, id, session.claude_state),
                 SessionKind::Shell => div().flex_none().w(px(SPINNER_WIDTH)).into_any_element(),
             })
-            .child(self.render_tab_text(session, title, renaming, window))
+            .child(self.render_tab_text(session, title, renaming, indent, window))
             // Shown while the row is hovered, over the end of the text;
             // closing asks first when something still runs in the tab.
             .when(!renaming, |tab| {
@@ -490,6 +807,7 @@ impl Workspace {
         session: &SessionInfo,
         title: SharedString,
         renaming: bool,
+        indent: f32,
         window: &mut Window,
     ) -> gpui::Div {
         let theme = &self.theme;
@@ -499,7 +817,8 @@ impl Workspace {
         let mut available = self.settings.sidebar.width
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
             - SPINNER_WIDTH
-            - ICON_GAP;
+            - ICON_GAP
+            - indent;
         if self.hovered_tab == Some(session.id) {
             available -= CLOSE_ROOM;
         }
@@ -562,10 +881,12 @@ mod tests {
         cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
     }
 
-    /// The middle of the `index`th tab row.
+    /// The middle of the `index`th tab row, when no tab is in a group: the
+    /// list starts with the "Projects" and "Tabs" labels.
     fn tab_center(index: usize) -> gpui::Point<gpui::Pixels> {
         let height = tab_height(Settings::default().ui_font_size);
-        let y = TITLE_BAR_HEIGHT + (height + 2.0) * index as f32 + height / 2.0;
+        let labels = 2.0 * (SECTION_HEIGHT + 2.0);
+        let y = TITLE_BAR_HEIGHT + labels + (height + 2.0) * index as f32 + height / 2.0;
         point(px(60.0), px(y))
     }
 
@@ -629,23 +950,185 @@ mod tests {
         wait_for_first_session(&workspace, cx);
         let first = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
         let menu = |cx: &mut VisualTestContext| {
-            workspace.read_with(cx, |workspace, _| workspace.tab_menu.map(|(id, _)| id))
+            workspace.read_with(cx, |workspace, _| {
+                workspace.menu.clone().map(|(target, _)| target)
+            })
         };
 
         right_click(tab_center(0), cx);
-        assert_eq!(menu(cx), Some(first));
+        assert_eq!(menu(cx), Some(MenuTarget::Tab(first)));
         // A click elsewhere closes it.
         cx.update(|window, cx| window.draw(cx).clear());
         click(point(px(400.0), px(300.0)), cx);
         assert_eq!(menu(cx), None);
 
-        // A plain shell has nothing to add folders to.
+        // With a daemon that keeps no groups, a plain shell has nothing to
+        // offer, and the list has no labels.
         cx.simulate_keystrokes("cmd-shift-t");
         wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
+        workspace.update(cx, |workspace, _| workspace.groups = None);
+        cx.update(|window, _| window.refresh());
         cx.update(|window, cx| window.draw(cx).clear());
-        right_click(tab_center(1), cx);
+        let labels = point(px(0.0), px(2.0 * (SECTION_HEIGHT + 2.0)));
+        right_click(tab_center(1) - labels, cx);
         assert_eq!(menu(cx), None);
+        right_click(tab_center(0) - labels, cx);
+        assert_eq!(menu(cx), Some(MenuTarget::Tab(first)));
         daemon.shutdown();
+    }
+
+    /// A row of the list, to find where it is.
+    enum Row {
+        Label,
+        Project,
+        Tab,
+    }
+
+    /// The middle of the last of `rows`, which start at the top of the list.
+    fn row_center(rows: &[Row]) -> gpui::Point<gpui::Pixels> {
+        let height = |row: &Row| match row {
+            Row::Label => SECTION_HEIGHT,
+            Row::Project => ROW_HEIGHT,
+            Row::Tab => tab_height(Settings::default().ui_font_size),
+        };
+        let (last, above) = rows.split_last().unwrap();
+        let above: f32 = above.iter().map(|row| height(row) + 2.0).sum();
+        point(px(60.0), px(TITLE_BAR_HEIGHT + above + height(last) / 2.0))
+    }
+
+    /// Right-clicks, then clicks the first line of the menu.
+    fn first_menu_item(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
+        right_click(position, cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+        click(position + point(px(16.0), px(16.0)), cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    #[gpui::test]
+    fn tabs_are_filed_under_projects_and_pinned(cx: &mut TestAppContext) {
+        use Row::{Label, Project, Tab};
+        let (daemon, config) = start_daemon("projects");
+        let folder = config.state_dir.join("my project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.display().to_string();
+        let in_project = Section::Project(folder.clone());
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let first = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        let section = |id: SessionId, cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| {
+                workspace.groups.as_ref().unwrap().section(id)
+            })
+        };
+        let active = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| workspace.active_session(cx).unwrap())
+        };
+
+        // The project's plus opens a Claude tab in its folder, filed there.
+        workspace.update(cx, |workspace, cx| {
+            workspace.edit_groups(|groups| groups.add_project(folder.clone()), cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let width = Settings::default().sidebar.width;
+        let project_row = row_center(&[Label, Project]);
+        let plus = point(
+            px(width - LIST_PADDING_X - TAB_PADDING_X - CLOSE_BUTTON_SIZE / 2.0),
+            project_row.y,
+        );
+        cx.simulate_mouse_move(plus, None, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear());
+        click(plus, cx);
+        wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
+        let second = active(cx);
+        assert_ne!(second, first);
+        assert_eq!(section(second, cx), in_project);
+        assert_eq!(section(first, cx), Section::Loose);
+        workspace.read_with(cx, |workspace, _| {
+            let session = workspace.sessions.iter().find(|s| s.id == second).unwrap();
+            assert_eq!(session.kind, SessionKind::Claude);
+            assert!(session.cwd.ends_with("my project"), "{}", session.cwd);
+        });
+
+        // The shortcuts follow the sidebar, where the project comes first.
+        cx.simulate_keystrokes("cmd-2");
+        assert_eq!(active(cx), first);
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(active(cx), second);
+
+        // Folded, its tab is out of reach of the shortcuts...
+        click(project_row, cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(active(cx), first);
+        cx.simulate_keystrokes("cmd-shift-]");
+        assert_eq!(active(cx), first);
+        // ...and showing it unfolds the project.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate(second, window, cx);
+            assert!(!workspace.groups.as_ref().unwrap().is_collapsed(&in_project));
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+
+        // Dropped on the project's row, the other tab joins it, at the end.
+        drag(
+            row_center(&[Label, Project, Tab, Label, Tab]),
+            project_row,
+            cx,
+        );
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.sessions.last().map(|session| session.id) == Some(first)
+        });
+        assert_eq!(section(first, cx), in_project);
+        // Dropped below the list, it leaves it.
+        drag(
+            row_center(&[Label, Project, Tab, Tab]),
+            row_center(&[Label, Project, Tab, Tab, Tab, Tab]),
+            cx,
+        );
+        assert_eq!(section(first, cx), Section::Loose);
+        cx.update(|window, cx| window.draw(cx).clear());
+
+        // Pinned from the menu, a tab goes on top and knows its project.
+        first_menu_item(row_center(&[Label, Project, Tab]), cx);
+        assert_eq!(section(second, cx), Section::Pinned);
+        // The app relaunched finds the same arrangement.
+        let groups = workspace.read_with(cx, |workspace, _| workspace.groups.clone());
+        let (again, cx) = open_workspace(&config, cx);
+        wait_until(&again, cx, |workspace, _| workspace.groups == groups);
+        let cx = &mut *cx;
+        wait_until(&again, cx, |workspace, _| workspace.sessions.len() == 2);
+        first_menu_item(row_center(&[Label, Tab]), cx);
+        again.read_with(cx, |workspace, _| {
+            assert_eq!(
+                workspace.groups.as_ref().unwrap().section(second),
+                in_project
+            );
+        });
+        daemon.shutdown();
+    }
+
+    #[test]
+    fn projects_with_the_same_name_show_their_path() {
+        let mut groups = crate::groups::Groups::default();
+        for path in ["/a/web", "/b/web", "/b/api"] {
+            groups.add_project(path.to_string());
+        }
+        let labels: Vec<String> = groups
+            .projects
+            .iter()
+            .map(|project| project_label(&groups.projects, project))
+            .collect();
+        assert_eq!(labels, ["/a/web", "/b/web", "api"]);
+    }
+
+    #[test]
+    fn a_folded_project_shows_the_tab_that_needs_the_user_first() {
+        use ClaudeState::{Done, Waiting, Working};
+        let state = |states: &[ClaudeState]| project_state(states.iter().copied());
+        assert_eq!(state(&[Working, Waiting, Working]), Some(Waiting));
+        assert_eq!(state(&[Done, Working]), Some(Working));
+        assert_eq!(state(&[Done]), None);
+        assert_eq!(state(&[]), None);
     }
 
     fn double_click(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
