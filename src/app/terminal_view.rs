@@ -41,12 +41,12 @@ pub enum TerminalEvent {
 const IMAGE_PREVIEW_DURATION: Duration = Duration::from_secs(6);
 
 /// Largest size of that thumbnail.
-const IMAGE_PREVIEW_WIDTH: f32 = 96.0;
-const IMAGE_PREVIEW_HEIGHT: f32 = 70.0;
+const IMAGE_PREVIEW_WIDTH: f32 = 360.0;
+const IMAGE_PREVIEW_HEIGHT: f32 = 260.0;
 
 /// Largest size of the picture shown on hovering an `[Image #N]`.
-const HOVER_PREVIEW_WIDTH: f32 = 360.0;
-const HOVER_PREVIEW_HEIGHT: f32 = 260.0;
+const HOVER_PREVIEW_WIDTH: f32 = 180.0;
+const HOVER_PREVIEW_HEIGHT: f32 = 130.0;
 
 /// ctrl-v: what makes Claude Code read an image from the clipboard itself.
 const CONTROL_V: u8 = 0x16;
