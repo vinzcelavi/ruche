@@ -58,7 +58,9 @@ submitting, in Claude Code), `alt-left` / `alt-right` move by word,
 deletes the line.
 
 With the mouse: drag to select, double click for a word, triple click for a
-line; hold `shift` to select in a program that tracks the mouse. Drop files
+line; hold `shift` to select in a program that tracks the mouse. Claude tabs
+need no `shift`, fullscreen mode included: Claude Code gets the plain clicks and
+the wheel, Ruche the rest of the left button. Drop files
 from the Finder to paste their paths (Claude Code turns an image's path into
 the image). In a Claude tab, hover an `[Image #N]` to see the picture, when it
 was pasted or dropped in Ruche. In the

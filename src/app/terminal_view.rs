@@ -125,13 +125,19 @@ pub struct TerminalView {
     selection: Option<Selection>,
     /// Where the left button went down, while a selection drag is possible.
     drag_origin: Option<CellPoint>,
+    /// The left button went down for Ruche: until it is up, the program
+    /// hears nothing of it.
+    owns_press: bool,
+    /// A click in Claude Code, held back until the button is up: it may turn
+    /// into a selection.
+    held_click: Option<(CellPoint, Modifiers)>,
     /// The last cell reported to a program tracking the mouse.
     reported_cell: Option<CellPoint>,
     /// Wheel movement not yet turned into whole lines.
     scroll_remainder: f32,
-    /// Whether the program here takes images from the clipboard (Claude
-    /// Code does; a shell does not).
-    accepts_images: bool,
+    /// Whether this is a Claude tab: Claude Code takes images from the
+    /// clipboard, and leaves dragging to Ruche's selection.
+    runs_claude: bool,
     /// The image just pasted, shown as a thumbnail for a moment.
     pasted_image: Option<gpui::ImageSource>,
     /// Which picture each `[Image #N]` of this session stands for; kept by
@@ -169,9 +175,11 @@ impl TerminalView {
             sent_size: None,
             selection: None,
             drag_origin: None,
+            owns_press: false,
+            held_click: None,
             reported_cell: None,
             scroll_remainder: 0.0,
-            accepts_images: false,
+            runs_claude: false,
             pasted_image: None,
             image_tags: Rc::default(),
             hovered_image: None,
@@ -194,10 +202,9 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Tells the view whether its program reads images from the clipboard,
-    /// which is what `cmd-v` on an image relies on.
-    pub fn set_accepts_images(&mut self, accepts_images: bool) {
-        self.accepts_images = accepts_images;
+    /// Tells the view whether it shows a Claude tab.
+    pub fn set_runs_claude(&mut self, runs_claude: bool) {
+        self.runs_claude = runs_claude;
     }
 
     /// Hands the view its session's image tags.
@@ -347,7 +354,11 @@ impl TerminalView {
         else {
             return;
         };
-        if self.mouse_goes_to_program(&event.modifiers) {
+        // Claude Code draws a selection of its own in fullscreen mode; in its
+        // tabs the left button selects as everywhere else, and Claude only
+        // gets plain clicks.
+        let tracked = self.mouse_goes_to_program(&event.modifiers);
+        if tracked && !(self.runs_claude && button == Button::Left) {
             self.reported_cell = Some(cell);
             self.report_mouse(MouseAction::Press(button), cell, &event.modifiers, cx);
             return;
@@ -355,6 +366,8 @@ impl TerminalView {
         if button != Button::Left {
             return;
         }
+        self.owns_press = true;
+        self.held_click = (tracked && event.click_count <= 1).then_some((cell, event.modifiers));
         // One click arms a drag, two select a word, three a line.
         self.drag_origin = Some(cell);
         self.selection = match event.click_count {
@@ -370,7 +383,12 @@ impl TerminalView {
         let Some(cell) = self.cell_at(event.position) else {
             return;
         };
-        if self.mouse_goes_to_program(&event.modifiers) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            // Released where nobody told.
+            self.owns_press = false;
+            self.held_click = None;
+        }
+        if !self.owns_press && self.mouse_goes_to_program(&event.modifiers) {
             // Programs want one report per cell crossed, not per pixel.
             if self.reported_cell != Some(cell) {
                 self.reported_cell = Some(cell);
@@ -394,6 +412,7 @@ impl TerminalView {
                     head: cell,
                     granularity: Granularity::Cell,
                 });
+                self.held_click = None;
             }
             None => return,
         }
@@ -406,6 +425,14 @@ impl TerminalView {
         else {
             return;
         };
+        if button == Button::Left && std::mem::take(&mut self.owns_press) {
+            if let Some((cell, modifiers)) = self.held_click.take() {
+                self.reported_cell = Some(cell);
+                self.report_mouse(MouseAction::Press(button), cell, &modifiers, cx);
+                self.report_mouse(MouseAction::Release(button), cell, &modifiers, cx);
+            }
+            return;
+        }
         if self.mouse_goes_to_program(&event.modifiers) {
             self.report_mouse(MouseAction::Release(button), cell, &event.modifiers, cx);
         }
@@ -522,7 +549,7 @@ impl TerminalView {
             // A file copied in the Finder comes as its name; Claude Code
             // finds the file itself, and the thumbnail shows it here.
             let image_file = (self.copied_file)()
-                .filter(|path| self.accepts_images && super::pasteboard::is_image(path));
+                .filter(|path| self.runs_claude && super::pasteboard::is_image(path));
             if let Some(path) = image_file {
                 self.hand_over(path.into(), cx);
             }
@@ -533,7 +560,7 @@ impl TerminalView {
             gpui::ClipboardEntry::Image(image) => Some(image),
             gpui::ClipboardEntry::String(_) => None,
         });
-        if let Some(image) = image.filter(|_| self.accepts_images) {
+        if let Some(image) = image.filter(|_| self.runs_claude) {
             self.paste_image(image, cx);
         }
     }
@@ -550,7 +577,7 @@ impl TerminalView {
         if text.is_empty() {
             return;
         }
-        if self.accepts_images {
+        if self.runs_claude {
             // In order: Claude numbers them as it reads the paths. The
             // thumbnail shows the first.
             let images: Vec<&PathBuf> = paths
@@ -1422,6 +1449,80 @@ mod tests {
         assert!(requests.borrow().is_empty());
     }
 
+    #[gpui::test]
+    fn dragging_in_claude_selects_and_only_clicks_reach_it(cx: &mut TestAppContext) {
+        use crate::protocol::Mode;
+        let (view, requests, cx) = focused_view(cx);
+        // What Claude Code asks for in fullscreen mode.
+        let mode = Mode {
+            alt_screen: true,
+            mouse_motion: true,
+            sgr_mouse: true,
+            ..Mode::default()
+        };
+        show_text(&view, mode, cx);
+        view.update(cx, |view, _| view.set_runs_claude(true));
+        requests.take();
+        let none = Modifiers::none();
+        let (from, to) = (cell_center(&view, 0, 0, cx), cell_center(&view, 0, 4, cx));
+
+        // A drag selects; Claude hears nothing of it, the release included.
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        assert_eq!(selected_text(&view, cx).as_deref(), Some("hello"));
+        assert!(requests.borrow().is_empty());
+        // Nor when the text changes under the drag, which ends the selection.
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        view.update(cx, |view, cx| {
+            let frame = Frame {
+                cols: 20,
+                rows: 3,
+                lines: vec![(0, text_line("something else"))],
+                mode,
+                ..Frame::default()
+            };
+            view.apply(frame, cx);
+        });
+        cx.simulate_mouse_move(from, MouseButton::Left, none);
+        cx.simulate_mouse_up(from, MouseButton::Left, none);
+        assert_eq!(selected_text(&view, cx), None);
+        assert!(requests.borrow().is_empty());
+
+        // A click reaches Claude once it is over, and drops the selection.
+        cx.simulate_mouse_down(to, MouseButton::Left, none);
+        assert!(requests.borrow().is_empty());
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        assert_eq!(
+            requests.take(),
+            [input("\x1b[<0;5;1M"), input("\x1b[<0;5;1m")]
+        );
+        assert_eq!(selected_text(&view, cx), None);
+
+        // A double click selects a word.
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers: none,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(from, MouseButton::Left, none);
+        assert_eq!(selected_text(&view, cx).as_deref(), Some("something"));
+        assert!(requests.borrow().is_empty());
+
+        // Moving without a button, and the other buttons, are Claude's.
+        cx.simulate_mouse_move(cell_center(&view, 1, 2, cx), None, none);
+        assert_eq!(requests.take(), [input("\x1b[<35;3;2M")]);
+        cx.simulate_mouse_down(from, MouseButton::Right, none);
+        cx.simulate_mouse_up(from, MouseButton::Right, none);
+        assert_eq!(
+            requests.take(),
+            [input("\x1b[<2;1;1M"), input("\x1b[<2;1;1m")]
+        );
+    }
+
     /// A 1x1 PNG.
     fn tiny_png() -> gpui::Image {
         let bytes: &[u8] = &[
@@ -1449,7 +1550,7 @@ mod tests {
         assert!(!has_preview(cx));
 
         // In a Claude tab: ctrl-v goes to the program, the thumbnail shows.
-        view.update(cx, |view, _| view.set_accepts_images(true));
+        view.update(cx, |view, _| view.set_runs_claude(true));
         cx.simulate_keystrokes("cmd-v");
         assert_eq!(
             requests.take(),
@@ -1503,7 +1604,7 @@ mod tests {
         assert!(!has_preview(cx));
         // In a plain shell: no thumbnail either.
         view.update(cx, |view, _| {
-            view.set_accepts_images(false);
+            view.set_runs_claude(false);
             view.copied_file = || Some(PathBuf::from("/Users/me/bottom panel.png"));
         });
         paste_copied_file("bottom panel.png", cx);
@@ -1541,7 +1642,7 @@ mod tests {
         };
 
         // In a Claude tab: the paths, escaped, and a thumbnail of the image.
-        view.update(cx, |view, _| view.set_accepts_images(true));
+        view.update(cx, |view, _| view.set_runs_claude(true));
         let shown = drop(&["/Users/me/notes.md", "/Users/me/bottom panel.png"], cx);
         assert_eq!(
             requests.take(),
@@ -1556,7 +1657,7 @@ mod tests {
         assert_eq!(requests.take(), [input("/Users/me/notes.md ")]);
 
         // In a shell: the paths only.
-        view.update(cx, |view, _| view.set_accepts_images(false));
+        view.update(cx, |view, _| view.set_runs_claude(false));
         assert!(!drop(&["/Users/me/bottom panel.png"], cx));
         assert_eq!(requests.take(), [input("/Users/me/bottom\\ panel.png ")]);
     }
@@ -1589,7 +1690,7 @@ mod tests {
 
         // Two images dropped; Claude then writes their tags.
         view.update(cx, |view, cx| {
-            view.set_accepts_images(true);
+            view.set_runs_claude(true);
             let paths = [PathBuf::from("/me/a.png"), PathBuf::from("/me/b.png")];
             view.drop_files(&paths, cx);
             let frame = Frame {

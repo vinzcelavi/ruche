@@ -527,8 +527,7 @@ impl Workspace {
         let image_tags = self.image_tags.entry(id).or_default().clone();
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalView::new(id, &self.settings, &self.theme, cx);
-            // Claude Code reads images from the clipboard; shells do not.
-            terminal.set_accepts_images(claude);
+            terminal.set_runs_claude(claude);
             terminal.set_image_tags(image_tags);
             terminal
         });
