@@ -139,6 +139,15 @@ impl Theme {
     /// The theme used when the settings name one that does not exist.
     pub const DEFAULT: &str = "Catppuccin Mocha (Blue Blur+)";
 
+    /// For text more discreet than `text_muted`: the same color, closer to
+    /// what it is drawn on, be it light or dark.
+    pub fn text_faint(&self) -> Rgba {
+        Rgba {
+            a: self.text_muted.a * 0.6,
+            ..self.text_muted
+        }
+    }
+
     /// The theme the settings ask for: the light or dark one, "system"
     /// following `system`. Themes in `themes_dir` come before the built-in
     /// ones, so a file can also replace a built-in theme. An unknown name

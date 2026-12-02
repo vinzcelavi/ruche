@@ -603,3 +603,20 @@
   with the bundle. The pane layout, dividers, sidebar bars, status dot, live
   theme change and bundle notifications have therefore only run in GPUI's
   test window, which lays out and dispatches events but draws nothing.
+
+## Session 2026-12-02 19:35
+
+- Branch: `afk/2026-12-02-1935`, from `first-version`
+- Start: 2026-12-02 19:35
+- Scope: M9 as a whole, in order, then stop. "Later" is out of scope.
+- Reference pictures: two of the three could be read. The one for the section
+  labels (`Screenshot 2026-12-02 à 19.04.44.png`) was listed at 19:35:18 and
+  gone from the folder at 19:35:38; the `CREATE` / `LIBRARY` labels of the
+  floating sidebar picture and the text of the TODO were used instead.
+
+### Items (M9)
+
+- **Section labels: done.** `src/app/sidebar.rs`, `src/theme.rs`. 11 px at the
+  default UI size (`SECTION_SCALE`), in `Theme::text_faint`: `text_muted` at
+  60 %, so it is more discreet than `text_muted` in every theme by
+  construction, light ones included.

@@ -34,10 +34,13 @@ pub(super) const LABEL_SCALE: f32 = 0.875;
 /// Around the buttons of the bottom bar.
 pub(super) const BOTTOM_BAR_PADDING: f32 = 8.0;
 
-/// Height of a section's label ("Pinned", "Projects", "Tabs"), and the part
+/// Height of a section's label ("PINNED", "PROJECTS", "TABS"), and the part
 /// of it that keeps the label away from the section above.
 const SECTION_HEIGHT: f32 = 38.0;
 const SECTION_GAP: f32 = 10.0;
+
+/// Section labels are smaller than the tabs, relative to the UI font size.
+const SECTION_SCALE: f32 = 0.6875;
 
 /// Side of a project's folder icon and of the small plus buttons' icon.
 const FOLDER_ICON_SIZE: f32 = 16.0;
@@ -376,10 +379,10 @@ impl Workspace {
             let first = index;
             index += ids.len();
             if section == Section::Pinned && !ids.is_empty() {
-                rows.push(self.section_label("Pinned").into_any_element());
+                rows.push(self.section_label("PINNED").into_any_element());
             }
             if section == Section::Loose && !ids.is_empty() && self.groups.is_some() {
-                rows.push(self.section_label("Tabs").into_any_element());
+                rows.push(self.section_label("TABS").into_any_element());
             }
             if !project.is_some_and(|project| project.collapsed) {
                 let indent = if project.is_some() {
@@ -414,7 +417,7 @@ impl Workspace {
                     },
                 ));
                 rows.push(
-                    self.section_label("Projects")
+                    self.section_label("PROJECTS")
                         .child(add_project)
                         .into_any_element(),
                 );
@@ -432,7 +435,8 @@ impl Workspace {
             .h(px(SECTION_HEIGHT))
             .pt(px(SECTION_GAP))
             .px(px(TAB_PADDING_X))
-            .text_color(self.theme.text_muted)
+            .text_size(px(self.settings.ui_font_size * SECTION_SCALE))
+            .text_color(self.theme.text_faint())
             .child(label)
     }
 
