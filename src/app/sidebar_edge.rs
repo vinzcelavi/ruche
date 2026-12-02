@@ -382,6 +382,9 @@ mod tests {
         cx.simulate_keystrokes("cmd-s");
         let (again, cx) = open_workspace(&config, cx);
         assert!(again.read_with(cx, |workspace, _| workspace.is_sidebar_shown()));
+        // Connected: an app that finds no daemon starts one, which here would
+        // be this very test program.
+        wait_until(&again, cx, |workspace, _| workspace.sessions.len() == 3);
         daemon.shutdown();
     }
 }
