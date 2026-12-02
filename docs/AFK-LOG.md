@@ -702,6 +702,11 @@
   in, and no prompt was sent. The bench now refuses to start without the fake
   command.
 
+- The daemon test of the prompt history was racy (1 failure in the last full
+  run): the hook command ends before the daemon has read its message. The test
+  now asks again until the answer comes. 30 runs of the daemon tests and 15 of
+  the others since, without a failure.
+
 ### Captures (`target/m9-screens/`, not tracked)
 
 `-on-screen` ones show the real compositing over another window of the bench;

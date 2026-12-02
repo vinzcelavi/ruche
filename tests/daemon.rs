@@ -1248,7 +1248,14 @@ fn the_last_prompts_come_from_the_claude_that_runs_in_the_tab() {
     for conversation in ["conv-1", "conv-2"] {
         let payload = format!(r#"{{"session_id":"{conversation}"}}"#);
         fire_hook_from(&config, id, "SessionStart", &payload, &claude_dir);
-        assert_eq!(ask(&mut connection), (id, expected(conversation)));
+        // The hook is gone before the daemon has read what it sent.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut answer = ask(&mut connection);
+        while answer != (id, expected(conversation)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            answer = ask(&mut connection);
+        }
+        assert_eq!(answer, (id, expected(conversation)));
     }
     daemon.shutdown();
 }
