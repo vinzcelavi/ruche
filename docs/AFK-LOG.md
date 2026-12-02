@@ -663,3 +663,21 @@
     (`shouldReduceTransparency` is true). A bare `NSVisualEffectView`, without
     any of Ruche's code, comes out solid gray there. So Blur on and off look
     the same (sharp) as long as that system setting is on. It was not touched.
+- **Prompt history: done.** `src/daemon/prompt_history.rs` (reads
+  `history.jsonl` from its end by 64 KiB pieces), `src/app/prompt_history.rs`
+  (the word, the popup), `src/hook.rs`, `src/protocol.rs`,
+  `src/daemon/server.rs`, `src/app/link.rs`, `src/app/terminal_view.rs`.
+  - New, all at the end: `Hook.config_dir`, `ClientMessage::GetPromptHistory`,
+    `ServerMessage::PromptHistory`. The directory is `CLAUDE_CONFIG_DIR` as
+    the hook sees it, else `~/.claude`.
+  - **The app asks on a connection of its own.** The daemon running today does
+    not know the request and hangs up on whoever sends it: on the main
+    connection that would have cut the app from its sessions. The popup then
+    says to use "Quit and Stop All Sessions" once.
+  - The popup opens at once and closes 250 ms after the pointer left both the
+    word and itself, or left the window.
+  - A button released in the window was reported to a program tracking the
+    mouse even when it had been pressed elsewhere (the sidebar, a popup). It
+    now hears only of the releases whose press it heard.
+  - The bottom rule of the real Claude Code was measured on this session: as
+    wide as the terminal (195 of 195 columns).

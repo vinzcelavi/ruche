@@ -2,6 +2,7 @@
 
 pub mod claude;
 pub mod log;
+pub mod prompt_history;
 pub mod screen;
 pub mod server;
 pub mod session;

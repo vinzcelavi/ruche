@@ -16,6 +16,8 @@ use gpui::{
 };
 
 use super::image_tags::{ImageTags, tags_in};
+use super::prompt_history::{PromptPopup, word_at};
+use super::sidebar::LABEL_SCALE;
 use crate::keys::{encode_keystroke, encode_paste};
 use crate::mouse::{Button, MouseAction, MouseModifiers, encode_mouse, reports_mouse};
 use crate::protocol::{ClientMessage, Cursor, CursorShape, Frame, Line, SessionId};
@@ -34,6 +36,8 @@ pub const KEY_CONTEXT: &str = "Terminal";
 pub enum TerminalEvent {
     /// Send this to the daemon.
     Request(ClientMessage),
+    /// The popup of the last prompts opened and waits for them.
+    PromptHistoryWanted,
 }
 
 /// How long the thumbnail of a pasted image stays, unless the prompt is sent
@@ -110,9 +114,11 @@ impl CellMetrics {
 pub struct TerminalView {
     session: SessionId,
     screen: Screen,
-    colors: TerminalColors,
+    theme: Theme,
     font: Font,
     font_size: Pixels,
+    /// Of the text of the popups.
+    label_size: Pixels,
     option_as_meta: bool,
     focus_handle: FocusHandle,
     /// Text being composed (dead key, input method), shown at the cursor
@@ -133,6 +139,9 @@ pub struct TerminalView {
     /// A click in Claude Code, held back until the button is up: it may turn
     /// into a selection.
     held_click: Option<(CellPoint, Modifiers)>,
+    /// The buttons whose press the program was told about: it hears of their
+    /// release, and of no other.
+    reported_buttons: Vec<Button>,
     /// The last cell reported to a program tracking the mouse.
     reported_cell: Option<CellPoint>,
     /// Wheel movement not yet turned into whole lines.
@@ -148,6 +157,9 @@ pub struct TerminalView {
     /// The `[Image #N]` under the pointer whose picture Ruche knows, and where
     /// its tag starts, in window coordinates.
     hovered_image: Option<(u32, gpui::Point<Pixels>)>,
+    /// The last prompts, while the pointer is on the word `history` of Claude
+    /// Code's status line, or on them.
+    pub(super) prompt_popup: PromptPopup,
     /// Reads the file a Finder copy put on the pasteboard; tests replace it,
     /// so as not to depend on the real pasteboard.
     copied_file: fn() -> Option<PathBuf>,
@@ -167,7 +179,8 @@ impl TerminalView {
         TerminalView {
             session,
             screen: Screen::default(),
-            colors: theme.terminal.clone(),
+            theme: theme.clone(),
+            label_size: px(settings.ui_font_size * LABEL_SCALE),
             font: font(SharedString::from(settings.buffer_font_family.clone())),
             font_size: px(settings.buffer_font_size),
             option_as_meta: settings.terminal.option_as_meta,
@@ -180,12 +193,14 @@ impl TerminalView {
             drag_origin: None,
             owns_press: false,
             held_click: None,
+            reported_buttons: Vec::new(),
             reported_cell: None,
             scroll_remainder: 0.0,
             runs_claude: false,
             pasted_image: None,
             image_tags: Rc::default(),
             hovered_image: None,
+            prompt_popup: PromptPopup::default(),
             copied_file: if cfg!(test) {
                 || None
             } else {
@@ -198,7 +213,8 @@ impl TerminalView {
     /// Takes new settings and theme: fonts, sizes and colors change at the
     /// next paint, which also resizes the session if the cell size changed.
     pub fn apply_settings(&mut self, settings: &Settings, theme: &Theme, cx: &mut Context<Self>) {
-        self.colors = theme.terminal.clone();
+        self.theme = theme.clone();
+        self.label_size = px(settings.ui_font_size * LABEL_SCALE);
         self.font = font(SharedString::from(settings.buffer_font_family.clone()));
         self.font_size = px(settings.buffer_font_size);
         self.option_as_meta = settings.terminal.option_as_meta;
@@ -246,6 +262,16 @@ impl TerminalView {
         self.selection.is_some()
     }
 
+    /// The middle of a cell, in window coordinates.
+    #[cfg(test)]
+    pub fn cell_center(&self, row: usize, column: usize) -> gpui::Point<Pixels> {
+        let (bounds, metrics) = self.layout.unwrap();
+        point(
+            bounds.origin.x + metrics.width * (column as f32 + 0.5),
+            bounds.origin.y + metrics.height * (row as f32 + 0.5),
+        )
+    }
+
     /// Applies a `Snapshot` or an `Update` from the daemon.
     pub fn apply(&mut self, frame: Frame, cx: &mut Context<Self>) {
         if self.selection_is_stale(&frame) {
@@ -258,6 +284,12 @@ impl TerminalView {
             self.image_tags
                 .borrow_mut()
                 .observe(rows.iter().map(String::as_str), Instant::now());
+        }
+        // The status line went elsewhere.
+        if let Some(word) = self.prompt_popup.watched_word()
+            && self.history_word(word) != Some(word)
+        {
+            self.prompt_popup.close(cx);
         }
         cx.notify();
     }
@@ -333,6 +365,32 @@ impl TerminalView {
         }
     }
 
+    /// Where the word `history` of Claude Code's status line starts, if `cell`
+    /// is one of its cells.
+    fn history_word(&self, cell: CellPoint) -> Option<CellPoint> {
+        if !self.runs_claude || self.screen.display_offset != 0 {
+            return None;
+        }
+        word_at(&self.rows(), self.screen.cols as usize, cell)
+    }
+
+    /// Opens the popup of the last prompts over that word, and closes it once
+    /// the pointer is on neither.
+    fn hover_history(
+        &mut self,
+        position: gpui::Point<Pixels>,
+        pressed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let word = self
+            .layout
+            .filter(|(bounds, _)| !pressed && bounds.contains(&position))
+            .and_then(|_| self.history_word(self.cell_at(position)?));
+        if self.prompt_popup.hover(word, cx) {
+            cx.emit(TerminalEvent::PromptHistoryWanted);
+        }
+    }
+
     /// Whether mouse events go to the program rather than to the selection.
     /// Holding shift always keeps them for the selection.
     fn mouse_goes_to_program(&self, modifiers: &Modifiers) -> bool {
@@ -374,6 +432,7 @@ impl TerminalView {
         let tracked = self.mouse_goes_to_program(&event.modifiers);
         if tracked && !(self.runs_claude && button == Button::Left) {
             self.reported_cell = Some(cell);
+            self.reported_buttons.push(button);
             self.report_mouse(MouseAction::Press(button), cell, &event.modifiers, cx);
             return;
         }
@@ -393,7 +452,9 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.hover_image(event.position, event.pressed_button.is_some(), cx);
+        let pressed = event.pressed_button.is_some();
+        self.hover_image(event.position, pressed, cx);
+        self.hover_history(event.position, pressed, cx);
         let Some(cell) = self.cell_at(event.position) else {
             return;
         };
@@ -447,8 +508,17 @@ impl TerminalView {
             }
             return;
         }
-        if self.mouse_goes_to_program(&event.modifiers) {
-            self.report_mouse(MouseAction::Release(button), cell, &event.modifiers, cx);
+        // A button pressed elsewhere (a popup, the sidebar) is not the
+        // program's business, wherever it is released.
+        let reported = self
+            .reported_buttons
+            .iter()
+            .position(|reported| *reported == button);
+        if let Some(index) = reported {
+            self.reported_buttons.remove(index);
+            if self.mouse_goes_to_program(&event.modifiers) {
+                self.report_mouse(MouseAction::Release(button), cell, &event.modifiers, cx);
+            }
         }
     }
 
@@ -766,7 +836,7 @@ impl Render for TerminalView {
             marked_text: self.marked_text.clone(),
             selection: self.selection,
             cols: self.screen.cols as usize,
-            colors: self.colors.clone(),
+            colors: self.theme.terminal.clone(),
             font: self.font.clone(),
             font_size: self.font_size,
             focused: self.focus_handle.is_focused(window),
@@ -781,9 +851,9 @@ impl Render for TerminalView {
                 .right(px(PADDING * 2.0))
                 .p(px(4.0))
                 .rounded(px(10.0))
-                .bg(self.colors.background)
+                .bg(self.theme.terminal.background)
                 .border_1()
-                .border_color(self.colors.dim_foreground)
+                .border_color(self.theme.terminal.dim_foreground)
                 .shadow_lg()
                 .child(
                     gpui::img(image)
@@ -799,9 +869,9 @@ impl Render for TerminalView {
             let popup = div()
                 .p(px(4.0))
                 .rounded(px(10.0))
-                .bg(self.colors.background)
+                .bg(self.theme.terminal.background)
                 .border_1()
-                .border_color(self.colors.dim_foreground)
+                .border_color(self.theme.terminal.dim_foreground)
                 .shadow_lg()
                 .child(
                     gpui::img(image)
@@ -818,10 +888,26 @@ impl Render for TerminalView {
                     .child(popup),
             ))
         });
+        // The last prompts, just above the word `history`.
+        let layout = self.layout;
+        let word_origin = move |cell: CellPoint| {
+            let (bounds, metrics) = layout?;
+            Some(point(
+                bounds.origin.x + metrics.width * cell.column as f32,
+                bounds.origin.y + metrics.height * cell.row as f32,
+            ))
+        };
+        let prompts =
+            self.prompt_popup
+                .render(word_origin, &self.theme, self.label_size, window, cx);
         let grid_area = div()
             .id("terminal-grid")
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                if !*hovered && view.hovered_image.take().is_some() {
+                if *hovered {
+                    return;
+                }
+                view.prompt_popup.close_soon(cx);
+                if view.hovered_image.take().is_some() {
                     cx.notify();
                 }
             }))
@@ -871,6 +957,7 @@ impl Render for TerminalView {
             .child(grid_area)
             .children(preview)
             .children(hovered)
+            .children(prompts)
     }
 }
 
@@ -1115,6 +1202,7 @@ impl Grid {
 mod tests {
     use gpui::TestAppContext;
 
+    use super::super::prompt_history::CLOSE_DELAY;
     use super::*;
     use crate::protocol::{Cell, Color, flags};
 
@@ -1146,6 +1234,7 @@ mod tests {
             ]);
             cx.subscribe(&view, move |_, event: &TerminalEvent, _| match event {
                 TerminalEvent::Request(message) => sink.borrow_mut().push(message.clone()),
+                TerminalEvent::PromptHistoryWanted => {}
             })
             .detach();
             window.focus(&view.focus_handle(cx));
@@ -1243,13 +1332,7 @@ mod tests {
         column: usize,
         cx: &gpui::VisualTestContext,
     ) -> gpui::Point<Pixels> {
-        view.read_with(cx, |view, _| {
-            let (bounds, metrics) = view.layout.unwrap();
-            point(
-                bounds.origin.x + metrics.width * (column as f32 + 0.5),
-                bounds.origin.y + metrics.height * (row as f32 + 0.5),
-            )
-        })
+        view.read_with(cx, |view, _| view.cell_center(row, column))
     }
 
     fn selected_text(
@@ -1741,6 +1824,161 @@ mod tests {
         assert_eq!(metrics.grid_size(size(px(757.4), px(398.9))), (100, 20));
         // Too small to hold anything: the minimum a terminal accepts.
         assert_eq!(metrics.grid_size(size(px(3.0), px(0.0))), (2, 1));
+    }
+
+    /// Claude Code's screen, `rows` high: its prompt box, then a status line
+    /// with the word `history` at column 10 of the row before the last.
+    fn claude_screen(rows: u16) -> Frame {
+        let rule = "─".repeat(40);
+        let last = rows - 1;
+        Frame {
+            cols: 40,
+            rows,
+            lines: (0..rows)
+                .map(|row| {
+                    let text = match last - row {
+                        4 | 2 => rule.as_str(),
+                        3 => "> history",
+                        1 => " [CAVEMAN] history",
+                        _ => "some history",
+                    };
+                    (row, text_line(text))
+                })
+                .collect(),
+            // As in fullscreen mode, where Claude hears every move and click.
+            mode: crate::protocol::Mode {
+                mouse_report_click: true,
+                mouse_motion: true,
+                sgr_mouse: true,
+                ..Default::default()
+            },
+            ..Frame::default()
+        }
+    }
+
+    #[gpui::test]
+    fn the_word_history_opens_the_last_prompts_and_a_click_copies_one(cx: &mut TestAppContext) {
+        let (view, requests, cx) = focused_view(cx);
+        view.update(cx, |view, cx| {
+            view.set_runs_claude(true);
+            view.apply(claude_screen(30), cx);
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear());
+        };
+        draw(cx);
+        let is_open = |cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            view.read_with(cx, |view, _| view.prompt_popup.is_open())
+        };
+        let pass = |cx: &mut gpui::VisualTestContext, share: f32| {
+            cx.executor().advance_clock(CLOSE_DELAY.mul_f32(share));
+            cx.run_until_parked();
+        };
+        let none = Modifiers::none();
+        let hover = |position, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_move(position, None, none);
+            draw(cx);
+        };
+
+        // Elsewhere, the word is ordinary text.
+        for (row, column) in [(3, 6), (26, 4)] {
+            hover(cell_center(&view, row, column, cx), cx);
+            assert!(!is_open(cx));
+        }
+        let word = cell_center(&view, 28, 13, cx);
+        hover(word, cx);
+        assert!(is_open(cx));
+        // Nothing shows before the daemon answers.
+        assert!(cx.debug_bounds("prompt-history").is_none());
+        let prompts: Vec<String> = (0..8)
+            .map(|index| format!("prompt {index}\n{}", "and more words ".repeat(60)))
+            .collect();
+        view.update(cx, |view, cx| {
+            view.prompt_popup.set_prompts(Ok(prompts.clone()), cx);
+        });
+        draw(cx);
+        // Two draws: the list scrolls to its end once it has been laid out.
+        draw(cx);
+        let popup = cx.debug_bounds("prompt-history").unwrap();
+        let word_top = cell_center(&view, 28, 13, cx).y
+            - view.read_with(cx, |view, _| view.layout.unwrap().1.height) / 2.0;
+        // On the word, to the rounding: the delay covers the rest.
+        assert!((popup.bottom() - word_top).abs() <= px(1.0));
+        let last = cx.debug_bounds("prompt-7").unwrap();
+        assert!(last.bottom() <= popup.bottom() && last.top() > popup.top());
+
+        // From the word to the popup, then a long stay in it. The pointer may
+        // even cut a corner on its way.
+        hover(cell_center(&view, 28, 20, cx), cx);
+        pass(cx, 0.5);
+        hover(last.center(), cx);
+        pass(cx, 4.0);
+        assert!(is_open(cx));
+
+        // Clicks copy the whole prompt; Claude hears nothing of them, and the
+        // keyboard stays in the terminal.
+        requests.take();
+        for (index, prompt) in prompts.iter().enumerate().skip(6) {
+            let name = ["prompt-6", "prompt-7"][index - 6];
+            let row = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_mouse_move(row, None, none);
+            cx.simulate_click(row, none);
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_ref(), Some(prompt));
+        }
+        cx.simulate_mouse_down(last.center(), MouseButton::Right, none);
+        cx.simulate_mouse_up(last.center(), MouseButton::Right, none);
+        assert_eq!(requests.take(), []);
+        assert!(is_open(cx));
+        assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)));
+
+        // Back on ordinary text, it closes after a moment.
+        hover(cell_center(&view, 28, 30, cx), cx);
+        assert!(is_open(cx));
+        pass(cx, 1.5);
+        assert!(!is_open(cx));
+
+        // Leaving the window closes it too.
+        hover(word, cx);
+        view.update(cx, |view, cx| {
+            view.prompt_popup.set_prompts(Ok(prompts.clone()), cx);
+        });
+        assert!(is_open(cx));
+        cx.simulate_event(gpui::MouseExitEvent {
+            position: word,
+            pressed_button: None,
+            modifiers: none,
+        });
+        pass(cx, 1.5);
+        assert!(!is_open(cx));
+
+        // So does a status line that goes away, and other tabs have none.
+        hover(cell_center(&view, 28, 10, cx), cx);
+        hover(word, cx);
+        assert!(is_open(cx));
+        view.update(cx, |view, cx| view.apply(claude_screen(20), cx));
+        assert!(!is_open(cx));
+        view.update(cx, |view, _| view.set_runs_claude(false));
+        hover(cell_center(&view, 18, 13, cx), cx);
+        assert!(!is_open(cx));
+    }
+
+    #[gpui::test]
+    fn a_button_pressed_elsewhere_is_not_reported_when_released(cx: &mut TestAppContext) {
+        let (view, requests, cx) = focused_view(cx);
+        view.update(cx, |view, cx| view.apply(claude_screen(20), cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+        requests.take();
+        let cell = cell_center(&view, 0, 0, cx);
+        cx.simulate_mouse_up(cell, MouseButton::Left, Modifiers::none());
+        assert_eq!(requests.take(), []);
+        cx.simulate_mouse_down(cell, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(cell, MouseButton::Left, Modifiers::none());
+        assert_eq!(
+            requests.take(),
+            [input("\x1b[<0;1;1M"), input("\x1b[<0;1;1m")]
+        );
     }
 
     #[gpui::test]

@@ -1,16 +1,20 @@
 //! The app's link to the daemon: a thread that connects (starting the daemon
 //! when needed) and then forwards everything the daemon says.
 
+use std::io;
 use std::time::Duration;
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
 use crate::client::{Connection, ConnectionWriter};
 use crate::daemon::DaemonConfig;
-use crate::protocol::ServerMessage;
+use crate::protocol::{ClientMessage, ServerMessage, SessionId};
 
 /// How long the daemon gets to come up before the app shows an error.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long it gets to answer a request the user is waiting on.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub enum LinkEvent {
     /// The daemon answers; requests go through the writer.
@@ -56,4 +60,68 @@ pub fn start(config: DaemonConfig) -> UnboundedReceiver<LinkEvent> {
         eprintln!("ruche: cannot start the link thread: {error}");
     }
     receiver
+}
+
+/// Asks for the last prompts of a Claude tab, oldest first; the error is for
+/// the user to read. Blocks until the daemon answers.
+///
+/// This goes through a connection of its own: a daemon from an older build
+/// does not know the request and hangs up on whoever sends it.
+pub fn prompt_history(config: &DaemonConfig, id: SessionId) -> Result<Vec<String>, String> {
+    let ask = || -> io::Result<Option<Result<Vec<String>, String>>> {
+        let mut connection = Connection::connect(&config.socket_path())?;
+        connection.stream().set_read_timeout(Some(ANSWER_TIMEOUT))?;
+        connection.send(&ClientMessage::GetPromptHistory { id })?;
+        loop {
+            match connection.recv()? {
+                Some(ServerMessage::PromptHistory { prompts, .. }) => return Ok(Some(Ok(prompts))),
+                Some(ServerMessage::Error { message }) => return Ok(Some(Err(message))),
+                // What the daemon tells every client.
+                Some(_) => {}
+                None => return Ok(None),
+            }
+        }
+    };
+    match ask() {
+        Ok(Some(answer)) => answer,
+        Ok(None) => Err(OLD_DAEMON.to_string()),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => Err(OLD_DAEMON.to_string()),
+        Err(error) => Err(format!("The daemon does not answer: {error}")),
+    }
+}
+
+const OLD_DAEMON: &str = "The prompt history needs a newer daemon: use “Quit and Stop All \
+     Sessions” in the Ruche menu once, then open Ruche again.";
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn a_daemon_that_hangs_up_is_an_older_one() {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp"))
+            .join(format!("old-daemon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = DaemonConfig {
+            settings_path: dir.join("settings.json"),
+            state_dir: dir.clone(),
+        };
+        // Reads the request, does not understand it, leaves.
+        let listener = UnixListener::bind(config.socket_path()).unwrap();
+        let daemon = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 64]);
+        });
+        assert_eq!(prompt_history(&config, 1), Err(OLD_DAEMON.to_string()));
+        daemon.join().unwrap();
+        // Nobody there at all.
+        let error = prompt_history(&config, 1).unwrap_err();
+        assert!(error.starts_with("The daemon does not answer"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

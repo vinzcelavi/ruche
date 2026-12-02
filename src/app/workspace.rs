@@ -370,6 +370,8 @@ impl Workspace {
                 self.notify_waiting(id, message, window);
             }
             ServerMessage::Exited { .. } | ServerMessage::Status { .. } => {}
+            // Asked for on a connection of its own (`link::prompt_history`).
+            ServerMessage::PromptHistory { .. } => {}
             ServerMessage::Error { message } => eprintln!("ruche: daemon: {message}"),
         }
     }
@@ -542,9 +544,13 @@ impl Workspace {
             terminal.set_image_tags(image_tags);
             terminal
         });
-        cx.subscribe(&terminal, |workspace, _, event, cx| match event {
-            TerminalEvent::Request(message) => workspace.send(message.clone(), cx),
-        })
+        cx.subscribe(
+            &terminal,
+            move |workspace, terminal, event, cx| match event {
+                TerminalEvent::Request(message) => workspace.send(message.clone(), cx),
+                TerminalEvent::PromptHistoryWanted => workspace.fetch_prompts(id, &terminal, cx),
+            },
+        )
         .detach();
         // Clicking in a pane focuses its view; the workspace follows.
         cx.on_focus_in(
@@ -561,6 +567,28 @@ impl Workspace {
         .detach();
         self.panes.insert(id, terminal);
         self.send(ClientMessage::Attach { id }, cx);
+    }
+
+    /// Gives a view the last prompts of its Claude conversation, once the
+    /// daemon has read them.
+    fn fetch_prompts(
+        &self,
+        id: SessionId,
+        terminal: &Entity<TerminalView>,
+        cx: &mut Context<Self>,
+    ) {
+        let config = self.daemon.clone();
+        let terminal = terminal.downgrade();
+        let prompts = cx
+            .background_executor()
+            .spawn(async move { link::prompt_history(&config, id) });
+        cx.spawn(async move |_, cx| {
+            let prompts = prompts.await;
+            let _ = terminal.update(cx, |terminal, cx| {
+                terminal.prompt_popup.set_prompts(prompts, cx);
+            });
+        })
+        .detach();
     }
 
     /// While the sidebar's edge is dragged, the sessions keep their size: the
@@ -1584,6 +1612,55 @@ mod tests {
         daemon.shutdown();
     }
 
+    #[gpui::test]
+    fn hovering_history_in_a_claude_tab_shows_its_prompts(cx: &mut TestAppContext) {
+        use crate::protocol::HookEvent;
+        let (daemon, config) = start_daemon("prompt-history");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let entry = r#"{"display":"fix it","sessionId":"conv-1"}"#;
+        std::fs::write(config.state_dir.join("history.jsonl"), entry).unwrap();
+        workspace.update(cx, |workspace, cx| {
+            let hook = ClientMessage::Hook {
+                id: workspace.sessions[0].id,
+                event: HookEvent::UserPromptSubmit,
+                claude_session_id: Some("conv-1".to_string()),
+                message: None,
+                cwd: None,
+                config_dir: Some(config.state_dir.display().to_string()),
+            };
+            workspace.send(hook, cx);
+        });
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.sessions[0].claude_state.is_some()
+        });
+
+        // A rule across the screen, then the word at the start of a row.
+        cx.simulate_input(
+            r"printf '\033[2J\033[H'; printf '─%.0s' $(seq $(stty size | cut -d' ' -f2)); echo history",
+        );
+        cx.simulate_keystrokes("enter");
+        let position = |workspace: &Workspace, cx: &gpui::App| {
+            let terminal = workspace.focused_terminal()?.read(cx);
+            let row = terminal
+                .screen()
+                .text()
+                .lines()
+                .position(|line| line.trim_end() == "history")?;
+            Some(terminal.cell_center(row, 2))
+        };
+        wait_until(&workspace, cx, |workspace, cx| {
+            position(workspace, cx).is_some()
+        });
+        let word = workspace.read_with(cx, |workspace, cx| position(workspace, cx).unwrap());
+        cx.simulate_mouse_move(word, None, gpui::Modifiers::none());
+        wait_until(&workspace, cx, |workspace, cx| {
+            let terminal = workspace.focused_terminal().unwrap().read(cx);
+            terminal.prompt_popup.prompts() == Some(Ok(vec!["fix it".to_string()]))
+        });
+        daemon.shutdown();
+    }
+
     /// Lets the app run until a confirmation dialog is up.
     fn wait_for_prompt(cx: &mut gpui::VisualTestContext) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1837,6 +1914,7 @@ mod tests {
                     claude_session_id: None,
                     message,
                     cwd: None,
+                    config_dir: None,
                 };
                 workspace.send(notification, cx);
             });
@@ -1851,6 +1929,7 @@ mod tests {
                     claude_session_id: None,
                     message: None,
                     cwd: None,
+                    config_dir: None,
                 };
                 workspace.send(prompt, cx);
             });

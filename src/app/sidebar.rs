@@ -1466,6 +1466,7 @@ mod tests {
                     claude_session_id: None,
                     message: None,
                     cwd: None,
+                    config_dir: None,
                 };
                 workspace.send(hook, cx);
             });

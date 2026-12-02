@@ -64,7 +64,9 @@ need no `shift`, fullscreen mode included: Claude Code gets the plain clicks and
 the wheel, Ruche the rest of the left button. Drop files
 from the Finder to paste their paths (Claude Code turns an image's path into
 the image). In a Claude tab, hover an `[Image #N]` to see the picture, when it
-was pasted or dropped in Ruche. In the
+was pasted or dropped in Ruche; hover the word `history` in Claude Code's status
+line (see `docs/STATUS-LINE-HISTORY.md`) to see the last 8 prompts of the
+conversation, and click one to copy it. In the
 sidebar: click a tab to show it, double click to rename it, drag to reorder,
 `+` for a new Claude tab, the cross that appears on a hovered tab to close it,
 right click on a Claude tab → **Add Folder to Claude…** to pick a folder that
@@ -146,6 +148,10 @@ it, Ruche posts a notification.
 This comes from Claude Code hooks declared in a file Ruche owns
 (`claude-settings.json` in its state directory) and passed with
 `claude --settings`. Your `~/.claude/settings.json` is never touched.
+
+The hooks also tell where Claude Code keeps its configuration (`~/.claude`, or
+`CLAUDE_CONFIG_DIR`). The prompts shown over the word `history` are read there,
+from `history.jsonl`.
 
 ## How it works
 

@@ -1203,13 +1203,75 @@ fn the_hook_command_is_silent_and_quick_whatever_happens() {
     daemon.shutdown();
 }
 
+#[test]
+fn the_last_prompts_come_from_the_claude_that_runs_in_the_tab() {
+    let (daemon, config) = start("prompts", "cat");
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+    let ask = |connection: &mut Connection| {
+        connection
+            .send(&ClientMessage::GetPromptHistory { id })
+            .unwrap();
+        recv_until(connection, |message| match message {
+            ServerMessage::PromptHistory {
+                id: answered,
+                prompts,
+            } => Some((answered, prompts)),
+            _ => None,
+        })
+    };
+    // No hook has fired: nothing is known of this Claude.
+    assert_eq!(ask(&mut connection), (id, vec![]));
+
+    let claude_dir = config.state_dir.join("claude config");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    let mut history = String::new();
+    for index in 0..12 {
+        for conversation in ["conv-1", "conv-2"] {
+            let entry = serde_json::json!({
+                "display": format!("{conversation} prompt {index}"),
+                "pastedContents": {},
+                "timestamp": index,
+                "project": "/x",
+                "sessionId": conversation,
+            });
+            history += &format!("{entry}\n");
+        }
+    }
+    std::fs::write(claude_dir.join("history.jsonl"), history).unwrap();
+    let expected = |conversation: &str| -> Vec<String> {
+        (4..12)
+            .map(|index| format!("{conversation} prompt {index}"))
+            .collect()
+    };
+    // `/clear` starts another conversation in the same tab.
+    for conversation in ["conv-1", "conv-2"] {
+        let payload = format!(r#"{{"session_id":"{conversation}"}}"#);
+        fire_hook_from(&config, id, "SessionStart", &payload, &claude_dir);
+        assert_eq!(ask(&mut connection), (id, expected(conversation)));
+    }
+    daemon.shutdown();
+}
+
 /// Runs the real `ruche hook <event>` as Claude would inside session `id`.
 fn fire_hook(config: &DaemonConfig, id: SessionId, event: &str, payload: &str) {
+    fire_hook_from(config, id, event, payload, &config.state_dir);
+}
+
+/// The same for a Claude whose configuration is in `claude_dir`.
+fn fire_hook_from(
+    config: &DaemonConfig,
+    id: SessionId,
+    event: &str,
+    payload: &str,
+    claude_dir: &std::path::Path,
+) {
     use std::io::Write;
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ruche"))
         .args(["hook", event])
         .env("RUCHE_STATE_DIR", &config.state_dir)
         .env("RUCHE_SESSION_ID", id.to_string())
+        .env("CLAUDE_CONFIG_DIR", claude_dir)
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -1346,6 +1408,7 @@ fn a_claude_tab_shows_the_directory_its_hooks_report() {
                 claude_session_id: Some("abc".to_string()),
                 message: None,
                 cwd: cwd.map(str::to_string),
+                config_dir: None,
             })
             .unwrap();
     };

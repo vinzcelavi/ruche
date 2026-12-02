@@ -95,10 +95,12 @@ pub enum ClientMessage {
         claude_session_id: Option<String>,
         /// What a notification says.
         message: Option<String>,
-        /// Claude's working directory, which follows its `cd`s. Last, so
-        /// that an older daemon, which stops reading before it, still
-        /// understands the message.
+        /// Claude's working directory, which follows its `cd`s.
         cwd: Option<String>,
+        /// Claude Code's configuration directory, where it keeps the history
+        /// of the prompts. New fields go last, so that an older daemon, which
+        /// stops reading before them, still understands the message.
+        config_dir: Option<String>,
     },
     /// Stops every session and the daemon itself. The saved tabs stay: the
     /// next daemon recreates them.
@@ -121,6 +123,10 @@ pub enum ClientMessage {
     /// Has the daemon keep how the sidebar arranges the tabs.
     SetGroups {
         groups: Groups,
+    },
+    /// Asks for `ServerMessage::PromptHistory`.
+    GetPromptHistory {
+        id: SessionId,
     },
 }
 
@@ -212,6 +218,11 @@ pub enum ServerMessage {
     /// Sent unasked along with `Layout`: an app that does not get it talks
     /// to an older daemon, which cannot keep groups.
     Groups(Groups),
+    /// The last prompts of the Claude conversation in the tab, oldest first.
+    PromptHistory {
+        id: SessionId,
+        prompts: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,6 +469,7 @@ mod tests {
                 claude_session_id: Some("3f2c9d1e".to_string()),
                 message: Some("Claude needs your permission".to_string()),
                 cwd: Some("/Users/someone/code/ruche".to_string()),
+                config_dir: Some("/Users/someone/.claude".to_string()),
             },
             ClientMessage::Shutdown,
             ClientMessage::Restart { id: 7 },
@@ -475,6 +487,7 @@ mod tests {
                 path: "/Users/someone/code/other repo".to_string(),
             },
             ClientMessage::SetGroups { groups: groups() },
+            ClientMessage::GetPromptHistory { id: 7 },
         ];
         let server = vec![
             ServerMessage::Sessions(vec![SessionInfo {
@@ -512,6 +525,10 @@ mod tests {
                 message: "no such session".to_string(),
             },
             ServerMessage::Groups(groups()),
+            ServerMessage::PromptHistory {
+                id: 2,
+                prompts: vec!["fix the \"flaky\" test\nplease".to_string()],
+            },
         ];
 
         let mut wire = Vec::new();

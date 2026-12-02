@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 
 use super::claude::{self, shell_quote};
 use super::log::log;
+use super::prompt_history::{self, PROMPT_COUNT};
 use super::session::{Session, SessionEvent, SessionOptions};
 use super::store::{SavedSession, SavedState, write_atomically};
 use crate::groups::Groups;
@@ -494,6 +495,7 @@ impl Inner {
                 claude_session_id,
                 message,
                 cwd,
+                config_dir,
             } => {
                 let session = session(id)?;
                 let (conversation_changed, state_change, cwd_changed) = {
@@ -504,6 +506,9 @@ impl Inner {
                         && session_state.claude_session_id != claude_session_id;
                     if conversation_changed {
                         session_state.claude_session_id = claude_session_id;
+                    }
+                    if let Some(config_dir) = config_dir {
+                        session_state.claude_config_dir = Some(config_dir.into());
                     }
                     let next = ClaudeState::after(session_state.claude_state, event);
                     let state_change = (next != session_state.claude_state).then_some(next);
@@ -530,6 +535,25 @@ impl Inner {
                 } else if conversation_changed {
                     self.persist(&mut state);
                 }
+            }
+            ClientMessage::GetPromptHistory { id } => {
+                let session = session(id)?;
+                let (config_dir, conversation) = {
+                    let state = session.state();
+                    (
+                        state.claude_config_dir.clone(),
+                        state.claude_session_id.clone(),
+                    )
+                };
+                let prompts = match (config_dir, conversation) {
+                    (Some(config_dir), Some(conversation)) => {
+                        prompt_history::last_prompts(&config_dir, &conversation, PROMPT_COUNT)
+                            .map_err(|error| format!("cannot read the history: {error}"))?
+                    }
+                    // No hook fired here yet: no prompt was sent either.
+                    _ => Vec::new(),
+                };
+                let _ = sender.send(ServerMessage::PromptHistory { id, prompts });
             }
             ClientMessage::Shutdown => {
                 log("a client asked to stop everything");

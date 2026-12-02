@@ -104,6 +104,8 @@ pub struct State {
     pub cwd: PathBuf,
     /// Claude Code's own session id, once its hooks reported it.
     pub claude_session_id: Option<String>,
+    /// Claude Code's configuration directory, once its hooks reported it.
+    pub claude_config_dir: Option<PathBuf>,
     /// Claude's working directory, as its hooks last reported it. It follows
     /// Claude's `cd`s, which its process and the shell do not; shown in the
     /// tab, while `cwd` stays the directory to resume the conversation from.
@@ -210,6 +212,7 @@ impl Session {
                 name: None,
                 cwd,
                 claude_session_id: None,
+                claude_config_dir: None,
                 claude_cwd: None,
                 claude_state: None,
                 size,

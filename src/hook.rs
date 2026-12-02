@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::client::Connection;
 use crate::daemon::DaemonConfig;
+use crate::paths::home_dir;
 use crate::protocol::{ClientMessage, HookEvent, SessionId};
 
 /// More stdin than this is not a hook payload; the rest is ignored.
@@ -54,9 +55,22 @@ pub fn event_from_name(name: &str) -> Option<HookEvent> {
     })
 }
 
+/// Claude Code's configuration directory, given `CLAUDE_CONFIG_DIR` as
+/// Claude, which runs the hook, has it.
+fn claude_config_dir(variable: Option<String>) -> String {
+    variable
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| home_dir().join(".claude").display().to_string())
+}
+
 /// The request a hook sends, if the event is one of ours and the process
 /// runs inside a Ruche session (`session` comes from `RUCHE_SESSION_ID`).
-pub fn request(event: &str, session: Option<&str>, stdin: &str) -> Option<ClientMessage> {
+pub fn request(
+    event: &str,
+    session: Option<&str>,
+    stdin: &str,
+    config_dir: String,
+) -> Option<ClientMessage> {
     let event = event_from_name(event)?;
     let id: SessionId = session?.parse().ok()?;
     let payload = parse_payload(stdin);
@@ -66,6 +80,7 @@ pub fn request(event: &str, session: Option<&str>, stdin: &str) -> Option<Client
         claude_session_id: payload.claude_session_id,
         message: payload.message,
         cwd: payload.cwd,
+        config_dir: Some(config_dir),
     })
 }
 
@@ -79,7 +94,8 @@ pub fn run(event: &str) {
             .read_to_string(&mut stdin);
     }
     let session = std::env::var("RUCHE_SESSION_ID").ok();
-    let Some(request) = request(event, session.as_deref(), &stdin) else {
+    let config_dir = claude_config_dir(std::env::var("CLAUDE_CONFIG_DIR").ok());
+    let Some(request) = request(event, session.as_deref(), &stdin, config_dir) else {
         return;
     };
     // Connecting to a Unix socket nobody listens on fails at once: a daemon
@@ -141,7 +157,19 @@ mod tests {
     }
 
     #[test]
+    fn claudes_configuration_directory_can_be_moved() {
+        let default = home_dir().join(".claude").display().to_string();
+        assert_eq!(claude_config_dir(None), default);
+        assert_eq!(claude_config_dir(Some(String::new())), default);
+        assert_eq!(claude_config_dir(Some("/other".to_string())), "/other");
+    }
+
+    #[test]
     fn requests_need_a_known_event_and_a_ruche_session() {
+        let config_dir = || Some("/Users/someone/.claude".to_string());
+        let request = |event: &str, session: Option<&str>, stdin: &str| {
+            request(event, session, stdin, config_dir().unwrap())
+        };
         assert_eq!(
             request("SessionStart", Some("12"), SESSION_START),
             Some(ClientMessage::Hook {
@@ -150,6 +178,7 @@ mod tests {
                 claude_session_id: Some(CONVERSATION.to_string()),
                 message: None,
                 cwd: Some("/Users/someone/code".to_string()),
+                config_dir: config_dir(),
             })
         );
         assert_eq!(
@@ -160,6 +189,7 @@ mod tests {
                 claude_session_id: Some(CONVERSATION.to_string()),
                 message: Some("Claude needs your permission to use Bash".to_string()),
                 cwd: Some("/Users/someone/code".to_string()),
+                config_dir: config_dir(),
             })
         );
         // The payload may be missing altogether; the event still counts.

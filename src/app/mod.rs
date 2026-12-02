@@ -9,6 +9,7 @@ mod name_editor;
 mod notifications;
 mod opacity_slider;
 mod pasteboard;
+mod prompt_history;
 mod settings_panel;
 mod sidebar;
 mod sidebar_edge;
