@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds target/release/Ruche.app from the release binary: Info.plist, icon,
-# ad-hoc signature. Everything stays under target/; nothing is installed.
+# signature. Everything stays under target/; nothing is installed.
 #
 # Usage: scripts/bundle.sh
 set -eu
@@ -63,9 +63,12 @@ cat >"$app/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
-# Ad-hoc signature: enough for the bundle to have an identity of its own
-# (notifications, permissions) on the machine that built it.
-codesign --force --sign - "$app"
+# macOS ties permissions (screen recording, notifications) to the signature.
+# An ad-hoc one changes with every build, which loses them; a certificate does
+# not. To use one, give its name, as `security find-identity -v -p codesigning`
+# lists it: `git config ruche.signIdentity "Apple Development: …"`.
+identity=$(git config ruche.signIdentity || echo -)
+codesign --force --sign "$identity" "$app"
 
 # The bundle is rebuilt in place, so its own date does not move; macOS keys
 # its icon cache on it and would keep showing the previous icon.

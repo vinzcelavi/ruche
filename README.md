@@ -20,8 +20,11 @@ scripts/bundle.sh                      # builds target/release/Ruche.app
 open target/release/Ruche.app
 ```
 
-The script builds the release binary, then assembles and ad-hoc signs the
-bundle under `target/release/`. It installs nothing; copy `Ruche.app` to
+The script builds the release binary, then assembles and signs the bundle under
+`target/release/`. Without a certificate the signature is ad-hoc, and macOS
+forgets the app's permissions at every build; to keep them, name one once with
+`git config ruche.signIdentity "Apple Development: …"` (`security find-identity
+-v -p codesigning` lists yours). It installs nothing; copy `Ruche.app` to
 `/Applications` yourself if you want it there.
 
 Without the bundle, `cargo run --release` works too. The only difference is
