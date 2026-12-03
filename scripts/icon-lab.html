@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruche icon lab</title>
+<style>
+  :root {
+    --bg: #16161d; --panel: #1f1f29; --line: #2e2e3c; --text: #e6e6ef;
+    --muted: #9a9ab0; --accent: #f7b733;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    display: grid; grid-template-columns: minmax(0, 1fr) 360px; height: 100vh;
+  }
+  main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 24px; overflow: auto; }
+  .stage { width: min(520px, 70vh); aspect-ratio: 1; border-radius: 16px; background:
+    conic-gradient(#23232e 25%, #1b1b24 0 50%, #23232e 0 75%, #1b1b24 0) 0 0 / 24px 24px; }
+  .stage svg { width: 100%; height: 100%; display: block; }
+  .sizes { display: flex; gap: 14px; align-items: stretch; }
+  .strip { display: flex; gap: 18px; align-items: flex-end; padding: 14px 18px; border-radius: 12px; }
+  .strip.dark { background: #2a2a33; }
+  .strip.light { background: #e9e9ee; }
+  .strip figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .strip figcaption { font-size: 10px; color: var(--muted); }
+  .strip.light figcaption { color: #6a6a78; }
+  aside { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  header { padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0 0 2px; font-size: 14px; font-weight: 600; }
+  header p { margin: 0; color: var(--muted); font-size: 12px; }
+  #controls { overflow-y: auto; padding: 4px 16px 16px; flex: 1; }
+  fieldset { border: 0; padding: 0; margin: 14px 0 0; }
+  legend { padding: 0; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); margin-bottom: 6px; }
+  .row { display: grid; grid-template-columns: 118px 1fr 46px; gap: 8px; align-items: center; height: 26px; }
+  .row label { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row output { text-align: right; font-variant-numeric: tabular-nums; color: var(--text); font-size: 12px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  input[type=color] { width: 100%; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: none; }
+  footer { padding: 12px 16px; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button {
+    font: inherit; color: var(--text); background: #2b2b38; border: 1px solid var(--line);
+    border-radius: 7px; padding: 7px 8px; cursor: pointer;
+  }
+  button:hover { background: #353545; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #1b1300; font-weight: 600; }
+  button.primary:hover { filter: brightness(1.07); }
+  #status { grid-column: 1 / -1; min-height: 16px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="stage" id="stage"></div>
+  <div class="sizes">
+    <div class="strip dark" id="strip-dark"></div>
+    <div class="strip light" id="strip-light"></div>
+  </div>
+</main>
+<aside>
+  <header>
+    <h1>Ruche icon lab</h1>
+    <p>Tune, then “Copy settings” and paste them in the terminal.</p>
+  </header>
+  <div id="controls"></div>
+  <footer>
+    <button class="primary" id="copy">Copy settings</button>
+    <button id="png">Export PNG 1024</button>
+    <button id="svg">Export SVG</button>
+    <button id="reset">Reset</button>
+    <div id="status"></div>
+  </footer>
+</aside>
+
+<script>
+// Every knob of the icon: [key, label, type, default, min, max, step].
+// Positions and lengths are in the icon's 1024 px box.
+const GROUPS = [
+  ["Plate", [
+    ["plateTop", "Top color", "color", "#f7cb5c"],
+    ["plateBottom", "Bottom color", "color", "#f2ad3b"],
+    ["plateRadius", "Corner radius", "range", 185, 0, 412, 1],
+  ]],
+  ["Whole bee", [
+    ["beeX", "Move X", "range", 0, -200, 200, 1],
+    ["beeY", "Move Y", "range", 0, -200, 200, 1],
+    ["beeTilt", "Turn", "range", 0, -90, 90, 1],
+    ["beeScale", "Size", "range", 1, 0.4, 1.6, 0.01],
+  ]],
+  ["Body", [
+    ["bodyX", "Center X", "range", 454, 200, 800, 1],
+    ["bodyY", "Center Y", "range", 575, 200, 800, 1],
+    ["bodyLength", "Length", "range", 239, 80, 340, 1],
+    ["bodyGirth", "Girth", "range", 205, 60, 320, 1],
+    ["bodyTilt", "Tilt", "range", 30, -90, 90, 1],
+    ["bodyTop", "Top color", "color", "#f4b86e"],
+    ["bodyMiddle", "Middle color", "color", "#f09a39"],
+    ["bodyBottom", "Bottom color", "color", "#b55420"],
+    ["rimColor", "Rim color", "color", "#b4551a"],
+    ["rimOpacity", "Rim shade", "range", 0.6, 0, 1, 0.01],
+    ["rimWidth", "Rim width", "range", 56, 0, 120, 1],
+  ]],
+  // Each edge of the band is a ring around the body seen in perspective, so an
+  // arc of an ellipse: its rightmost point, then its half width and height.
+  ["Dark band", [
+    ["bandTop", "Top color", "color", "#6c6b6a"],
+    ["bandBottom", "Bottom color", "color", "#0c0c0c"],
+    ["frontX", "Front edge X", "range", 501, 250, 700, 1],
+    ["frontY", "Front edge Y", "range", 538, 300, 800, 1],
+    ["frontWidth", "Front edge width", "range", 330, 40, 800, 1],
+    ["frontHeight", "Front edge height", "range", 279, 120, 800, 1],
+    ["backX", "Back edge X", "range", 632, 250, 750, 1],
+    ["backY", "Back edge Y", "range", 571, 300, 800, 1],
+    ["backWidth", "Back edge width", "range", 200, 40, 800, 1],
+    ["backHeight", "Back edge height", "range", 211, 120, 800, 1],
+  ]],
+  // A wing is a drop: a round tip and a pointed root.
+  ["Rear wing", [
+    ["rearTipX", "Tip X", "range", 559, 100, 924, 1],
+    ["rearTipY", "Tip Y", "range", 254, 100, 924, 1],
+    ["rearRadius", "Tip radius", "range", 60, 10, 180, 1],
+    ["rearRootX", "Root X", "range", 326, 100, 924, 1],
+    ["rearRootY", "Root Y", "range", 534, 100, 924, 1],
+    ["rearBend", "Bend", "range", -35, -120, 120, 1],
+  ]],
+  ["Front wing", [
+    ["wingTipX", "Tip X", "range", 718, 100, 924, 1],
+    ["wingTipY", "Tip Y", "range", 450, 100, 924, 1],
+    ["wingRadius", "Tip radius", "range", 110, 10, 180, 1],
+    ["wingRootX", "Root X", "range", 447, 100, 924, 1],
+    ["wingRootY", "Root Y", "range", 528, 100, 924, 1],
+    ["wingBend", "Bend", "range", 0, -120, 120, 1],
+    ["wingShadow", "Shadow", "range", 0.85, 0, 1, 0.01],
+    ["wingShadowAngle", "Shadow angle", "range", 13, 0, 45, 1],
+  ]],
+  ["Wing colors", [
+    ["wingLight", "Tip color", "color", "#fcfcfc"],
+    ["wingDark", "Root color", "color", "#cdcdcd"],
+  ]],
+  ["Shadow on the plate", [
+    ["shadowColor", "Color", "color", "#965a1e"],
+    ["shadowOpacity", "Opacity", "range", 0.64, 0, 1, 0.01],
+    ["shadowBlur", "Blur", "range", 42, 0, 80, 1],
+    ["shadowOffset", "Offset", "range", 36, 0, 90, 1],
+  ]],
+];
+const DEFAULTS = Object.fromEntries(GROUPS.flatMap(([, knobs]) => knobs.map(k => [k[0], k[3]])));
+const STORAGE_KEY = "ruche-icon-lab-v3";
+let params = { ...DEFAULTS };
+try { Object.assign(params, JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}")); } catch (error) { /* no storage */ }
+
+// The icon as an SVG string, in a 1024 box. `uid` keeps ids unique when
+// several copies sit in the page.
+function iconSvg(p, uid, pixels) {
+  const id = name => `${name}-${uid}`;
+  const url = name => `url(#${id(name)})`;
+  const round = v => Math.round(v * 100) / 100;
+  // The body's outline is a path and not a rotated <ellipse>: a rotation
+  // would carry the gradients along, and the light comes from above.
+  const ellipse = (attributes, grow = 0) => {
+    const [length, girth, tilt] = [p.bodyLength + grow, p.bodyGirth + grow, p.bodyTilt * Math.PI / 180];
+    const [dx, dy] = [length * Math.cos(tilt), length * Math.sin(tilt)];
+    const arc = `A${length} ${girth} ${p.bodyTilt} 0 1 `;
+    return `<path d="M${round(p.bodyX - dx)} ${round(p.bodyY - dy)}${arc}${round(p.bodyX + dx)} ${round(p.bodyY + dy)}${arc}${round(p.bodyX - dx)} ${round(p.bodyY - dy)}Z" ${attributes}/>`;
+  };
+  const ring = edge => `<ellipse cx="${p[`${edge}X`] - p[`${edge}Width`]}" cy="${p[`${edge}Y`]}" rx="${p[`${edge}Width`]}" ry="${p[`${edge}Height`]}"/>`;
+
+  // A drop: the two tangents from the root to the tip's circle, then the far
+  // side of that circle. Bending moves the root sideways and keeps the sides
+  // tangent to the tip.
+  const drop = name => {
+    const [x, y, radius] = [p[`${name}TipX`], p[`${name}TipY`], p[`${name}Radius`]];
+    const [rootX, rootY, bend] = [p[`${name}RootX`], p[`${name}RootY`], p[`${name}Bend`]];
+    const distance = Math.max(radius + 1, Math.hypot(rootX - x, rootY - y));
+    const axis = Math.atan2(rootY - y, rootX - x);
+    const spread = Math.acos(radius / distance);
+    const touch = side => [x + radius * Math.cos(axis + side * spread), y + radius * Math.sin(axis + side * spread)];
+    const middle = ([tx, ty]) => [(tx + rootX) / 2, (ty + rootY) / 2];
+    const [first, second] = [touch(1), touch(-1)];
+    const root = [rootX - bend * Math.sin(axis), rootY + bend * Math.cos(axis)];
+    const at = point => point.map(round).join(" ");
+    return `M${at(root)}Q${at(middle(first))} ${at(first)}A${radius} ${radius} 0 1 1 ${at(second)}Q${at(middle(second))} ${at(root)}Z`;
+  };
+  const wing = drop("wing");
+
+  // From the back to the front: the far wing, the body, its dark band, the
+  // near wing with its shadow, and the front of the body, which tucks the
+  // near wing's root under its edge.
+  const rim = `<g clip-path="${url("bodyClip")}">${ellipse(`fill="none" stroke="${p.rimColor}" stroke-width="${p.rimWidth}" opacity="${p.rimOpacity}" filter="${url("rim")}"`)}</g>`;
+  const orange = ellipse(`fill="${url("body")}"`) + rim;
+  const bee = `
+    <path d="${drop("rear")}" fill="${url("rearWing")}"/>
+    ${orange}
+    <g clip-path="${url("bodyClip")}">
+      <g clip-path="${url("backClip")}">${ellipse(`fill="${url("band")}"`, 2)}</g>
+      <path d="${wing}" transform="rotate(${p.wingShadowAngle} ${p.wingRootX} ${p.wingRootY})" fill="${url("wingShade")}" filter="${url("wingShadow")}"/>
+    </g>
+    <path d="${wing}" fill="${url("wing")}"/>
+    <g clip-path="${url("frontClip")}">${orange}</g>`;
+
+  const size = pixels ? `width="${pixels}" height="${pixels}"` : "";
+  const top = p.bodyY - p.bodyLength, bottom = p.bodyY + p.bodyLength;
+  const vertical = (name, stops) =>
+    `<linearGradient id="${id(name)}" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="${top}" y2="${bottom}">${stops}</linearGradient>`;
+  const stop = (offset, color, opacity = 1) => `<stop offset="${offset}" stop-color="${color}" stop-opacity="${opacity}"/>`;
+  // Both wings are lit from the top right, whatever way they point.
+  const lit = (name, key) => {
+    const [x, y, radius] = [p[`${key}TipX`], p[`${key}TipY`], p[`${key}Radius`]];
+    const reach = Math.hypot(p[`${key}RootX`] - x, p[`${key}RootY`] - y) * 0.75;
+    return `<linearGradient id="${id(name)}" gradientUnits="userSpaceOnUse" x1="${round(x - reach * 0.59)}" y1="${round(y + reach * 0.81)}" x2="${round(x + radius * 0.59)}" y2="${round(y - radius * 0.81)}">${stop(0, p.wingDark)}${stop(1, p.wingLight)}</linearGradient>`;
+  };
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" ${size}>
+  <defs>
+    <linearGradient id="${id("plate")}" x1="0" y1="0" x2="0" y2="1">${stop(0, p.plateTop)}${stop(1, p.plateBottom)}</linearGradient>
+    ${vertical("body", stop(0, p.bodyTop) + stop(0.42, p.bodyMiddle) + stop(0.93, p.bodyBottom))}
+    ${vertical("band", stop(0, p.bandTop) + stop(1, p.bandBottom))}
+    ${lit("rearWing", "rear")}
+    ${lit("wing", "wing")}
+    <radialGradient id="${id("wingShade")}" gradientUnits="userSpaceOnUse" cx="${p.wingRootX}" cy="${p.wingRootY}" r="230">
+      ${stop(0.3, "#000", p.wingShadow)}${stop(1, "#000", round(p.wingShadow * 0.05))}
+    </radialGradient>
+    <clipPath id="${id("plateClip")}"><rect x="100" y="100" width="824" height="824" rx="${p.plateRadius}"/></clipPath>
+    <clipPath id="${id("bodyClip")}">${ellipse("")}</clipPath>
+    <clipPath id="${id("frontClip")}">${ring("front")}</clipPath>
+    <clipPath id="${id("backClip")}">${ring("back")}</clipPath>
+    <filter id="${id("rim")}" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="${round(p.rimWidth * 0.55)}"/></filter>
+    <filter id="${id("wingShadow")}" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="4"/></filter>
+    <filter id="${id("shadow")}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${p.shadowBlur}"/></filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="${p.plateRadius}" fill="${url("plate")}"/>
+  <g clip-path="${url("plateClip")}">
+    <g transform="translate(${512 + p.beeX} ${512 + p.beeY}) rotate(${p.beeTilt}) scale(${p.beeScale}) translate(-512 -512)">
+      <g transform="translate(0 ${p.shadowOffset})">${ellipse(`fill="${p.shadowColor}" opacity="${p.shadowOpacity}" filter="${url("shadow")}"`)}</g>
+      ${bee}
+    </g>
+  </g>
+</svg>`;
+}
+
+const stage = document.getElementById("stage");
+const strips = [document.getElementById("strip-dark"), document.getElementById("strip-light")];
+const status = document.getElementById("status");
+const SIZES = [128, 64, 32, 16];
+
+function render() {
+  stage.innerHTML = iconSvg(params, "main");
+  strips.forEach((strip, index) => {
+    strip.innerHTML = SIZES.map(size =>
+      `<figure>${iconSvg(params, `s${index}-${size}`, size)}<figcaption>${size}</figcaption></figure>`).join("");
+  });
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(params)); } catch (error) { /* no storage */ }
+}
+
+function buildControls() {
+  const root = document.getElementById("controls");
+  root.innerHTML = "";
+  for (const [title, knobs] of GROUPS) {
+    const group = document.createElement("fieldset");
+    group.innerHTML = `<legend>${title}</legend>`;
+    for (const [key, label, type, , min, max, step] of knobs) {
+      const row = document.createElement("div");
+      row.className = "row";
+      const input = document.createElement("input");
+      input.type = type; input.id = key;
+      // Bounds first: a value set before them is clamped to 0–100.
+      if (type === "range") { input.min = min; input.max = max; input.step = step; }
+      input.value = params[key];
+      const output = document.createElement("output");
+      output.textContent = type === "range" ? params[key] : "";
+      input.addEventListener("input", () => {
+        params[key] = type === "range" ? Number(input.value) : input.value;
+        output.textContent = type === "range" ? params[key] : "";
+        render();
+      });
+      const name = document.createElement("label");
+      name.htmlFor = key; name.textContent = label;
+      row.append(name, input, output);
+      group.append(row);
+    }
+    root.append(group);
+  }
+}
+
+function say(message) {
+  status.textContent = message;
+  clearTimeout(say.timer);
+  say.timer = setTimeout(() => { status.textContent = ""; }, 4000);
+}
+
+function download(name, blob) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob); link.download = name; link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+document.getElementById("copy").addEventListener("click", async () => {
+  // Only what differs from the defaults: shorter to paste, and to read.
+  const changed = Object.fromEntries(Object.entries(params).filter(([key, value]) => DEFAULTS[key] !== value));
+  const text = JSON.stringify(changed);
+  try { await navigator.clipboard.writeText(text); say(`Copied: ${Object.keys(changed).length} changed setting(s).`); }
+  catch (error) { prompt("Copy this text:", text); }
+});
+document.getElementById("svg").addEventListener("click", () => {
+  download("ruche-icon.svg", new Blob([iconSvg(params, "export", 1024)], { type: "image/svg+xml" }));
+  say("SVG saved in Downloads.");
+});
+document.getElementById("png").addEventListener("click", () => {
+  const image = new Image();
+  image.onload = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1024;
+    canvas.getContext("2d").drawImage(image, 0, 0, 1024, 1024);
+    canvas.toBlob(blob => { download("ruche-icon.png", blob); say("PNG saved in Downloads."); }, "image/png");
+  };
+  image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(iconSvg(params, "export", 1024));
+});
+document.getElementById("reset").addEventListener("click", () => {
+  params = { ...DEFAULTS }; buildControls(); render(); say("Back to the defaults.");
+});
+
+buildControls();
+render();
+</script>
+</body>
+</html>
