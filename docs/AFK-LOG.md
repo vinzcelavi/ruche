@@ -761,5 +761,10 @@ the others are the window alone, its transparency in the PNG's alpha.
   `~/.claude/hooks/statusline.sh` at the user's request (2026-12-02). Same output
   as before outside Ruche, one line ending with `history` in Ruche. Backup:
   `statusline.sh.orig`, next to it.
+- The floating sidebar is darker than the terminals, at the user's request, and no
+  longer one notch lighter (the fixed one's color, tried in between, hardly showed
+  with Macchiato). A theme whose panels are already dark enough keeps their color;
+  one that is nearly black (Ayu Dark, Vercel Dark, Tokyo Night…) gets a card a
+  little lighter than the terminals, as a darker one was too black.
 - The window opens where it was when the app quit (`src/app/window_state.rs`,
   `window.json` in the state directory): size, place, display, fullscreen.

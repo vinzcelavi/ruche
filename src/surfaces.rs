@@ -5,8 +5,13 @@ use gpui::Rgba;
 
 use crate::theme::Theme;
 
-/// How much lighter than the terminals a floating sidebar is.
+/// How much darker than the terminals a floating sidebar is, at least.
 const CARD_STEP: f32 = 0.045;
+
+/// Terminals under this brightness are nearly black, and a darker card would
+/// be a hole: it is lighter than them instead, by less, as light shows more.
+const NEARLY_BLACK: f32 = 0.1;
+const LIGHTER_STEP: f32 = 8.0 / 255.0;
 
 /// Under this difference with what is below, a row's color does not show.
 const VISIBLE_STEP: f32 = 0.025;
@@ -24,34 +29,67 @@ pub struct Surfaces {
 impl Surfaces {
     /// `opacity` is the settings' say on the whole window: the theme's colors
     /// are then made opaque, and each region gets that opacity once. Without
-    /// it, the theme's own translucency stays.
+    /// it, the theme's own translucency stays. A floating sidebar lets through
+    /// as much as the terminals around it.
     pub fn new(theme: &Theme, floating: bool, opacity: Option<f32>) -> Surfaces {
-        let at = |opacity: f32, color: Rgba| Rgba {
-            a: opacity,
-            ..color
-        };
-        let terminal = match opacity {
-            Some(opacity) => at(opacity, theme.terminal.background),
-            None => theme.terminal_area,
-        };
-        match (floating, opacity) {
-            (true, _) => Surfaces {
-                window: None,
-                sidebar: notch_lighter(terminal),
-                terminal,
-            },
-            (false, Some(opacity)) => Surfaces {
-                window: None,
-                sidebar: at(opacity, opaque_panel(theme)),
-                terminal,
-            },
-            (false, None) => Surfaces {
+        if !floating && opacity.is_none() {
+            return Surfaces {
                 window: Some(theme.background),
                 sidebar: theme.panel_background,
-                terminal,
+                terminal: theme.terminal_area,
+            };
+        }
+        let terminal = match opacity {
+            Some(opacity) => Rgba {
+                a: opacity,
+                ..theme.terminal.background
             },
+            None => theme.terminal_area,
+        };
+        let sidebar = if floating {
+            card(theme)
+        } else {
+            opaque_panel(theme)
+        };
+        Surfaces {
+            window: None,
+            sidebar: Rgba {
+                a: terminal.a,
+                ..sidebar
+            },
+            terminal,
         }
     }
+}
+
+/// The color of a floating sidebar: the theme's panels', when they are dark
+/// enough next to the terminals for the card to stand out, else the terminals'
+/// made darker, or lighter when they are nearly black.
+fn card(theme: &Theme) -> Rgba {
+    let (panel, terminal) = (opaque_panel(theme), theme.terminal.background);
+    let brightness = |color: Rgba| (color.r + color.g + color.b) / 3.0;
+    if brightness(terminal) - brightness(panel) >= CARD_STEP {
+        return panel;
+    }
+    let step = if brightness(terminal) >= NEARLY_BLACK {
+        -CARD_STEP
+    } else {
+        LIGHTER_STEP
+    };
+    let shift = |channel: f32| (channel + step).clamp(0.0, 1.0);
+    Rgba {
+        r: shift(terminal.r),
+        g: shift(terminal.g),
+        b: shift(terminal.b),
+        a: 1.0,
+    }
+}
+
+/// The largest difference between two colors' channels.
+fn difference(a: Rgba, b: Rgba) -> f32 {
+    [a.r - b.r, a.g - b.g, a.b - b.b]
+        .into_iter()
+        .fold(0.0, |largest, step| largest.max(step.abs()))
 }
 
 /// The theme's panel color with nothing showing through.
@@ -72,59 +110,29 @@ pub struct RowColors {
 }
 
 impl RowColors {
-    /// The theme's own, made for its panels. Two cases call for a light veil of
-    /// the text's color instead: over a floating sidebar, which is not one of
-    /// the theme's colors, those that would not show; and over a window that
-    /// `lets_through`, all of them, as GPUI adds the opacities of what it
-    /// paints and the row would come out solid.
+    /// The theme's own, made for its panels. A light veil of the text's color
+    /// replaces those that would not show on a floating sidebar, and all of them
+    /// over a window that `lets_through`: GPUI adds the opacities of what it
+    /// paints, and the row would come out solid.
     pub fn new(theme: &Theme, floating: bool, lets_through: bool) -> RowColors {
-        let sidebar = Rgba {
-            a: 1.0,
-            ..Surfaces::new(theme, floating, None).sidebar
-        };
-        let visible = |color: Rgba, alpha: f32| {
-            let shows = !floating || difference(sidebar, sidebar.blend(color)) >= VISIBLE_STEP;
+        let card = card(theme);
+        let pick = |color: Rgba, alpha: f32| {
+            let shows = !floating || difference(card, card.blend(color)) >= VISIBLE_STEP;
             if shows && !lets_through {
                 color
             } else {
-                // What shows through takes some of the contrast away.
-                let strength = if lets_through { 1.5 } else { 1.0 };
                 Rgba {
-                    a: alpha * strength,
+                    a: alpha,
                     ..theme.text
                 }
             }
         };
         RowColors {
-            hover: visible(theme.element_hover, 0.05),
-            active: visible(theme.element_active, 0.12),
-            selected: visible(theme.element_selected, 0.09),
+            hover: pick(theme.element_hover, 0.075),
+            active: pick(theme.element_active, 0.18),
+            selected: pick(theme.element_selected, 0.135),
         }
     }
-}
-
-/// A little lighter; a little darker when there is no room above.
-fn notch_lighter(color: Rgba) -> Rgba {
-    let room = 1.0 - (color.r + color.g + color.b) / 3.0;
-    let step = if room >= CARD_STEP {
-        CARD_STEP
-    } else {
-        -CARD_STEP
-    };
-    let shift = |channel: f32| (channel + step).clamp(0.0, 1.0);
-    Rgba {
-        r: shift(color.r),
-        g: shift(color.g),
-        b: shift(color.b),
-        a: color.a,
-    }
-}
-
-/// The largest difference between two colors' channels.
-fn difference(a: Rgba, b: Rgba) -> f32 {
-    [a.r - b.r, a.g - b.g, a.b - b.b]
-        .into_iter()
-        .fold(0.0, |largest, step| largest.max(step.abs()))
 }
 
 #[cfg(test)]
@@ -159,9 +167,9 @@ mod tests {
             let surfaces = Surfaces::new(&theme, true, None);
             assert_eq!(surfaces.window, None, "{}", theme.name);
             assert_eq!(surfaces.terminal, theme.terminal.background);
-            assert_eq!(surfaces.sidebar.a, surfaces.terminal.a);
+            assert_eq!(surfaces.sidebar.a, 1.0);
             let step = difference(surfaces.sidebar, surfaces.terminal);
-            assert!(step >= CARD_STEP - 0.001, "{}: {step}", theme.name);
+            assert!(step >= LIGHTER_STEP - 0.001, "{}: {step}", theme.name);
 
             let rows = RowColors::new(&theme, true, false);
             for (color, name) in [(rows.hover, "hover"), (rows.selected, "selected")] {
@@ -169,35 +177,35 @@ mod tests {
                 assert!(step >= VISIBLE_STEP, "{}: {name} {step}", theme.name);
             }
         }
-        // Lighter on a dark theme, darker only where white is too close.
-        let lighter = |name: &str| {
+        // Darker, but for the themes that are nearly black.
+        let darker = |name: &str| {
             let surfaces = Surfaces::new(&Theme::builtin(name).unwrap(), true, None);
-            surfaces.sidebar.g > surfaces.terminal.g
+            surfaces.sidebar.g < surfaces.terminal.g
         };
-        assert!(lighter(Theme::DEFAULT));
-        assert!(lighter("Catppuccin Latte (Blue Blur+)"));
-        assert!(!lighter("Vercel Light"));
+        assert!(darker("Catppuccin Macchiato (Blue Blur+)"));
+        assert!(darker("Catppuccin Latte (Blue Blur+)"));
+        assert!(!darker("Vercel Dark"));
+        let ayu = Surfaces::new(&Theme::builtin("Ayu Dark").unwrap(), true, None);
+        assert!(difference(ayu.sidebar, gpui::rgb(0x15181e)) < 0.002);
     }
 
     #[test]
     fn an_opacity_applies_once_to_each_region_of_any_theme() {
         for theme in builtin_themes() {
-            for floating in [false, true] {
-                let solid = Surfaces::new(&theme, floating, Some(1.0));
-                let through = Surfaces::new(&theme, floating, Some(0.7));
-                assert_eq!((solid.window, through.window), (None, None));
-                for (solid, through) in [
-                    (solid.sidebar, through.sidebar),
-                    (solid.terminal, through.terminal),
-                ] {
-                    assert_eq!((solid.a, through.a), (1.0, 0.7), "{}", theme.name);
-                    assert_eq!(Rgba { a: 1.0, ..through }, solid);
-                }
-                // The rows add little to it.
-                let rows = RowColors::new(&theme, floating, true);
-                for color in [rows.hover, rows.active, rows.selected] {
-                    assert!(color.a > 0.0 && color.a <= 0.2, "{}", theme.name);
-                }
+            let solid = Surfaces::new(&theme, true, Some(1.0));
+            let through = Surfaces::new(&theme, true, Some(0.7));
+            assert_eq!((solid.window, through.window), (None, None));
+            for (solid, through) in [
+                (solid.sidebar, through.sidebar),
+                (solid.terminal, through.terminal),
+            ] {
+                assert_eq!((solid.a, through.a), (1.0, 0.7), "{}", theme.name);
+                assert_eq!(Rgba { a: 1.0, ..through }, solid);
+            }
+            // The rows add little to it.
+            let rows = RowColors::new(&theme, true, true);
+            for color in [rows.hover, rows.active, rows.selected] {
+                assert!(color.a > 0.0 && color.a <= 0.2, "{}", theme.name);
             }
         }
     }
