@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use futures::StreamExt;
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, MouseButton, MouseMoveEvent,
-    PathPromptOptions, Pixels, PromptLevel, Task, Window, actions, canvas, div, prelude::*, px,
-    relative,
+    AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, ModifiersChangedEvent,
+    MouseButton, MouseMoveEvent, PathPromptOptions, Pixels, PromptLevel, Task, Window, actions,
+    canvas, div, prelude::*, px, relative,
 };
 
 use super::drag::Drag;
@@ -152,6 +152,11 @@ pub struct Workspace {
     pub(super) hovered_tab: Option<SessionId>,
     /// The card that shows beside it.
     pub(super) tab_cards: TabCards,
+    /// Whether alt was held at the last render: a plus button under the
+    /// pointer then shows that it opens a shell.
+    pub(super) alt_held: bool,
+    /// Whether the pointer is on the plus of the bottom bar.
+    pub(super) new_tab_hovered: bool,
     /// Per session, which picture each `[Image #N]` stands for; here rather
     /// than in the view, which goes away with its pane.
     image_tags: HashMap<SessionId, Rc<RefCell<ImageTags>>>,
@@ -202,6 +207,8 @@ impl Workspace {
             sidebar_hidden: false,
             drag: None,
             hovered_tab: None,
+            alt_held: false,
+            new_tab_hovered: false,
             tab_cards: TabCards::default(),
             image_tags: HashMap::new(),
             notifier: if cfg!(test) {
@@ -1140,10 +1147,11 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens a Claude tab in a project: Claude starts in its folder, with the
+    /// Opens a tab in a project: it starts in its folder, Claude with the
     /// account the settings give that folder.
     pub(super) fn new_session_in(
         &mut self,
+        kind: SessionKind,
         project: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1160,10 +1168,12 @@ impl Workspace {
             return;
         }
         match self.settings.new_tab.account_for(Path::new(&project)) {
-            Some(account) => self.new_session_as(account.name.clone(), Some(project), window, cx),
-            None => {
+            Some(account) if kind == SessionKind::Claude => {
+                self.new_session_as(account.name.clone(), Some(project), window, cx);
+            }
+            _ => {
                 let size = self.new_session_size(cx);
-                self.create(SessionKind::Claude, Some(project), None, size, cx);
+                self.create(kind, Some(project), None, size, cx);
             }
         }
     }
@@ -1381,6 +1391,7 @@ const DIVIDER_GRIP: f32 = 5.0;
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.alt_held = window.modifiers().alt;
         let link_status = self.render_link_status(cx);
         let panes = self
             .layout
@@ -1446,6 +1457,13 @@ impl Render for Workspace {
             .flex()
             .size_full()
             .track_focus(&self.focus_handle)
+            .on_modifiers_changed(
+                cx.listener(|workspace, event: &ModifiersChangedEvent, _, cx| {
+                    if event.modifiers.alt != workspace.alt_held {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(cx.listener(|workspace, _: &QuitAndStopAll, _, cx| {
                 workspace.stop_all(cx);
                 cx.quit();
@@ -1738,7 +1756,7 @@ mod tests {
             let folder = folder.display().to_string();
             workspace.update_in(cx, |workspace, window, cx| {
                 workspace.edit_groups(|groups| groups.add_project(folder.clone()), cx);
-                workspace.new_session_in(folder, window, cx);
+                workspace.new_session_in(SessionKind::Claude, folder, window, cx);
             });
             shows(count, text, cx);
         }

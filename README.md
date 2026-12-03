@@ -70,7 +70,8 @@ was pasted or dropped in Ruche; hover the word `history` in Claude Code's status
 line (see `docs/STATUS-LINE-HISTORY.md`) to see the last 8 prompts of the
 conversation, and click one to copy it. In the
 sidebar: click a tab to show it, double click to rename it, drag to reorder,
-`+` for a new Claude tab, the cross that appears on a hovered tab to close it,
+`+` for a new Claude tab (a plain shell with `alt` held), the cross that appears
+on a hovered tab to close it,
 rest on a tab to see its whole title, folder and git branch, and for Claude the
 account, model, effort and context (read from its status line, see
 `docs/STATUS-LINE-HISTORY.md`),
@@ -82,7 +83,8 @@ a double click on it goes back to 220. Dragged far to the left, it hides the
 sidebar, as `cmd-s` does.
 
 The sidebar can hold projects: the `+` next to **Projects** adds a folder, the
-`+` of a hovered project opens a Claude tab in that folder. Tabs are filed by
+`+` of a hovered project opens a Claude tab in that folder, or a plain shell with
+`alt` held (also in its right click menu). Tabs are filed by
 hand, by dropping them on a project or with a right click (**Move to …**);
 filing a tab does not change the folder it runs in. Click a project to fold it:
 it then shows when one of its tabs works or waits. Drag a project onto another

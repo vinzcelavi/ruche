@@ -59,8 +59,9 @@ const SECTION_GAP: f32 = 10.0;
 /// Section labels are smaller than the tabs, relative to the UI font size.
 const SECTION_SCALE: f32 = 0.6875;
 
-/// Side of the small plus buttons' icon.
-const SMALL_PLUS_SIZE: f32 = 14.0;
+/// Side of the icon of the small buttons: a project's plus and the one that
+/// adds a project.
+const SMALL_ICON_SIZE: f32 = 14.0;
 
 /// Between two rows of the list.
 const ROW_GAP: f32 = 2.0;
@@ -216,6 +217,24 @@ fn fading_text(
         })
         .collect();
     StyledText::new(text).with_highlights(highlights)
+}
+
+/// What a plus button opens: Claude, or a shell with alt, as `cmd-alt-t`.
+fn clicked_kind(event: &ClickEvent) -> SessionKind {
+    if event.modifiers().alt {
+        SessionKind::Shell
+    } else {
+        SessionKind::Claude
+    }
+}
+
+/// The icon of a plus button, or the one that tells it opens a shell.
+fn new_tab_icon(shell: bool) -> &'static str {
+    if shell {
+        assets::TERMINAL
+    } else {
+        assets::PLUS
+    }
 }
 
 /// Claude's own orange, in every theme.
@@ -445,10 +464,19 @@ impl Workspace {
                 workspace.move_tab(dragged.id, usize::MAX, cx);
             }))
             .children(rows);
+        // Always there, unlike a project's: alt changes its icon under the
+        // pointer only, not each time the keyboard uses alt.
         let new_tab = self
-            .bottom_button("new-tab", assets::PLUS)
-            .on_click(cx.listener(|workspace, _, _, cx| {
-                workspace.new_session(SessionKind::Claude, cx);
+            .bottom_button(
+                "new-tab",
+                new_tab_icon(self.alt_held && self.new_tab_hovered),
+            )
+            .on_hover(cx.listener(|workspace, hovered, _, cx| {
+                workspace.new_tab_hovered = *hovered;
+                cx.notify();
+            }))
+            .on_click(cx.listener(|workspace, event: &ClickEvent, _, cx| {
+                workspace.new_session(clicked_kind(event), cx);
             }));
         let gear = self
             .bottom_button("settings", assets::GEAR)
@@ -577,11 +605,11 @@ impl Workspace {
             // Between the pinned tabs and the first project, there even when
             // there is no project yet.
             if section == Section::Pinned && self.groups.is_some() {
-                let add_project = self.small_plus("add-project").on_click(cx.listener(
-                    |workspace, _, window, cx| {
-                        workspace.choose_project(window, cx);
-                    },
-                ));
+                let add_project =
+                    self.small_button("add-project", assets::PLUS)
+                        .on_click(cx.listener(|workspace, _, window, cx| {
+                            workspace.choose_project(window, cx);
+                        }));
                 block.push(
                     self.section_label("PROJECTS")
                         .child(add_project)
@@ -649,7 +677,7 @@ impl Workspace {
             .child(label)
     }
 
-    fn small_plus(&self, id: &'static str) -> Stateful<gpui::Div> {
+    fn small_button(&self, id: &'static str, icon: &'static str) -> Stateful<gpui::Div> {
         let theme = &self.theme;
         let colors = self.row_colors();
         div()
@@ -664,8 +692,8 @@ impl Workspace {
             .hover(|style| style.bg(colors.active))
             .child(
                 svg()
-                    .path(assets::PLUS)
-                    .size(px(SMALL_PLUS_SIZE))
+                    .path(icon)
+                    .size(px(SMALL_ICON_SIZE))
                     .text_color(theme.text_muted),
             )
     }
@@ -735,8 +763,8 @@ impl Workspace {
                 cx.stop_propagation();
             }
         });
-        let on_new_tab = cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-            workspace.new_session_in(path.clone(), window, cx);
+        let on_new_tab = cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+            workspace.new_session_in(clicked_kind(event), path.clone(), window, cx);
             cx.stop_propagation();
         });
         div()
@@ -773,7 +801,7 @@ impl Workspace {
             )
             .children(state.map(|state| status_icon(theme, ids[0], Some(state))))
             .child(
-                self.small_plus("new-project-tab")
+                self.small_button("new-project-tab", new_tab_icon(self.alt_held))
                     .invisible()
                     .group_hover(PROJECT_GROUP, |style| style.visible())
                     .on_click(on_new_tab),
@@ -793,10 +821,13 @@ impl Workspace {
         let items = match target {
             MenuTarget::Tab(id) => self.tab_menu_items(*id, cx),
             MenuTarget::Project(path) => {
-                let (new_tab, removed) = (path.clone(), path.clone());
+                let (claude, shell, removed) = (path.clone(), path.clone(), path.clone());
                 vec![
                     self.menu_item("New Claude Tab", cx, move |workspace, window, cx| {
-                        workspace.new_session_in(new_tab.clone(), window, cx);
+                        workspace.new_session_in(SessionKind::Claude, claude.clone(), window, cx);
+                    }),
+                    self.menu_item("New Shell Tab", cx, move |workspace, window, cx| {
+                        workspace.new_session_in(SessionKind::Shell, shell.clone(), window, cx);
                     }),
                     self.menu_item("Remove Project", cx, move |workspace, _, cx| {
                         workspace.edit_groups(|groups| groups.remove_project(&removed), cx);
@@ -1316,6 +1347,71 @@ mod tests {
                 in_project
             );
         });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn alt_makes_the_plus_buttons_open_a_shell(cx: &mut TestAppContext) {
+        use Row::{Label, Project};
+        let (daemon, config) = start_daemon("alt-plus");
+        let folder = config.state_dir.join("my project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.display().to_string();
+        let in_project = Section::Project(folder.clone());
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        workspace.update(cx, |workspace, cx| {
+            workspace.edit_groups(|groups| groups.add_project(folder), cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let sidebar = cx.update(|window, cx| workspace.read(cx).sidebar_bounds(window));
+        // The kind, section and folder of the tab opened last.
+        let opened = |count: usize, cx: &mut VisualTestContext| {
+            wait_until(&workspace, cx, |workspace, cx| {
+                workspace.sessions.len() == count
+                    && workspace.active_session(cx) == workspace.sessions.last().map(|s| s.id)
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            workspace.read_with(cx, |workspace, _| {
+                let session = workspace.sessions.last().unwrap();
+                let section = workspace.groups.as_ref().unwrap().section(session.id);
+                (session.kind, section, session.cwd.ends_with("my project"))
+            })
+        };
+
+        let project_row = row_center(&[Label, Project]);
+        let plus = point(
+            sidebar.right() - px(LIST_PADDING_X + TAB_PADDING_X + CLOSE_BUTTON_SIZE / 2.0),
+            project_row.y,
+        );
+        cx.simulate_mouse_move(plus, None, Modifiers::none());
+        cx.simulate_modifiers_change(Modifiers::alt());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(workspace.read_with(cx, |workspace, _| workspace.alt_held));
+        cx.simulate_click(plus, Modifiers::alt());
+        assert_eq!(
+            opened(2, cx),
+            (SessionKind::Shell, in_project.clone(), true)
+        );
+
+        // The second line of the project's menu does the same.
+        cx.simulate_modifiers_change(Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(!workspace.read_with(cx, |workspace, _| workspace.alt_held));
+        right_click(project_row, cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+        click(project_row + point(px(16.0), px(44.0)), cx);
+        assert_eq!(opened(3, cx), (SessionKind::Shell, in_project, true));
+
+        // The plus of the bottom bar: in no project.
+        let inset = px(BOTTOM_BAR_PADDING + ROW_HEIGHT / 2.0);
+        let bottom_plus = point(sidebar.left() + inset, sidebar.bottom() - inset);
+        cx.simulate_mouse_move(bottom_plus, None, Modifiers::none());
+        assert!(workspace.read_with(cx, |workspace, _| workspace.new_tab_hovered));
+        cx.simulate_click(bottom_plus, Modifiers::alt());
+        assert_eq!(opened(4, cx), (SessionKind::Shell, Section::Loose, false));
+        cx.simulate_click(bottom_plus, Modifiers::none());
+        assert_eq!(opened(5, cx), (SessionKind::Claude, Section::Loose, false));
         daemon.shutdown();
     }
 
