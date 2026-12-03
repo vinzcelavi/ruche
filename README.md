@@ -150,7 +150,9 @@ it, Ruche posts a notification.
 
 This comes from Claude Code hooks declared in a file Ruche owns
 (`claude-settings.json` in its state directory) and passed with
-`claude --settings`. Your `~/.claude/settings.json` is never touched.
+`claude --settings`. A Claude you start yourself in a tab does not have them: the
+sidebar still shows when it works, from the title it gives the terminal, but not
+when it waits. Your `~/.claude/settings.json` is never touched.
 
 The hooks also tell where Claude Code keeps its configuration (`~/.claude`, or
 `CLAUDE_CONFIG_DIR`). The prompts shown over the word `history` are read there,

@@ -121,6 +121,9 @@ const CLOSE_ROOM: f32 = CLOSE_BUTTON_SIZE + 4.0;
 /// sidebar draws its own status icon instead.
 const CLAUDE_TITLE_PREFIXES: [&str; 5] = ["◐ ", "◑ ", "✳ ", "> ", "* "];
 
+/// Those it shows while it works.
+const WORKING_TITLE_PREFIXES: [&str; 2] = ["◐ ", "◑ "];
+
 /// Height of a tab row for a UI font size: two lines and some room.
 pub(super) fn tab_height(ui_font_size: f32) -> f32 {
     let lines = ui_font_size * (LABEL_SCALE + PATH_SCALE) * LINE_HEIGHT;
@@ -137,6 +140,21 @@ fn display_title(session: &SessionInfo) -> &str {
         .iter()
         .find_map(|prefix| session.title.strip_prefix(prefix))
         .unwrap_or(&session.title)
+}
+
+/// What Claude is doing in a tab: what its hooks said, unless its title shows
+/// it at work. A Claude started by hand in the tab, or with another
+/// configuration, has no hooks of Ruche's; the title is there all the same.
+fn claude_state(session: &SessionInfo) -> Option<ClaudeState> {
+    let works = session.kind == SessionKind::Claude
+        && WORKING_TITLE_PREFIXES
+            .iter()
+            .any(|prefix| session.title.starts_with(prefix));
+    match session.claude_state {
+        Some(ClaudeState::Waiting) => Some(ClaudeState::Waiting),
+        _ if works => Some(ClaudeState::Working),
+        state => state,
+    }
 }
 
 /// A directory as the folder line shows it: the home directory is `~`.
@@ -654,7 +672,7 @@ impl Workspace {
             self.sessions
                 .iter()
                 .filter(|session| collapsed && in_project(session.id))
-                .filter_map(|session| session.claude_state),
+                .filter_map(claude_state),
         );
         let holds_focus = collapsed && self.active_session(cx).is_some_and(in_project);
         let mut available = self.sidebar_width()
@@ -951,7 +969,7 @@ impl Workspace {
                 )
             })
             .child(match session.kind {
-                SessionKind::Claude => status_icon(theme, id, session.claude_state),
+                SessionKind::Claude => status_icon(theme, id, claude_state(session)),
                 SessionKind::Shell => div().flex_none().w(px(SPINNER_WIDTH)).into_any_element(),
             })
             .child(self.render_tab_text(session, title, renaming, indent, window))
@@ -1539,6 +1557,28 @@ mod tests {
         // Only the first glyph, and only in Claude tabs.
         assert_eq!(shown(SessionKind::Claude, "✳ * notes"), "* notes");
         assert_eq!(shown(SessionKind::Shell, "> prompt"), "> prompt");
+    }
+
+    #[test]
+    fn a_claude_without_hooks_is_seen_at_work_by_its_title() {
+        use ClaudeState::{Done, Waiting, Working};
+        let state = |title: &str, hooks: Option<ClaudeState>| {
+            claude_state(&SessionInfo {
+                claude_state: hooks,
+                ..info(SessionKind::Claude, title)
+            })
+        };
+        assert_eq!(state("◐ Fix it", None), Some(Working));
+        assert_eq!(state("◑ Fix it", None), Some(Working));
+        assert_eq!(state("✳ Fix it", None), None);
+        // At work again without a new prompt, after a background task.
+        assert_eq!(state("◐ Fix it", Some(Done)), Some(Working));
+        // The hooks know better when it waits, and when the title is the
+        // user's.
+        assert_eq!(state("◐ Fix it", Some(Waiting)), Some(Waiting));
+        assert_eq!(state("My tab", Some(Working)), Some(Working));
+        // Another program's title means nothing.
+        assert_eq!(claude_state(&info(SessionKind::Shell, "◐ build")), None);
     }
 
     #[test]
