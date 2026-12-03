@@ -496,7 +496,10 @@ impl TerminalView {
             return;
         };
         if button == Button::Left && std::mem::take(&mut self.owns_press) {
-            if let Some((cell, modifiers)) = self.held_click.take() {
+            if let Some((cell, mut modifiers)) = self.held_click.take() {
+                // Claude Code opens the link under a click with alt, such as
+                // the pull request of its footer. Reports cannot tell cmd.
+                modifiers.alt |= modifiers.platform;
                 self.reported_cell = Some(cell);
                 self.report_mouse(MouseAction::Press(button), cell, &modifiers, cx);
                 self.report_mouse(MouseAction::Release(button), cell, &modifiers, cx);
@@ -1596,6 +1599,13 @@ mod tests {
             [input("\x1b[<0;5;1M"), input("\x1b[<0;5;1m")]
         );
         assert_eq!(selected_text(&view, cx), None);
+
+        // With cmd, it has the alt that makes Claude Code open a link.
+        cx.simulate_click(to, Modifiers::command());
+        assert_eq!(
+            requests.take(),
+            [input("\x1b[<8;5;1M"), input("\x1b[<8;5;1m")]
+        );
 
         // A double click selects a word.
         cx.simulate_event(MouseDownEvent {
