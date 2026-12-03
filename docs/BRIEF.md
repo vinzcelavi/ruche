@@ -108,8 +108,8 @@ The hook reads its JSON on stdin and `RUCHE_SESSION_ID` from the environment.
 It must return fast and never block Claude, even when the daemon is down.
 
 The sidebar shows a dot per tab (working: animated or accent; waiting: warning
-color; done: muted). When a tab goes to "waiting" and the window is not focused
-or the tab is not visible, post a macOS notification (needs the `.app` bundle
+color; done: muted). When a tab goes to "waiting" or "done" and the window is not
+focused or the tab is not visible, post a macOS notification (needs the `.app` bundle
 for `UNUserNotificationCenter`; until then, `osascript -e 'display
 notification ...'` is an acceptable fallback). Clicking it focuses the tab when
 feasible.

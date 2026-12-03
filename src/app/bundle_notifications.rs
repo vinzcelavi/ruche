@@ -16,7 +16,7 @@ use objc2_foundation::{NSBundle, NSError, NSString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
 use super::notifications::Notification;
@@ -111,8 +111,10 @@ pub fn post(notification: Notification) {
             return;
         }
         let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(&notification.subtitle));
+        content.setTitle(&NSString::from_str(&notification.title));
+        content.setSubtitle(&NSString::from_str(&notification.subtitle));
         content.setBody(&NSString::from_str(&notification.body));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(&identifier(notification.session)),
             &content,

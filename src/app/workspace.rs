@@ -20,7 +20,7 @@ use super::name_editor::{NameEditor, NameEditorEvent};
 use super::notifications::{self, Notification};
 use super::project_icons::ProjectIcon;
 use super::settings_panel::SettingsPanel;
-use super::sidebar::MenuTarget;
+use super::sidebar::{MenuTarget, display_title};
 use super::tab_card::TabCards;
 use super::terminal_view::{TerminalEvent, TerminalView};
 use super::window_state::SavedWindow;
@@ -407,10 +407,10 @@ impl Workspace {
             ServerMessage::Busy { id, process } => self.confirm_close(id, &process, window, cx),
             ServerMessage::Status {
                 id,
-                state: Some(ClaudeState::Waiting),
+                state: Some(state),
                 message,
             } => {
-                self.notify_waiting(id, message, window);
+                self.notify_claude(id, state, message, window);
             }
             ServerMessage::Exited { .. } | ServerMessage::Status { .. } => {}
             // Asked for on connections of their own (see `link`).
@@ -973,23 +973,31 @@ impl Workspace {
         .detach();
     }
 
-    /// Claude started waiting in a tab: tells the user, unless they are
-    /// looking at that tab.
-    fn notify_waiting(&mut self, id: SessionId, message: Option<String>, window: &mut Window) {
+    /// Claude's state changed in a tab: tells the user when it is their turn,
+    /// unless they are looking at that tab.
+    fn notify_claude(
+        &mut self,
+        id: SessionId,
+        state: ClaudeState,
+        message: Option<String>,
+        window: &mut Window,
+    ) {
         let on_screen = self.panes.contains_key(&id);
         if !notifications::should_notify(on_screen, window.is_window_active()) {
             return;
         }
-        let subtitle = self
-            .sessions
-            .iter()
-            .find(|session| session.id == id)
-            .map(|session| session.title.clone())
-            .unwrap_or_default();
-        let body = message.unwrap_or_else(|| "Claude is waiting for you".to_string());
+        // The list still has the state before: the daemon sends it afterwards.
+        let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
+            return;
+        };
+        let Some(body) = notifications::body(session.claude_state, state, message) else {
+            return;
+        };
+        let folder = Path::new(&session.cwd).file_name().unwrap_or_default();
         (self.notifier)(Notification {
             session: id,
-            subtitle,
+            title: display_title(session).to_string(),
+            subtitle: folder.to_string_lossy().into_owned(),
             body,
         });
     }
@@ -2155,7 +2163,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_waiting_tab_notifies_unless_it_is_being_looked_at(cx: &mut TestAppContext) {
+    fn claude_notifies_unless_its_tab_is_being_looked_at(cx: &mut TestAppContext) {
         use std::cell::RefCell;
         use std::rc::Rc;
 
@@ -2217,12 +2225,17 @@ mod tests {
 
         // A tab that is not on screen.
         ask(hidden, Some("Claude needs your permission to use Bash"), cx);
-        let title = workspace.read_with(cx, |workspace, _| workspace.sessions[0].title.clone());
+        let (title, folder) = workspace.read_with(cx, |workspace, _| {
+            let session = &workspace.sessions[0];
+            let folder = Path::new(&session.cwd).file_name().unwrap_or_default();
+            (session.title.clone(), folder.to_string_lossy().into_owned())
+        });
         assert_eq!(
             posted.take(),
             [Notification {
                 session: hidden,
-                subtitle: title,
+                title,
+                subtitle: folder,
                 body: "Claude needs your permission to use Bash".to_string(),
             }]
         );
@@ -2231,6 +2244,33 @@ mod tests {
         cx.deactivate_window();
         ask(shown, None, cx);
         assert_eq!(posted.take()[0].body, "Claude is waiting for you");
+
+        // The end of a turn, and the reminder that comes a minute later.
+        for (event, message, state) in [
+            (HookEvent::Stop, None, ClaudeState::Done),
+            (
+                HookEvent::Notification,
+                Some("Claude is waiting for your input"),
+                ClaudeState::Waiting,
+            ),
+        ] {
+            workspace.update(cx, |workspace, cx| {
+                let hook = ClientMessage::Hook {
+                    id: hidden,
+                    event,
+                    claude_session_id: None,
+                    message: message.map(str::to_string),
+                    cwd: None,
+                    config_dir: None,
+                };
+                workspace.send(hook, cx);
+            });
+            wait_until(&workspace, cx, move |workspace, _| {
+                workspace.sessions[0].claude_state == Some(state)
+            });
+        }
+        let bodies: Vec<String> = posted.take().into_iter().map(|told| told.body).collect();
+        assert_eq!(bodies, ["Claude has finished"]);
         daemon.shutdown();
     }
 
