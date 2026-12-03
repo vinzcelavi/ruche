@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use super::assets;
+use super::project_icons::PROJECT_ICON_SIZE;
 use super::workspace::Workspace;
 use crate::groups::{Project, Section};
 use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
@@ -57,8 +58,7 @@ const SECTION_GAP: f32 = 10.0;
 /// Section labels are smaller than the tabs, relative to the UI font size.
 const SECTION_SCALE: f32 = 0.6875;
 
-/// Side of a project's folder icon and of the small plus buttons' icon.
-const FOLDER_ICON_SIZE: f32 = 16.0;
+/// Side of the small plus buttons' icon.
 const SMALL_PLUS_SIZE: f32 = 14.0;
 
 /// Between two rows of the list.
@@ -659,7 +659,7 @@ impl Workspace {
         let holds_focus = collapsed && self.active_session(cx).is_some_and(in_project);
         let mut available = self.sidebar_width()
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
-            - FOLDER_ICON_SIZE
+            - PROJECT_ICON_SIZE
             - CLOSE_BUTTON_SIZE
             - 2.0 * ICON_GAP;
         if state.is_some() {
@@ -727,17 +727,7 @@ impl Workspace {
             .on_drop(on_drop)
             .on_click(on_click)
             .on_mouse_down(MouseButton::Right, on_right_click)
-            .child(
-                svg()
-                    .flex_none()
-                    .path(if collapsed {
-                        assets::FOLDER
-                    } else {
-                        assets::FOLDER_OPEN
-                    })
-                    .size(px(FOLDER_ICON_SIZE))
-                    .text_color(theme.icon_muted),
-            )
+            .child(self.render_project_icon(project))
             .child(
                 div()
                     .flex_1()

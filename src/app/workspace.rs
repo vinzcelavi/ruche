@@ -17,6 +17,7 @@ use super::image_tags::ImageTags;
 use super::link::{self, LinkEvent};
 use super::name_editor::{NameEditor, NameEditorEvent};
 use super::notifications::{self, Notification};
+use super::project_icons::ProjectIcon;
 use super::settings_panel::SettingsPanel;
 use super::sidebar::MenuTarget;
 use super::terminal_view::{TerminalEvent, TerminalView};
@@ -132,6 +133,9 @@ pub struct Workspace {
     /// How the sidebar arranges the tabs. `None` until the daemon tells, and
     /// for good with one too old to keep groups: there are none then.
     pub(super) groups: Option<Groups>,
+    /// The icon of each project, by path. `None` while it is looked for, and
+    /// for good when the folder has none.
+    pub(super) project_icons: HashMap<String, Option<ProjectIcon>>,
     /// What the open context menu is about, and where it was right-clicked.
     pub(super) menu: Option<(MenuTarget, gpui::Point<Pixels>)>,
     /// The settings panel, while it is open.
@@ -187,6 +191,7 @@ impl Workspace {
             sent_layout: None,
             renaming: None,
             groups: None,
+            project_icons: HashMap::new(),
             menu: None,
             settings_panel: None,
             sidebar_hidden: false,
@@ -361,7 +366,10 @@ impl Workspace {
                     self.sync_panes(active_index, window, cx);
                 }
             }
-            ServerMessage::Groups(groups) => self.groups = Some(groups),
+            ServerMessage::Groups(groups) => {
+                self.groups = Some(groups);
+                self.load_project_icons(cx);
+            }
             ServerMessage::Layout(saved) => self.on_saved_layout(saved, window, cx),
             ServerMessage::Created { id } => self.on_created(id, window, cx),
             ServerMessage::Snapshot { id, frame } | ServerMessage::Update { id, frame } => {
@@ -830,6 +838,7 @@ impl Workspace {
         if *groups != before {
             let groups = groups.clone();
             self.send(ClientMessage::SetGroups { groups }, cx);
+            self.load_project_icons(cx);
             cx.notify();
         }
     }
