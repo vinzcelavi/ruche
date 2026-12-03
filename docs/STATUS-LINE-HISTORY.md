@@ -15,7 +15,7 @@ The steps below are for another machine, or for a script that was reinstalled.
 | | In Ruche (`RUCHE_SESSION_ID` is set) | In other terminals |
 |---|---|---|
 | First line, the last prompt | gone | as today |
-| After the caveman badge | `history`, in gray | nothing, as today |
+| After the caveman badge | `history`, in violet | nothing, as today |
 
 ## What Ruche looks for
 
@@ -24,7 +24,8 @@ The steps below are for another machine, or for a script that was reinstalled.
 - On a row below the prompt box, that is after the last `─` rule as wide as the
   terminal.
 
-Its color does not matter.
+Its color does not matter: it is the `134` of the patch (a 256-color code), to change
+at will.
 
 ## The patch
 
@@ -47,7 +48,7 @@ Its color does not matter.
 +
 +  # Ruche opens a popup over this word; it has to stand on its own.
 +  if [ -n "$RUCHE_SESSION_ID" ]; then
-+    printf ' \033[38;5;244mhistory\033[0m'
++    printf ' \033[38;5;134mhistory\033[0m'
 +  fi
  }
  
