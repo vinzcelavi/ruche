@@ -17,6 +17,7 @@ postcard = { version = "1.2.0", features = ["use-std"] }
 resvg = { version = "0.45", default-features = false, features = ["raster-images"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+unicode-segmentation = "1.13"
 
 [dev-dependencies]
 gpui = { version = "0.2", features = ["test-support"] }

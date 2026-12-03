@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use super::assets;
+use super::drafts::{self, Draft, is_draft};
 use super::project_icons::PROJECT_ICON_SIZE;
 use super::tab_card::CARD_GAP;
 use super::workspace::Workspace;
@@ -51,13 +52,16 @@ pub(super) const LABEL_SCALE: f32 = 0.875;
 /// Around the buttons of the bottom bar.
 pub(super) const BOTTOM_BAR_PADDING: f32 = 8.0;
 
-/// Height of a section's label ("PINNED", "PROJECTS", "TABS"), and the part
-/// of it that keeps the label away from the section above.
+/// Height of a section's label ("PINNED", "PROJECTS", "TABS", "DRAFTS"), and the
+/// part of it that keeps the label away from the section above.
 const SECTION_HEIGHT: f32 = 38.0;
 const SECTION_GAP: f32 = 10.0;
 
 /// Section labels are smaller than the tabs, relative to the UI font size.
 const SECTION_SCALE: f32 = 0.6875;
+
+/// And a notch more discreet than the title of a hidden tab.
+const SECTION_ALPHA: f32 = 0.8;
 
 /// Side of the icon of the small buttons: a project's plus and the one that
 /// adds a project.
@@ -263,8 +267,9 @@ const SPINNER_CYCLE: Duration = Duration::from_millis(2000);
 /// beside it does not move.
 const SPINNER_WIDTH: f32 = 14.0;
 
-/// Side of Claude's mark, in that same room.
+/// Side of Claude's mark, in that same room, and of a draft's pencil.
 const CLAUDE_MARK_SIZE: f32 = 10.0;
+const PENCIL_SIZE: f32 = 12.0;
 
 /// The frame to show at `progress` (0 to 1) of a cycle.
 fn spinner_frame(progress: f32) -> &'static str {
@@ -575,7 +580,8 @@ impl Workspace {
             if section == Section::Pinned && !ids.is_empty() {
                 block.push(self.section_label("PINNED").into_any_element());
             }
-            if section == Section::Loose && !ids.is_empty() && self.groups.is_some() {
+            let has_terminals = ids.iter().any(|id| !is_draft(*id));
+            if section == Section::Loose && has_terminals && self.groups.is_some() {
                 block.push(self.section_label("TABS").into_any_element());
             }
             if !project.is_some_and(|project| project.collapsed) {
@@ -585,16 +591,24 @@ impl Workspace {
                     0.0
                 };
                 for (offset, id) in ids.iter().enumerate() {
-                    let Some(session) = self.sessions.iter().find(|session| session.id == *id)
-                    else {
-                        continue;
-                    };
                     let state = if active == Some(*id) {
                         TabState::Focused
                     } else if self.is_on_screen(*id) {
                         TabState::OnScreen
                     } else {
                         TabState::Hidden
+                    };
+                    if let Some(draft) = self.draft(*id) {
+                        let is_first = self.drafts[0].id == *id;
+                        if is_first && self.groups.is_some() {
+                            block.push(self.section_label("DRAFTS").into_any_element());
+                        }
+                        block.push(self.render_draft(draft, state, window, cx));
+                        continue;
+                    }
+                    let Some(session) = self.sessions.iter().find(|session| session.id == *id)
+                    else {
+                        continue;
                     };
                     block.push(
                         self.render_tab(first + offset, session, state, indent, window, cx)
@@ -664,6 +678,10 @@ impl Workspace {
     }
 
     fn section_label(&self, label: &'static str) -> gpui::Div {
+        let color = Rgba {
+            a: self.theme.text_muted.a * SECTION_ALPHA,
+            ..self.theme.text_muted
+        };
         div()
             .flex()
             .flex_none()
@@ -673,7 +691,7 @@ impl Workspace {
             .pt(px(SECTION_GAP))
             .px(px(TAB_PADDING_X))
             .text_size(px(self.settings.ui_font_size * SECTION_SCALE))
-            .text_color(self.theme.text_faint())
+            .text_color(color)
             .child(label)
     }
 
@@ -938,7 +956,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let theme = &self.theme;
-        let colors = self.row_colors();
         let id = session.id;
         let title: SharedString = display_title(session).to_string().into();
         let dragged = DraggedTab {
@@ -948,8 +965,7 @@ impl Workspace {
         };
         let accent = theme.text_accent;
         let renaming = matches!(&self.renaming, Some((renamed, _)) if *renamed == id);
-        div()
-            .id(("tab", id as usize))
+        self.tab_row(id, state, indent, cx)
             .debug_selector(|| format!("tab-{index}"))
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| dragged.label.clone())
@@ -968,6 +984,86 @@ impl Workspace {
                 workspace.move_tab(dragged.id, index, cx);
                 cx.stop_propagation();
             }))
+            .on_click(
+                cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                    if event.click_count() >= 2 {
+                        workspace.start_rename(id, window, cx);
+                    } else {
+                        workspace.activate(id, window, cx);
+                    }
+                }),
+            )
+            .when(self.groups.is_some() || self.can_add_folder(id), |tab| {
+                tab.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
+                        workspace.menu = Some((MenuTarget::Tab(id), event.position));
+                        workspace.close_tab_card();
+                        cx.notify();
+                        cx.stop_propagation();
+                    }),
+                )
+            })
+            .child(if has_claude(session) {
+                status_icon(theme, id, claude_state(session))
+            } else {
+                div().flex_none().w(px(SPINNER_WIDTH)).into_any_element()
+            })
+            .child(self.render_tab_title(session, title, renaming, indent, window))
+            .children(self.render_tab_card(
+                session,
+                self.sidebar_width() - LIST_PADDING_X - indent + CARD_GAP,
+                cx,
+            ))
+            .when(!renaming, |tab| tab.child(self.close_button(id, cx)))
+    }
+
+    /// A draft's row, below the terminals: a pencil and its first line.
+    fn render_draft(
+        &self,
+        draft: &Draft,
+        state: TabState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = draft.id;
+        let title = drafts::title(draft.editor.read(cx).text());
+        let pencil = svg()
+            .path(assets::PENCIL)
+            .size(px(PENCIL_SIZE))
+            .text_color(self.theme.text_muted);
+        self.tab_row(id, state, 0.0, cx)
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                workspace.activate(id, window, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .w(px(SPINNER_WIDTH))
+                    .child(pencil),
+            )
+            .child(
+                self.title_line()
+                    .child(self.fading_title(id, title.into(), 0.0, window)),
+            )
+            .child(self.close_button(id, cx))
+            .into_any_element()
+    }
+
+    /// What the rows of all tabs have in common.
+    fn tab_row(
+        &self,
+        id: SessionId,
+        state: TabState,
+        indent: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let theme = &self.theme;
+        let colors = self.row_colors();
+        div()
+            .id(("tab", id as usize))
             .relative()
             .flex()
             .flex_none()
@@ -1000,77 +1096,79 @@ impl Workspace {
                     .text_color(theme.text_muted)
                     .hover(|style| style.bg(colors.hover).text_color(theme.text)),
             })
-            .on_click(
-                cx.listener(move |workspace, event: &ClickEvent, window, cx| {
-                    if event.click_count() >= 2 {
-                        workspace.start_rename(id, window, cx);
-                    } else {
-                        workspace.activate(id, window, cx);
-                    }
-                }),
-            )
-            .when(self.groups.is_some() || self.can_add_folder(id), |tab| {
-                tab.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
-                        workspace.menu = Some((MenuTarget::Tab(id), event.position));
-                        workspace.close_tab_card();
-                        cx.notify();
-                        cx.stop_propagation();
-                    }),
-                )
-            })
-            .child(if has_claude(session) {
-                status_icon(theme, id, claude_state(session))
-            } else {
-                div().flex_none().w(px(SPINNER_WIDTH)).into_any_element()
-            })
-            .child(self.render_tab_title(session, title, renaming, indent, window))
-            .children(self.render_tab_card(
-                session,
-                self.sidebar_width() - LIST_PADDING_X - indent + CARD_GAP,
-                cx,
-            ))
-            // Shown while the row is hovered, over the end of the text;
-            // closing asks first when something still runs in the tab.
-            .when(!renaming, |tab| {
-                tab.child(
-                    div()
-                        .id(("close-tab", id as usize))
-                        .absolute()
-                        .right(px(TAB_PADDING_X - 4.0))
-                        .top_0()
-                        .bottom_0()
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .id(("close-tab-button", id as usize))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(CLOSE_BUTTON_SIZE))
-                                .rounded(px(6.0))
-                                .invisible()
-                                .group_hover(TAB_GROUP, |style| style.visible())
-                                .hover(|style| style.bg(colors.active))
-                                .on_click(cx.listener(move |workspace, _, _, cx| {
-                                    workspace.close(id, cx);
-                                    cx.stop_propagation();
-                                }))
-                                .child(
-                                    svg()
-                                        .path(assets::CLOSE)
-                                        .size(px(CLOSE_ICON_SIZE))
-                                        .text_color(theme.text_muted),
-                                ),
-                        ),
-                )
-            })
     }
 
-    /// A tab's title, or its editor while it is renamed. Too long, it fades
-    /// out, before the close button of a hovered tab.
+    /// Shown while the row is hovered, over the end of the text; closing asks
+    /// first when something still runs in the tab, or is written there.
+    fn close_button(&self, id: SessionId, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let colors = self.row_colors();
+        div()
+            .id(("close-tab", id as usize))
+            .absolute()
+            .right(px(TAB_PADDING_X - 4.0))
+            .top_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id(("close-tab-button", id as usize))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(CLOSE_BUTTON_SIZE))
+                    .rounded(px(6.0))
+                    .invisible()
+                    .group_hover(TAB_GROUP, |style| style.visible())
+                    .hover(|style| style.bg(colors.active))
+                    .on_click(cx.listener(move |workspace, _, window, cx| {
+                        workspace.close(id, window, cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(
+                        svg()
+                            .path(assets::CLOSE)
+                            .size(px(CLOSE_ICON_SIZE))
+                            .text_color(self.theme.text_muted),
+                    ),
+            )
+    }
+
+    /// The line a tab's title is on.
+    fn title_line(&self) -> gpui::Div {
+        let size = self.settings.ui_font_size * LABEL_SCALE;
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(px(size))
+            .line_height(px(size * LINE_HEIGHT))
+    }
+
+    /// A title that fades out when it is too long, before the close button of
+    /// a hovered tab.
+    fn fading_title(
+        &self,
+        id: SessionId,
+        title: SharedString,
+        indent: f32,
+        window: &mut Window,
+    ) -> StyledText {
+        let mut available = self.sidebar_width()
+            - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
+            - SPINNER_WIDTH
+            - ICON_GAP
+            - indent;
+        if self.hovered_tab == Some(id) {
+            available -= CLOSE_ROOM;
+        }
+        let family = self.settings.ui_font_family.clone().into();
+        let size = px(self.settings.ui_font_size * LABEL_SCALE);
+        fading_text(title, family, size, available, window)
+    }
+
+    /// A tab's title, or its editor while it is renamed.
     fn render_tab_title(
         &self,
         session: &SessionInfo,
@@ -1079,24 +1177,9 @@ impl Workspace {
         indent: f32,
         window: &mut Window,
     ) -> gpui::Div {
-        let size = self.settings.ui_font_size * LABEL_SCALE;
-        let line = div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_size(px(size))
-            .line_height(px(size * LINE_HEIGHT));
+        let line = self.title_line();
         if let (Some((_, editor)), true) = (&self.renaming, renaming) {
             return line.child(editor.clone());
-        }
-        let mut available = self.sidebar_width()
-            - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
-            - SPINNER_WIDTH
-            - ICON_GAP
-            - indent;
-        if self.hovered_tab == Some(session.id) {
-            available -= CLOSE_ROOM;
         }
         // A session whose process is gone says so.
         let exited = session.exited.is_some();
@@ -1105,14 +1188,8 @@ impl Workspace {
         } else {
             title
         };
-        let family = self.settings.ui_font_family.clone().into();
-        line.when(exited, |line| line.italic()).child(fading_text(
-            title,
-            family,
-            px(size),
-            available,
-            window,
-        ))
+        line.when(exited, |line| line.italic())
+            .child(self.fading_title(session.id, title, indent, window))
     }
 }
 
@@ -1347,6 +1424,34 @@ mod tests {
                 in_project
             );
         });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_drafts_have_a_label_of_their_own(cx: &mut TestAppContext) {
+        use Row::{Label, Project, Tab};
+        let (daemon, config) = start_daemon("draft-label");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let terminal = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        cx.simulate_keystrokes("cmd-n");
+        let click_row = |rows: &[Row], cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear());
+            click(row_center(rows), cx);
+            workspace.read_with(cx, |workspace, cx| workspace.active_session(cx).unwrap())
+        };
+        // Projects, then the tabs, then the drafts.
+        assert_eq!(click_row(&[Label, Label, Tab], cx), terminal);
+        assert!(is_draft(click_row(&[Label, Label, Tab, Label, Tab], cx)));
+
+        // No label for the tabs once they are all in a project.
+        let folder = config.state_dir.display().to_string();
+        workspace.update(cx, |workspace, cx| {
+            workspace.edit_groups(|groups| groups.add_project(folder.clone()), cx);
+            workspace.move_to_section(terminal, &Section::Project(folder), cx);
+        });
+        assert_eq!(click_row(&[Label, Project, Tab], cx), terminal);
+        assert!(is_draft(click_row(&[Label, Project, Tab, Label, Tab], cx)));
         daemon.shutdown();
     }
 

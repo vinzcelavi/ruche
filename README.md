@@ -42,7 +42,9 @@ understand each other.
 | `cmd-t` | New Claude tab: a login shell in `new_tab.cwd` that runs `new_tab.command`; the shell stays when the command exits |
 | `cmd-shift-t` | The same with the other account, the first of `new_tab.accounts` |
 | `cmd-alt-t` | New plain shell tab |
-| `cmd-w` | Close the tab (asks first when something other than the shell runs in it) |
+| `cmd-n` | New draft: a tab of plain text (see below) |
+| `cmd-enter` | In a draft: put its text in the terminal used last, without sending it |
+| `cmd-w` | Close the tab (asks first when something other than the shell runs in it, or when a draft has text) |
 | `cmd-1` … `cmd-9` | Go to tab 1 … 9, counted from the top of the sidebar (tabs of folded projects are skipped) |
 | `cmd-shift-]` / `cmd-shift-[`, `ctrl-tab` / `ctrl-shift-tab` | Next / previous tab |
 | `cmd-d` / `cmd-shift-d` | Split the focused pane right / down, with a new shell |
@@ -100,6 +102,18 @@ instead, the tab stays, marked "exited", with Restart and Close.
 
 A new tab, or a hidden tab you select, takes the place of the focused pane's
 session; the session it replaces keeps running, hidden.
+
+### Drafts
+
+`cmd-n` opens a tab to write a prompt or a message in: plain text, line numbers,
+the usual macOS keys (by word with `alt`, to the end of the row with `cmd`, undo
+with `cmd-z`). There is no file to name or to save. `cmd-enter` pastes the text
+in the terminal you used last, which comes on screen; pressing `enter` there is
+up to you. The draft stays, until you close its tab.
+
+Drafts are at the bottom of the sidebar, under **Drafts**, named after their
+first line. They cannot be pinned, filed under a project or reordered. An empty
+one is used again by `cmd-n`.
 
 ## Settings
 
@@ -191,8 +205,8 @@ tabs with `claude --resume <id>`.
 
 State lives in `~/Library/Application Support/Ruche/`: `daemon.sock`,
 `daemon.lock`, `daemon.log`, `sessions.json`, `claude-settings.json`, and
-`window.json`, where the app keeps the window's size and place for its next
-launch.
+`window.json` and `drafts.json`, where the app keeps the window's size and place
+and the text of the drafts for its next launch.
 `RUCHE_STATE_DIR` and `RUCHE_CONFIG_DIR` move the state and settings
 directories, which is how tests and trial runs stay out of the real ones.
 

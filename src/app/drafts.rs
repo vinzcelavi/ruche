@@ -1,0 +1,399 @@
+//! Drafts: tabs of plain text, to prepare a prompt or a message. They belong
+//! to the app alone; the daemon knows terminals only. Their text is kept in
+//! the state directory until the tab is closed.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui::{Context, Entity, Focusable, PromptLevel, Window, prelude::*};
+use serde::{Deserialize, Serialize};
+
+use super::draft_editor::{DraftEditor, DraftEvent};
+use super::workspace::Workspace;
+use crate::daemon::store::write_atomically;
+use crate::protocol::SessionId;
+
+/// Drafts share the layout with the sessions: their ids start far above those
+/// the daemon gives.
+const FIRST_DRAFT: SessionId = 1 << 63;
+
+/// The file is written once the typing pauses.
+const SAVE_DELAY: Duration = Duration::from_millis(300);
+
+/// A title is cut there; the sidebar shows less.
+const TITLE_LENGTH: usize = 80;
+
+pub(super) struct Draft {
+    pub id: SessionId,
+    pub editor: Entity<DraftEditor>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct SavedDraft {
+    id: SessionId,
+    text: String,
+}
+
+pub(super) fn is_draft(id: SessionId) -> bool {
+    id >= FIRST_DRAFT
+}
+
+/// What the sidebar calls a draft: its first line with something on it.
+pub(super) fn title(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map_or("Draft".to_string(), |line| {
+            line.chars().take(TITLE_LENGTH).collect()
+        })
+}
+
+fn path(state_dir: &Path) -> PathBuf {
+    state_dir.join("drafts.json")
+}
+
+fn load(state_dir: &Path) -> Vec<SavedDraft> {
+    let path = path(state_dir);
+    let Ok(json) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&json).unwrap_or_else(|error| {
+        // The next save would replace it: the text in it may matter.
+        eprintln!("ruche: cannot read the drafts: {error}");
+        let _ = std::fs::rename(&path, path.with_extension("json.unreadable"));
+        Vec::new()
+    })
+}
+
+impl Workspace {
+    /// Brings back the drafts of the last run, and saves them from then on.
+    pub(super) fn restore_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for saved in load(&self.daemon.state_dir) {
+            self.add_draft(saved.id, saved.text, window, cx);
+        }
+        cx.on_app_quit(|workspace, cx| {
+            workspace.save_drafts(cx);
+            async {}
+        })
+        .detach();
+    }
+
+    fn add_draft(
+        &mut self,
+        id: SessionId,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = cx.new(|cx| DraftEditor::new(text, &self.settings, &self.theme, cx));
+        cx.subscribe_in(
+            &editor,
+            window,
+            move |workspace, _, event, window, cx| match event {
+                DraftEvent::Changed => {
+                    workspace.save_drafts_soon(cx);
+                    // Its title may have changed.
+                    cx.notify();
+                }
+                DraftEvent::Send => workspace.send_draft(id, window, cx),
+            },
+        )
+        .detach();
+        self.follow_focus(id, &editor.focus_handle(cx), window, cx);
+        self.drafts.push(Draft { id, editor });
+    }
+
+    pub(super) fn draft(&self, id: SessionId) -> Option<&Draft> {
+        self.drafts.iter().find(|draft| draft.id == id)
+    }
+
+    /// `cmd-n`: opens an empty draft, the one there is if any.
+    pub(super) fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_ready() {
+            return;
+        }
+        let empty = self
+            .drafts
+            .iter()
+            .find(|draft| draft.editor.read(cx).text().trim().is_empty())
+            .map(|draft| draft.id);
+        let id = empty.unwrap_or_else(|| {
+            let last = self.drafts.iter().map(|draft| draft.id).max();
+            let id = last.map_or(FIRST_DRAFT, |last| last + 1);
+            self.add_draft(id, String::new(), window, cx);
+            id
+        });
+        self.activate(id, window, cx);
+    }
+
+    /// Closes a draft, which deletes its text: asks first when there is some.
+    pub(super) fn close_draft(
+        &mut self,
+        id: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.draft(id) else {
+            return;
+        };
+        let text = draft.editor.read(cx).text();
+        if text.trim().is_empty() {
+            self.delete_draft(id, window, cx);
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Delete “{}”?", title(text)),
+            Some("The text of this draft is not kept anywhere else."),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |workspace, cx| {
+            if answer.await == Ok(0) {
+                let _ = workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.delete_draft(id, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn delete_draft(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active_index(cx);
+        self.drafts.retain(|draft| draft.id != id);
+        self.save_drafts(cx);
+        self.sync_panes(index, window, cx);
+        cx.notify();
+    }
+
+    /// `cmd-enter`: pastes a draft in the terminal last used, which comes on
+    /// screen with the keyboard. Sending it is left to the user.
+    fn send_draft(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft(id) else {
+            return;
+        };
+        // A line end last would send it, in a program that takes a paste as
+        // typed.
+        let text = draft.editor.read(cx).text().trim_end().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let runs = |id: &SessionId| {
+            self.sessions
+                .iter()
+                .any(|session| session.id == *id && session.exited.is_none())
+        };
+        let on_screen = || {
+            let panes = self.layout.as_ref()?.sessions();
+            panes.into_iter().find(runs)
+        };
+        let Some(target) = self.last_terminal.filter(runs).or_else(on_screen) else {
+            // Nothing to choose: the answer does not matter.
+            drop(window.prompt(
+                PromptLevel::Info,
+                "Which terminal is this for?",
+                Some("Show its tab once, then come back to the draft."),
+                &["OK"],
+                cx,
+            ));
+            return;
+        };
+        self.activate(target, window, cx);
+        if let Some(terminal) = self.focused_terminal().cloned() {
+            terminal.update(cx, |terminal, cx| terminal.paste_text(text, cx));
+        }
+    }
+
+    fn save_drafts_soon(&mut self, cx: &mut Context<Self>) {
+        self.drafts_task = cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = workspace.update(cx, |workspace, cx| workspace.save_drafts(cx));
+        });
+    }
+
+    fn save_drafts(&self, cx: &gpui::App) {
+        let drafts: Vec<SavedDraft> = self
+            .drafts
+            .iter()
+            .map(|draft| SavedDraft {
+                id: draft.id,
+                text: draft.editor.read(cx).text().to_string(),
+            })
+            .collect();
+        let json = serde_json::to_string_pretty(&drafts).expect("plain data serializes") + "\n";
+        if let Err(error) = write_atomically(&path(&self.daemon.state_dir), &json) {
+            eprintln!("ruche: cannot save the drafts: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::app::workspace::test_support::*;
+
+    fn active(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> SessionId {
+        workspace.read_with(cx, |workspace, cx| workspace.active_session(cx).unwrap())
+    }
+
+    fn texts(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+        workspace.read_with(cx, |workspace, cx| {
+            let editors = workspace.drafts.iter().map(|draft| draft.editor.read(cx));
+            editors.map(|editor| editor.text().to_string()).collect()
+        })
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    #[test]
+    fn a_draft_is_called_after_its_first_words() {
+        assert_eq!(
+            title("\n   \n  Fix the header \nand more"),
+            "Fix the header"
+        );
+        assert_eq!(title(" \n"), "Draft");
+        assert_eq!(title(&"é".repeat(500)).chars().count(), TITLE_LENGTH);
+    }
+
+    #[gpui::test]
+    fn drafts_are_tabs_that_outlive_the_app(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("drafts");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let terminal = active(&workspace, cx);
+
+        cx.simulate_keystrokes("cmd-n");
+        draw(cx);
+        let first = active(&workspace, cx);
+        assert!(is_draft(first));
+        // An empty one is enough.
+        cx.simulate_keystrokes("cmd-n");
+        assert_eq!(active(&workspace, cx), first);
+        cx.simulate_input("one");
+        cx.simulate_keystrokes("cmd-n");
+        draw(cx);
+        let second = active(&workspace, cx);
+        assert_ne!(second, first);
+        cx.simulate_input("two");
+        assert_eq!(texts(&workspace, cx), ["one", "two"]);
+
+        // After the terminals, for the shortcuts too.
+        let shown: Vec<SessionId> = ["cmd-1", "cmd-2", "cmd-3"]
+            .map(|keys| {
+                cx.simulate_keystrokes(keys);
+                draw(cx);
+                active(&workspace, cx)
+            })
+            .into();
+        assert_eq!(shown, [terminal, first, second]);
+
+        // Written once the typing pauses, and found again with its pane.
+        cx.executor().advance_clock(SAVE_DELAY * 2);
+        cx.run_until_parked();
+        assert_eq!(load(&config.state_dir).len(), 2);
+        let (again, cx) = open_workspace(&config, cx);
+        wait_until(&again, cx, |workspace, cx| {
+            workspace.active_session(cx) == Some(second)
+        });
+        assert_eq!(texts(&again, cx), ["one", "two"]);
+        cx.simulate_input("!");
+        assert_eq!(texts(&again, cx), ["one", "two!"]);
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn closing_a_draft_asks_before_deleting_text(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("draft-close");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let terminal = active(&workspace, cx);
+
+        // Nothing in it, nothing to ask.
+        cx.simulate_keystrokes("cmd-n cmd-w");
+        draw(cx);
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(active(&workspace, cx), terminal);
+
+        cx.simulate_keystrokes("cmd-n");
+        draw(cx);
+        cx.simulate_input("precious");
+        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_prompt_answer("Cancel");
+        draw(cx);
+        assert_eq!(texts(&workspace, cx), ["precious"]);
+        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_prompt_answer("Delete");
+        draw(cx);
+        assert!(texts(&workspace, cx).is_empty());
+        assert_eq!(active(&workspace, cx), terminal);
+        assert!(load(&config.state_dir).is_empty());
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn cmd_enter_puts_the_draft_in_the_last_terminal(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("draft-send");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_keystrokes("cmd-alt-t");
+        wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
+        let shell = active(&workspace, cx);
+        let other = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        assert_ne!(shell, other);
+
+        cx.simulate_keystrokes("cmd-n");
+        draw(cx);
+        // Were it run, the shell would do the sum.
+        cx.simulate_input("echo sum-$((20+22))");
+        cx.simulate_keystrokes("enter enter cmd-enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains("echo sum-$((20+22))")
+        });
+        assert_eq!(active(&workspace, cx), shell);
+        assert!(!workspace.read_with(cx, screen_text).contains("sum-42"));
+        // The draft is still there, and the keyboard is in the terminal.
+        assert_eq!(texts(&workspace, cx), ["echo sum-$((20+22))\n\n"]);
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains("sum-42")
+        });
+
+        // Beside the draft, the terminal stays where it is.
+        cx.simulate_keystrokes("cmd-d");
+        wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 3);
+        let beside = active(&workspace, cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate(shell, window, cx);
+            workspace.new_draft(window, cx);
+        });
+        draw(cx);
+        cx.simulate_input("echo again");
+        workspace.update(cx, |workspace, _| workspace.last_terminal = Some(beside));
+        let draft = active(&workspace, cx);
+        cx.simulate_keystrokes("cmd-enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains("echo again")
+        });
+        assert_eq!(active(&workspace, cx), beside);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.is_on_screen(draft)));
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn an_unreadable_file_is_put_aside(_: &mut TestAppContext) {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp"))
+            .join(format!("drafts-unreadable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(load(&dir), []);
+        std::fs::write(path(&dir), "{ nope").unwrap();
+        assert_eq!(load(&dir), []);
+        let kept = std::fs::read_to_string(dir.join("drafts.json.unreadable"));
+        assert_eq!(kept.unwrap(), "{ nope");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

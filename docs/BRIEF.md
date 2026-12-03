@@ -23,6 +23,7 @@ take the simplest reversible option and log it.
 | Layout | Left sidebar listing terminals (Zed panel look), pinned ones first, then by project (a folder; tabs are filed by hand, not by where they run), active terminal fills the rest; the right area can be split |
 | `cmd-t` | Login zsh in `~/code` that runs `claude`; when Claude exits, the zsh stays |
 | `cmd-alt-t` | Plain login zsh in `~/code` |
+| `cmd-n` | A draft (settled on 2026-12-03): the one kind of tab that is not a terminal. Plain text kept until its tab is closed, no files; `cmd-enter` pastes it in the last terminal without sending it. The app's alone: the daemon only sees its id in the layout |
 | Persistence | A home-made Rust daemon owns every PTY. Quitting the app leaves the sessions running; relaunching reattaches to them |
 | Config | `~/.config/ruche/settings.json`, JSONC, key names mirror Zed's where an equivalent exists |
 | Theme | Zed theme JSON format; Catppuccin Blue Blur+ and popular Zed themes built in (`assets/themes/`), picked in a panel that edits `settings.json`; default `Catppuccin Mocha (Blue Blur+)`, blurred window background |

@@ -20,4 +20,5 @@ pub mod settings;
 pub mod spans;
 pub mod status_line;
 pub mod surfaces;
+pub mod text_buffer;
 pub mod theme;

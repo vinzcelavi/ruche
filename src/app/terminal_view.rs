@@ -69,7 +69,7 @@ fn escape_path(path: &str) -> String {
 }
 
 /// Space between the grid and the edges of the terminal area.
-const PADDING: f32 = 8.0;
+pub(super) const PADDING: f32 = 8.0;
 
 /// Line height as a multiple of the font size: Zed's "comfortable" terminal
 /// default.
@@ -121,6 +121,9 @@ pub struct TerminalView {
     /// Text being composed (dead key, input method), shown at the cursor
     /// until it is committed.
     marked_text: Option<String>,
+    /// Text to paste once the session's screen is there: how to depends on
+    /// what the program asked for.
+    pending_paste: Option<String>,
     /// Where the grid was last painted.
     layout: Option<(Bounds<Pixels>, CellMetrics)>,
     /// The grid size the daemon was last told about.
@@ -182,6 +185,7 @@ impl TerminalView {
             option_as_meta: settings.terminal.option_as_meta,
             focus_handle: cx.focus_handle(),
             marked_text: None,
+            pending_paste: None,
             layout: None,
             sent_size: None,
             resize_held: false,
@@ -274,6 +278,9 @@ impl TerminalView {
             self.drag_origin = None;
         }
         self.screen.apply(frame);
+        if let Some(text) = self.pending_paste.take() {
+            self.paste_text(text, cx);
+        }
         if self.image_tags.borrow().is_waiting() {
             let rows = self.rows();
             self.image_tags
@@ -644,6 +651,16 @@ impl TerminalView {
         });
         if let Some(image) = image.filter(|_| self.runs_claude) {
             self.paste_image(image, cx);
+        }
+    }
+
+    /// Pastes text that does not come from the clipboard. In a view just
+    /// opened, as soon as the daemon has sent the screen.
+    pub fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.screen.rows == 0 {
+            self.pending_paste = Some(text);
+        } else {
+            self.input(encode_paste(&text, self.screen.mode.bracketed_paste), cx);
         }
     }
 

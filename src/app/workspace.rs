@@ -12,6 +12,7 @@ use gpui::{
     canvas, div, prelude::*, px, relative,
 };
 
+use super::drafts::{Draft, is_draft};
 use super::drag::Drag;
 use super::image_tags::ImageTags;
 use super::link::{self, LinkEvent};
@@ -47,6 +48,7 @@ actions!(
         NewClaudeTab,
         NewAccountTab,
         NewShellTab,
+        NewDraft,
         CloseTab,
         SplitRight,
         SplitDown,
@@ -109,12 +111,18 @@ pub struct Workspace {
     notification_task: Task<()>,
     /// The daemon's sessions, in tab order.
     pub(super) sessions: Vec<SessionInfo>,
-    /// How the terminal area is divided between the sessions on screen.
-    layout: Option<Layout>,
+    /// How the terminal area is divided between the tabs on screen.
+    pub(super) layout: Option<Layout>,
     /// One view per session on screen.
     panes: HashMap<SessionId, Entity<TerminalView>>,
+    /// The drafts, in tab order: after every session.
+    pub(super) drafts: Vec<Draft>,
+    /// Saves them in a moment.
+    pub(super) drafts_task: Task<()>,
     /// The pane that holds the keyboard, or held it last.
     focused: Option<SessionId>,
+    /// The terminal that held it last: where a draft goes.
+    pub(super) last_terminal: Option<SessionId>,
     /// Sessions asked for and not yet confirmed by the daemon. Between the
     /// daemon's new list and its confirmation, the new tab is listed but not
     /// on screen yet. Each with the project it goes in, if any.
@@ -192,7 +200,10 @@ impl Workspace {
             sessions: Vec::new(),
             layout: None,
             panes: HashMap::new(),
+            drafts: Vec::new(),
+            drafts_task: Task::ready(()),
             focused: None,
+            last_terminal: None,
             pending_creates: VecDeque::new(),
             pending_split: None,
             dragged_divider: None,
@@ -222,6 +233,7 @@ impl Workspace {
         window.focus(&workspace.focus_handle);
         workspace.watch_settings(window, cx);
         workspace.watch_window(window, cx);
+        workspace.restore_drafts(window, cx);
         workspace.watch_notification_clicks(window, cx);
         workspace.connect(window, cx);
         workspace
@@ -320,6 +332,11 @@ impl Workspace {
                 terminal.apply_settings(&self.settings, &self.theme, cx);
             });
         }
+        for draft in &self.drafts {
+            draft.editor.update(cx, |editor, cx| {
+                editor.apply_settings(&self.settings, &self.theme, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -365,11 +382,7 @@ impl Workspace {
     fn on_message(&mut self, message: ServerMessage, window: &mut Window, cx: &mut Context<Self>) {
         match message {
             ServerMessage::Sessions(sessions) => {
-                let active = self.active_session(cx);
-                let active_index = self
-                    .visible_tabs()
-                    .iter()
-                    .position(|id| Some(*id) == active);
+                let active_index = self.active_index(cx);
                 self.sessions = sessions;
                 let sessions = &self.sessions;
                 self.image_tags
@@ -429,7 +442,7 @@ impl Workspace {
             return;
         }
         self.sent_layout = saved.clone();
-        let exists = |id: SessionId| self.sessions.iter().any(|session| session.id == id);
+        let exists = |id: SessionId| self.has_tab(id);
         if let Some(saved) = saved.and_then(|saved| saved.retain(&exists)) {
             for id in saved.root.sessions() {
                 self.show(id, window, cx);
@@ -461,18 +474,19 @@ impl Workspace {
     /// on screen, the tab now at `previous_index` (where the focused one
     /// was) is shown, else the last one. An empty daemon is asked for a
     /// first Claude tab, once.
-    fn sync_panes(
+    pub(super) fn sync_panes(
         &mut self,
         previous_index: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let exists = |id: SessionId| self.sessions.iter().any(|session| session.id == id);
-        self.panes.retain(|id, _| exists(*id));
-        self.layout = self.layout.take().and_then(|layout| layout.retain(&exists));
+        let (mut panes, layout) = (std::mem::take(&mut self.panes), self.layout.take());
+        panes.retain(|id, _| self.has_tab(*id));
+        self.panes = panes;
+        self.layout = layout.and_then(|layout| layout.retain(&|id| self.has_tab(id)));
         if self
             .pending_split
-            .is_some_and(|(target, _)| !exists(target))
+            .is_some_and(|(target, _)| !self.has_tab(target))
         {
             self.pending_split = None;
         }
@@ -551,17 +565,33 @@ impl Workspace {
 
     /// Gives the keyboard to a pane.
     fn focus_pane(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        self.focused = Some(id);
-        if let Some(terminal) = self.panes.get(&id) {
-            window.focus(&terminal.focus_handle(cx));
+        self.set_focused(id);
+        if let Some(handle) = self.pane_focus(id, cx) {
+            window.focus(&handle);
         }
         self.save_layout(cx);
         cx.notify();
     }
 
+    fn set_focused(&mut self, id: SessionId) {
+        self.focused = Some(id);
+        if !is_draft(id) {
+            self.last_terminal = Some(id);
+        }
+    }
+
+    /// What takes the keyboard in a pane.
+    fn pane_focus(&self, id: SessionId, cx: &gpui::App) -> Option<FocusHandle> {
+        let terminal = self.panes.get(&id).map(|view| view.focus_handle(cx));
+        terminal.or_else(|| Some(self.draft(id)?.editor.focus_handle(cx)))
+    }
+
     /// Creates the view of a session that just got a pane, and attaches to
-    /// it.
+    /// it. A draft has its view already.
     fn show(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        if is_draft(id) {
+            return;
+        }
         let claude = self
             .sessions
             .iter()
@@ -582,21 +612,27 @@ impl Workspace {
             },
         )
         .detach();
-        // Clicking in a pane focuses its view; the workspace follows.
-        cx.on_focus_in(
-            &terminal.focus_handle(cx),
-            window,
-            move |workspace, _, cx| {
-                if workspace.focused != Some(id) && workspace.panes.contains_key(&id) {
-                    workspace.focused = Some(id);
-                    workspace.save_layout(cx);
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
+        self.follow_focus(id, &terminal.focus_handle(cx), window, cx);
         self.panes.insert(id, terminal);
         self.send(ClientMessage::Attach { id }, cx);
+    }
+
+    /// Clicking in a pane focuses its view; the workspace follows.
+    pub(super) fn follow_focus(
+        &self,
+        id: SessionId,
+        handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.on_focus_in(handle, window, move |workspace, _, cx| {
+            if workspace.focused != Some(id) && workspace.is_on_screen(id) {
+                workspace.set_focused(id);
+                workspace.save_layout(cx);
+                cx.notify();
+            }
+        })
+        .detach();
     }
 
     /// Gives a view the last prompts of its Claude conversation, once the
@@ -665,16 +701,20 @@ impl Workspace {
     }
 
     /// `cmd-w`: closes the tab with the keyboard.
-    fn close_active(&mut self, cx: &mut Context<Self>) {
+    fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active_session(cx) {
-            self.close(id, cx);
+            self.close(id, window, cx);
         }
     }
 
     /// Asks the daemon to close a tab. The daemon answers `Busy` instead
     /// when something still runs in it, and the user is asked.
-    pub(super) fn close(&mut self, id: SessionId, cx: &mut Context<Self>) {
-        self.send(ClientMessage::Close { id, force: false }, cx);
+    pub(super) fn close(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        if is_draft(id) {
+            self.close_draft(id, window, cx);
+        } else {
+            self.send(ClientMessage::Close { id, force: false }, cx);
+        }
     }
 
     /// Asks before closing a tab that still runs `process`.
@@ -781,10 +821,8 @@ impl Workspace {
 
     /// Gives the keyboard back to the focused pane.
     pub(super) fn focus_terminal(&self, window: &mut Window, cx: &gpui::App) {
-        match self.focused_terminal() {
-            Some(terminal) => window.focus(&terminal.focus_handle(cx)),
-            None => window.focus(&self.focus_handle),
-        }
+        let handle = self.focused.and_then(|id| self.pane_focus(id, cx));
+        window.focus(handle.as_ref().unwrap_or(&self.focus_handle));
     }
 
     /// Asks for a folder, then has Claude Code in the tab add it to its
@@ -821,10 +859,15 @@ impl Workspace {
     /// The tabs as the sidebar shows them, by section.
     pub(super) fn arranged_tabs(&self) -> Vec<(Section, Vec<SessionId>)> {
         let order: Vec<SessionId> = self.sessions.iter().map(|session| session.id).collect();
-        match &self.groups {
+        let mut sections = match &self.groups {
             Some(groups) => groups.arrange(&order),
             None => vec![(Section::Loose, order)],
+        };
+        // The drafts come last, after the loose tabs.
+        if let Some((_, loose)) = sections.last_mut() {
+            loose.extend(self.drafts.iter().map(|draft| draft.id));
         }
+        sections
     }
 
     /// The tabs one can see in the sidebar, from top to bottom: those of
@@ -897,7 +940,8 @@ impl Workspace {
     }
 
     /// Asks the daemon to keep a new tab order.
-    fn reorder(&mut self, ids: Vec<SessionId>, cx: &mut Context<Self>) {
+    fn reorder(&mut self, mut ids: Vec<SessionId>, cx: &mut Context<Self>) {
+        ids.retain(|id| !is_draft(*id));
         if !ids
             .iter()
             .eq(self.sessions.iter().map(|session| &session.id))
@@ -1048,14 +1092,34 @@ impl Workspace {
         self.activate(tabs[index], window, cx);
     }
 
-    /// The session in the focused pane, if any.
+    /// The tab in the focused pane, if any.
     pub(super) fn active_session(&self, _cx: &gpui::App) -> Option<SessionId> {
         self.focused
     }
 
-    /// Whether a session has a pane.
+    /// Where that tab is among those one can see in the sidebar.
+    pub(super) fn active_index(&self, cx: &gpui::App) -> Option<usize> {
+        let active = self.active_session(cx);
+        self.visible_tabs()
+            .iter()
+            .position(|id| Some(*id) == active)
+    }
+
+    /// Whether a tab has a pane.
     pub(super) fn is_on_screen(&self, id: SessionId) -> bool {
-        self.panes.contains_key(&id)
+        self.layout
+            .as_ref()
+            .is_some_and(|layout| layout.contains(id))
+    }
+
+    /// Whether a session or a draft has this id.
+    fn has_tab(&self, id: SessionId) -> bool {
+        self.draft(id).is_some() || self.sessions.iter().any(|session| session.id == id)
+    }
+
+    /// Whether the daemon has answered: tabs can then come on screen.
+    pub(super) fn is_ready(&self) -> bool {
+        matches!(self.link, Link::Connected(_)) && self.layout_received
     }
 
     /// The view in the focused pane.
@@ -1219,7 +1283,7 @@ impl Workspace {
     /// A collapsed project opens to show it.
     pub(super) fn activate(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_groups(|groups| groups.reveal(id), cx);
-        if !self.panes.contains_key(&id) {
+        if !self.is_on_screen(id) {
             let replaced = self.focused.filter(|focused| {
                 self.layout
                     .as_mut()
@@ -1267,7 +1331,7 @@ impl Workspace {
             Link::Connected(_) => Some(
                 status
                     .child("No open tab")
-                    .child("cmd-t opens Claude, cmd-alt-t a shell"),
+                    .child("cmd-t opens Claude, cmd-alt-t a shell, cmd-n a draft"),
             ),
             Link::Connecting => Some(status.child("Connecting to the daemon…")),
             Link::Failed(reason) => {
@@ -1318,6 +1382,7 @@ impl Workspace {
                     .size_full()
                     .overflow_hidden()
                     .children(self.panes.get(id).cloned())
+                    .children(self.draft(*id).map(|draft| draft.editor.clone()))
                     .children(self.render_exited_bar(*id, cx))
                     .into_any_element();
             }
@@ -1492,7 +1557,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &NewShellTab, _, cx| {
                 workspace.new_session(SessionKind::Shell, cx);
             }))
-            .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| workspace.close_active(cx)))
+            .on_action(cx.listener(|workspace, _: &NewDraft, window, cx| {
+                workspace.new_draft(window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &CloseTab, window, cx| {
+                workspace.close_active(window, cx);
+            }))
             .on_action(cx.listener(|workspace, _: &SplitRight, _, cx| {
                 workspace.split(Axis::Horizontal, cx);
             }))

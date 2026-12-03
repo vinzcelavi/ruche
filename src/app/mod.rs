@@ -3,6 +3,8 @@
 mod about;
 mod assets;
 mod bundle_notifications;
+mod draft_editor;
+mod drafts;
 mod drag;
 mod image_tags;
 mod link;
@@ -110,6 +112,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-t", workspace::NewClaudeTab, None),
         KeyBinding::new("cmd-shift-t", workspace::NewAccountTab, None),
         KeyBinding::new("cmd-alt-t", workspace::NewShellTab, None),
+        KeyBinding::new("cmd-n", workspace::NewDraft, None),
         KeyBinding::new("cmd-w", workspace::CloseTab, None),
         KeyBinding::new("cmd-d", workspace::SplitRight, None),
         KeyBinding::new("cmd-shift-d", workspace::SplitDown, None),
@@ -183,6 +186,7 @@ pub fn run() {
                         MenuItem::action("New Claude Tab", workspace::NewClaudeTab),
                         MenuItem::action("New Claude Tab, Other Account", workspace::NewAccountTab),
                         MenuItem::action("New Shell Tab", workspace::NewShellTab),
+                        MenuItem::action("New Draft", workspace::NewDraft),
                         MenuItem::separator(),
                         MenuItem::action("Close Tab", workspace::CloseTab),
                         MenuItem::separator(),

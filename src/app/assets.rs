@@ -12,8 +12,9 @@ pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
 pub const GIT_BRANCH: &str = "icons/git-branch.svg";
 pub const CLAUDE: &str = "icons/claude.svg";
 pub const TERMINAL: &str = "icons/terminal.svg";
+pub const PENCIL: &str = "icons/pencil-simple.svg";
 
-const ICONS: [(&str, &[u8]); 8] = [
+const ICONS: [(&str, &[u8]); 9] = [
     (CLAUDE, include_bytes!("../../assets/icons/claude.svg")),
     (PLUS, include_bytes!("../../assets/icons/plus.svg")),
     (CLOSE, include_bytes!("../../assets/icons/close.svg")),
@@ -28,6 +29,10 @@ const ICONS: [(&str, &[u8]); 8] = [
         include_bytes!("../../assets/icons/git-branch.svg"),
     ),
     (TERMINAL, include_bytes!("../../assets/icons/terminal.svg")),
+    (
+        PENCIL,
+        include_bytes!("../../assets/icons/pencil-simple.svg"),
+    ),
 ];
 
 pub struct Assets;
@@ -64,11 +69,12 @@ mod tests {
             GIT_BRANCH,
             CLAUDE,
             TERMINAL,
+            PENCIL,
         ] {
             let bytes = Assets.load(path).unwrap().expect("icon embedded");
             assert!(bytes.starts_with(b"<svg"), "{path}");
         }
         assert!(Assets.load("icons/nope.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), 8);
+        assert_eq!(Assets.list("icons/").unwrap().len(), 9);
     }
 }
