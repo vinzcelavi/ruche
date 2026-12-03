@@ -11,12 +11,10 @@ use gpui::{
 
 use super::terminal_view::{LINE_HEIGHT, TerminalView};
 use crate::selection::CellPoint;
+use crate::status_line::last_rule;
 use crate::theme::Theme;
 
 const WORD: &str = "history";
-
-/// What Claude Code draws above and below its prompt, across the screen.
-const RULE: char = '─';
 
 /// The popup, inside its border, and what is left at the sides of a prompt.
 const POPUP_WIDTH: f32 = 440.0;
@@ -40,9 +38,7 @@ const PREVIEW_LENGTH: usize = 300;
 /// Where the word under `cell` starts, if it is the status line's: on its
 /// own, on a row below the prompt box. `rows` has one character per cell.
 pub(super) fn word_at(rows: &[String], cols: usize, cell: CellPoint) -> Option<CellPoint> {
-    let rule = rows.iter().rposition(|row| {
-        row.chars().count() == cols && cols > 0 && row.chars().all(|c| c == RULE)
-    })?;
+    let rule = last_rule(rows, cols)?;
     if cell.row <= rule {
         return None;
     }

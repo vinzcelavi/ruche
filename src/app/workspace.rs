@@ -20,6 +20,7 @@ use super::notifications::{self, Notification};
 use super::project_icons::ProjectIcon;
 use super::settings_panel::SettingsPanel;
 use super::sidebar::MenuTarget;
+use super::tab_card::TabCards;
 use super::terminal_view::{TerminalEvent, TerminalView};
 use super::window_state::SavedWindow;
 use crate::client::ConnectionWriter;
@@ -147,6 +148,8 @@ pub struct Workspace {
     pub(super) drag: Option<Drag>,
     /// The tab under the pointer: its text makes room for the close button.
     pub(super) hovered_tab: Option<SessionId>,
+    /// The card that shows beside it.
+    pub(super) tab_cards: TabCards,
     /// Per session, which picture each `[Image #N]` stands for; here rather
     /// than in the view, which goes away with its pane.
     image_tags: HashMap<SessionId, Rc<RefCell<ImageTags>>>,
@@ -197,6 +200,7 @@ impl Workspace {
             sidebar_hidden: false,
             drag: None,
             hovered_tab: None,
+            tab_cards: TabCards::default(),
             image_tags: HashMap::new(),
             notifier: if cfg!(test) {
                 Box::new(|_| {})
@@ -361,6 +365,7 @@ impl Workspace {
                 let sessions = &self.sessions;
                 self.image_tags
                     .retain(|id, _| sessions.iter().any(|session| session.id == *id));
+                self.tab_cards.retain(&self.sessions);
                 // The saved layout decides what goes on screen first.
                 if self.layout_received {
                     self.sync_panes(active_index, window, cx);

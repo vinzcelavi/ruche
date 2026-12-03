@@ -14,6 +14,7 @@ mod prompt_history;
 mod settings_panel;
 mod sidebar;
 mod sidebar_edge;
+mod tab_card;
 mod terminal_view;
 mod window_state;
 mod workspace;

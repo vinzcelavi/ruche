@@ -9,6 +9,7 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use crate::client::{Connection, ConnectionWriter};
 use crate::daemon::DaemonConfig;
 use crate::protocol::{ClientMessage, ServerMessage, SessionId};
+use crate::screen::Screen;
 
 /// How long the daemon gets to come up before the app shows an error.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -62,32 +63,63 @@ pub fn start(config: DaemonConfig) -> UnboundedReceiver<LinkEvent> {
     receiver
 }
 
+/// Sends one request on a connection of its own and blocks until `pick` finds
+/// the answer among what the daemon says. `None` when the daemon hangs up, as
+/// one from an older build does at a request it does not know.
+fn ask<T>(
+    config: &DaemonConfig,
+    request: &ClientMessage,
+    pick: impl Fn(ServerMessage) -> Option<T>,
+) -> io::Result<Option<Result<T, String>>> {
+    let mut connection = Connection::connect(&config.socket_path())?;
+    connection.stream().set_read_timeout(Some(ANSWER_TIMEOUT))?;
+    connection.send(request)?;
+    loop {
+        match connection.recv()? {
+            Some(ServerMessage::Error { message }) => return Ok(Some(Err(message))),
+            Some(message) => {
+                if let Some(answer) = pick(message) {
+                    return Ok(Some(Ok(answer)));
+                }
+            }
+            None => return Ok(None),
+        }
+    }
+}
+
 /// Asks for the last prompts of a Claude tab, oldest first; the error is for
 /// the user to read. Blocks until the daemon answers.
-///
-/// This goes through a connection of its own: a daemon from an older build
-/// does not know the request and hangs up on whoever sends it.
 pub fn prompt_history(config: &DaemonConfig, id: SessionId) -> Result<Vec<String>, String> {
-    let ask = || -> io::Result<Option<Result<Vec<String>, String>>> {
-        let mut connection = Connection::connect(&config.socket_path())?;
-        connection.stream().set_read_timeout(Some(ANSWER_TIMEOUT))?;
-        connection.send(&ClientMessage::GetPromptHistory { id })?;
-        loop {
-            match connection.recv()? {
-                Some(ServerMessage::PromptHistory { prompts, .. }) => return Ok(Some(Ok(prompts))),
-                Some(ServerMessage::Error { message }) => return Ok(Some(Err(message))),
-                // What the daemon tells every client.
-                Some(_) => {}
-                None => return Ok(None),
-            }
-        }
-    };
-    match ask() {
+    let answer = ask(
+        config,
+        &ClientMessage::GetPromptHistory { id },
+        |message| match message {
+            ServerMessage::PromptHistory { prompts, .. } => Some(prompts),
+            _ => None,
+        },
+    );
+    match answer {
         Ok(Some(answer)) => answer,
         Ok(None) => Err(OLD_DAEMON.to_string()),
         Err(error) if error.kind() == io::ErrorKind::ConnectionReset => Err(OLD_DAEMON.to_string()),
         Err(error) => Err(format!("The daemon does not answer: {error}")),
     }
+}
+
+/// What a tab shows at the moment, on screen or not. Blocks until the daemon
+/// answers.
+pub fn screen(config: &DaemonConfig, id: SessionId) -> Option<Screen> {
+    let frame = ask(
+        config,
+        &ClientMessage::Attach { id },
+        |message| match message {
+            ServerMessage::Snapshot { frame, .. } => Some(frame),
+            _ => None,
+        },
+    );
+    let mut screen = Screen::default();
+    screen.apply(frame.ok()??.ok()?);
+    Some(screen)
 }
 
 const OLD_DAEMON: &str = "The prompt history needs a newer daemon: use “Quit and Stop All \

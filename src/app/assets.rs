@@ -9,8 +9,9 @@ pub const CLOSE: &str = "icons/close.svg";
 pub const GEAR: &str = "icons/gear-six.svg";
 pub const FOLDER: &str = "icons/folder.svg";
 pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
+pub const GIT_BRANCH: &str = "icons/git-branch.svg";
 
-const ICONS: [(&str, &[u8]); 5] = [
+const ICONS: [(&str, &[u8]); 6] = [
     (PLUS, include_bytes!("../../assets/icons/plus.svg")),
     (CLOSE, include_bytes!("../../assets/icons/close.svg")),
     (GEAR, include_bytes!("../../assets/icons/gear-six.svg")),
@@ -18,6 +19,10 @@ const ICONS: [(&str, &[u8]); 5] = [
     (
         FOLDER_OPEN,
         include_bytes!("../../assets/icons/folder-open.svg"),
+    ),
+    (
+        GIT_BRANCH,
+        include_bytes!("../../assets/icons/git-branch.svg"),
     ),
 ];
 
@@ -46,11 +51,11 @@ mod tests {
 
     #[test]
     fn icons_are_embedded_svg() {
-        for path in [PLUS, CLOSE, GEAR, FOLDER, FOLDER_OPEN] {
+        for path in [PLUS, CLOSE, GEAR, FOLDER, FOLDER_OPEN, GIT_BRANCH] {
             let bytes = Assets.load(path).unwrap().expect("icon embedded");
             assert!(bytes.starts_with(b"<svg"), "{path}");
         }
         assert!(Assets.load("icons/nope.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), 5);
+        assert_eq!(Assets.list("icons/").unwrap().len(), 6);
     }
 }

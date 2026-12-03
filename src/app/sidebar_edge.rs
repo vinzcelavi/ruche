@@ -97,6 +97,7 @@ impl Workspace {
         // clicking elsewhere.
         self.menu = None;
         self.hovered_tab = None;
+        self.close_tab_card();
         self.commit_rename(window, cx);
         cx.notify();
     }

@@ -102,3 +102,16 @@ pbpaste | patch -b ~/.claude/hooks/statusline.sh
 
 `-b` keeps the former script next to it, as `statusline.sh.orig`. Claude Code runs
 the script again at its next update; nothing has to be restarted.
+
+## What else Ruche reads there
+
+The card beside a tab of the sidebar shows the account, the model, the effort and
+the context, read from the same line (`src/status_line.rs`). It expects, on a row
+below the prompt box:
+
+- the account first, on a background of its own (the card takes its colors), or an
+  address, or `no login`;
+- then the model, then the effort (`low`, `medium`, `high`, `xhigh`, `max`);
+- then `ctx` and a percentage.
+
+What a script does not print is left out of the card.

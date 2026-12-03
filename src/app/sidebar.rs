@@ -11,6 +11,7 @@ use gpui::{
 
 use super::assets;
 use super::project_icons::PROJECT_ICON_SIZE;
+use super::tab_card::CARD_GAP;
 use super::workspace::Workspace;
 use crate::groups::{Project, Section};
 use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
@@ -92,15 +93,11 @@ const TAB_GROUP: &str = "tab";
 /// The same for a project row and its plus button.
 const PROJECT_GROUP: &str = "project";
 
-/// The folder line under a tab's title, in the terminal's monospace font,
-/// relative to the UI font size.
-const PATH_SCALE: f32 = 0.6875;
-
-/// Line height of a tab's title and folder lines, relative to their size.
+/// Line height of a tab's title, relative to its size.
 const LINE_HEIGHT: f32 = 1.35;
 
-/// Space above and below a tab's two lines.
-const TAB_PADDING_Y: f32 = 6.0;
+/// Space above and below a tab's title.
+const TAB_PADDING_Y: f32 = 6.5;
 
 /// Sides: between the list and the panel's edges, and inside a tab.
 const LIST_PADDING_X: f32 = 8.0;
@@ -124,15 +121,14 @@ const CLAUDE_TITLE_PREFIXES: [&str; 5] = ["◐ ", "◑ ", "✳ ", "> ", "* "];
 /// Those it shows while it works.
 const WORKING_TITLE_PREFIXES: [&str; 2] = ["◐ ", "◑ "];
 
-/// Height of a tab row for a UI font size: two lines and some room.
+/// Height of a tab row for a UI font size: a line and some room.
 pub(super) fn tab_height(ui_font_size: f32) -> f32 {
-    let lines = ui_font_size * (LABEL_SCALE + PATH_SCALE) * LINE_HEIGHT;
-    (lines + 2.0 * TAB_PADDING_Y).round()
+    (ui_font_size * LABEL_SCALE * LINE_HEIGHT + 2.0 * TAB_PADDING_Y).round()
 }
 
 /// The title to show: a Claude tab's title loses the glyph Claude Code
 /// prefixes it with.
-fn display_title(session: &SessionInfo) -> &str {
+pub(super) fn display_title(session: &SessionInfo) -> &str {
     if session.kind != SessionKind::Claude {
         return &session.title;
     }
@@ -157,8 +153,8 @@ fn claude_state(session: &SessionInfo) -> Option<ClaudeState> {
     }
 }
 
-/// A directory as the folder line shows it: the home directory is `~`.
-fn short_path(cwd: &str, home: &str) -> String {
+/// A directory as it is shown: the home directory is `~`.
+pub(super) fn short_path(cwd: &str, home: &str) -> String {
     match cwd.strip_prefix(home) {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
         _ => cwd.to_string(),
@@ -902,6 +898,7 @@ impl Workspace {
         let renaming = matches!(&self.renaming, Some((renamed, _)) if *renamed == id);
         div()
             .id(("tab", id as usize))
+            .debug_selector(|| format!("tab-{index}"))
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| dragged.label.clone())
             })
@@ -931,13 +928,15 @@ impl Workspace {
             .cursor_pointer()
             .group(TAB_GROUP)
             .on_hover(cx.listener(move |workspace, hovered: &bool, _, cx| {
-                if *hovered {
-                    workspace.hovered_tab = Some(id);
-                } else if workspace.hovered_tab == Some(id) {
-                    workspace.hovered_tab = None;
-                }
-                cx.notify();
+                workspace.hover_tab(id, *hovered, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|workspace, _, _, cx| {
+                    workspace.close_tab_card();
+                    cx.notify();
+                }),
+            )
             // The tab with the keyboard has its own background; tabs shown in
             // other panes keep the bright text, hidden ones are muted.
             .map(|tab| match state {
@@ -963,6 +962,7 @@ impl Workspace {
                     MouseButton::Right,
                     cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
                         workspace.menu = Some((MenuTarget::Tab(id), event.position));
+                        workspace.close_tab_card();
                         cx.notify();
                         cx.stop_propagation();
                     }),
@@ -972,7 +972,12 @@ impl Workspace {
                 SessionKind::Claude => status_icon(theme, id, claude_state(session)),
                 SessionKind::Shell => div().flex_none().w(px(SPINNER_WIDTH)).into_any_element(),
             })
-            .child(self.render_tab_text(session, title, renaming, indent, window))
+            .child(self.render_tab_title(session, title, renaming, indent, window))
+            .children(self.render_tab_card(
+                session,
+                self.sidebar_width() - LIST_PADDING_X - indent + CARD_GAP,
+                cx,
+            ))
             // Shown while the row is hovered, over the end of the text;
             // closing asks first when something still runs in the tab.
             .when(!renaming, |tab| {
@@ -1011,10 +1016,9 @@ impl Workspace {
             })
     }
 
-    /// A tab's title, or its editor while it is renamed, over the folder;
-    /// both fade out when too long, before the close button of a hovered
-    /// tab.
-    fn render_tab_text(
+    /// A tab's title, or its editor while it is renamed. Too long, it fades
+    /// out, before the close button of a hovered tab.
+    fn render_tab_title(
         &self,
         session: &SessionInfo,
         title: SharedString,
@@ -1022,10 +1026,17 @@ impl Workspace {
         indent: f32,
         window: &mut Window,
     ) -> gpui::Div {
-        let theme = &self.theme;
-        let family = self.settings.ui_font_family.clone();
-        let title_size = self.settings.ui_font_size * LABEL_SCALE;
-        let path_size = self.settings.ui_font_size * PATH_SCALE;
+        let size = self.settings.ui_font_size * LABEL_SCALE;
+        let line = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(px(size))
+            .line_height(px(size * LINE_HEIGHT));
+        if let (Some((_, editor)), true) = (&self.renaming, renaming) {
+            return line.child(editor.clone());
+        }
         let mut available = self.sidebar_width()
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
             - SPINNER_WIDTH
@@ -1034,49 +1045,21 @@ impl Workspace {
         if self.hovered_tab == Some(session.id) {
             available -= CLOSE_ROOM;
         }
-        let home = crate::paths::home_dir().display().to_string();
-        let mut path = short_path(&session.cwd, &home);
         // A session whose process is gone says so.
-        if session.exited.is_some() {
-            path = format!("exited · {path}");
-        }
-        let line = |size: f32| {
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_size(px(size))
-                .line_height(px(size * LINE_HEIGHT))
+        let exited = session.exited.is_some();
+        let title = if exited {
+            format!("exited · {title}").into()
+        } else {
+            title
         };
-        let title_line = match &self.renaming {
-            Some((_, editor)) if renaming => line(title_size).child(editor.clone()),
-            _ => line(title_size).child(fading_text(
-                title,
-                family.clone().into(),
-                px(title_size),
-                available,
-                window,
-            )),
-        };
-        let mono = self.settings.buffer_font_family.clone();
-        let path_line = line(path_size)
-            .font_family(mono.clone())
-            .text_color(theme.text_muted)
-            .when(session.exited.is_some(), |line| line.italic())
-            .child(fading_text(
-                path.into(),
-                mono.into(),
-                px(path_size),
-                available,
-                window,
-            ));
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .child(title_line)
-            .child(path_line)
+        let family = self.settings.ui_font_family.clone().into();
+        line.when(exited, |line| line.italic()).child(fading_text(
+            title,
+            family,
+            px(size),
+            available,
+            window,
+        ))
     }
 }
 
