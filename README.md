@@ -146,9 +146,10 @@ installation.
 
 ## Claude status
 
-Each Claude tab shows a dot: accent color and breathing while Claude works,
-warning color when it waits for you (a permission, or a prompt left idle),
-muted when it is done. When a tab starts waiting and you are not looking at
+Each tab where Claude is shows it: Claude Code's animated star while it works,
+Claude's mark otherwise, in the theme's warning color when it waits for you (a
+permission, or a prompt left idle) and orange the rest of the time. When a tab
+starts waiting and you are not looking at
 it, Ruche posts a notification.
 
 This comes from Claude Code hooks declared in a file Ruche owns

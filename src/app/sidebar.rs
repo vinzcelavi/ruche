@@ -6,7 +6,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, BorderStyle, Bounds, ClickEvent, ContentMask, Context,
     HighlightStyle, MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString, Stateful,
     StyledText, TextRun, Window, anchored, canvas, deferred, div, fill, font, point, prelude::*,
-    px, quad, size, svg,
+    px, quad, rgb, size, svg,
 };
 
 use super::assets;
@@ -138,6 +138,17 @@ pub(super) fn display_title(session: &SessionInfo) -> &str {
         .unwrap_or(&session.title)
 }
 
+/// Whether Claude is in a tab. It leaves a plain shell behind when it ends;
+/// only its hooks, or the title it sets, tell that it is there.
+fn has_claude(session: &SessionInfo) -> bool {
+    session.kind == SessionKind::Claude
+        && session.exited.is_none()
+        && (session.claude_state.is_some()
+            || CLAUDE_TITLE_PREFIXES
+                .iter()
+                .any(|prefix| session.title.starts_with(prefix)))
+}
+
 /// What Claude is doing in a tab: what its hooks said, unless its title shows
 /// it at work. A Claude started by hand in the tab, or with another
 /// configuration, has no hooks of Ruche's; the title is there all the same.
@@ -207,14 +218,17 @@ fn fading_text(
     StyledText::new(text).with_highlights(highlights)
 }
 
+/// Claude's own orange, in every theme.
+const CLAUDE_COLOR: u32 = 0xd97757;
+
 /// The status color: Claude's pink while it works (the terminal's red, as
 /// Claude Code's own spinner shows in it), the warning color when it waits
-/// for the user, a muted one when it is done.
-fn status_color(theme: &Theme, state: ClaudeState) -> Rgba {
+/// for the user, Claude's orange when it is done or has not started.
+fn status_color(theme: &Theme, state: Option<ClaudeState>) -> Rgba {
     match state {
-        ClaudeState::Working => theme.terminal.ansi[1],
-        ClaudeState::Waiting => theme.warning,
-        ClaudeState::Done => theme.icon_muted,
+        Some(ClaudeState::Working) => theme.terminal.ansi[1],
+        Some(ClaudeState::Waiting) => theme.warning,
+        Some(ClaudeState::Done) | None => rgb(CLAUDE_COLOR),
     }
 }
 
@@ -232,6 +246,9 @@ const SPINNER_CYCLE: Duration = Duration::from_millis(2000);
 /// beside it does not move.
 const SPINNER_WIDTH: f32 = 14.0;
 
+/// Side of Claude's mark, in that same room.
+const CLAUDE_MARK_SIZE: f32 = 10.0;
+
 /// The frame to show at `progress` (0 to 1) of a cycle.
 fn spinner_frame(progress: f32) -> &'static str {
     let step = ((progress.clamp(0.0, 1.0) * SPINNER_STEPS as f32) as usize).min(SPINNER_STEPS - 1);
@@ -243,19 +260,25 @@ fn spinner_frame(progress: f32) -> &'static str {
     }]
 }
 
-/// The icon at the left of a Claude tab: the animated star while Claude
-/// works, a still one otherwise, in the warning color when it waits for the
-/// user.
+/// The icon at the left of a tab where Claude is: Claude Code's animated star
+/// while it works, Claude's mark otherwise, in the warning color when it waits
+/// for the user.
 fn status_icon(theme: &Theme, id: SessionId, state: Option<ClaudeState>) -> AnyElement {
+    let color = status_color(theme, state);
     let slot = div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .w(px(SPINNER_WIDTH))
-        .text_color(state.map_or(theme.icon_muted, |state| status_color(theme, state)));
+        .text_color(color);
     if state != Some(ClaudeState::Working) {
-        return slot.child("✳").into_any_element();
+        let mark = svg()
+            .flex_none()
+            .path(assets::CLAUDE)
+            .size(px(CLAUDE_MARK_SIZE))
+            .text_color(color);
+        return slot.child(mark).into_any_element();
     }
     slot.with_animation(
         ("working", id as usize),
@@ -968,9 +991,10 @@ impl Workspace {
                     }),
                 )
             })
-            .child(match session.kind {
-                SessionKind::Claude => status_icon(theme, id, claude_state(session)),
-                SessionKind::Shell => div().flex_none().w(px(SPINNER_WIDTH)).into_any_element(),
+            .child(if has_claude(session) {
+                status_icon(theme, id, claude_state(session))
+            } else {
+                div().flex_none().w(px(SPINNER_WIDTH)).into_any_element()
             })
             .child(self.render_tab_title(session, title, renaming, indent, window))
             .children(self.render_tab_card(
@@ -1500,18 +1524,18 @@ mod tests {
     }
 
     #[test]
-    fn each_state_has_its_theme_color() {
+    fn each_state_has_its_color() {
         let theme = Theme::builtin(Theme::DEFAULT).unwrap();
-        assert_eq!(
-            status_color(&theme, ClaudeState::Working),
-            theme.terminal.ansi[1]
-        );
-        assert_eq!(status_color(&theme, ClaudeState::Waiting), theme.warning);
-        assert_eq!(status_color(&theme, ClaudeState::Done), theme.icon_muted);
+        let color = |state| status_color(&theme, state);
+        let working = color(Some(ClaudeState::Working));
+        let waiting = color(Some(ClaudeState::Waiting));
+        let still = color(Some(ClaudeState::Done));
+        assert_eq!(working, theme.terminal.ansi[1]);
+        assert_eq!(waiting, theme.warning);
+        assert_eq!(still, rgb(CLAUDE_COLOR));
+        assert_eq!(color(None), still);
         // Three states the eye can tell apart.
-        assert_ne!(theme.terminal.ansi[1], theme.warning);
-        assert_ne!(theme.warning, theme.icon_muted);
-        assert_ne!(theme.terminal.ansi[1], theme.icon_muted);
+        assert!(working != waiting && waiting != still && still != working);
     }
 
     fn info(kind: SessionKind, title: &str) -> SessionInfo {
@@ -1562,6 +1586,25 @@ mod tests {
         assert_eq!(state("My tab", Some(Working)), Some(Working));
         // Another program's title means nothing.
         assert_eq!(claude_state(&info(SessionKind::Shell, "◐ build")), None);
+    }
+
+    #[test]
+    fn a_shell_left_by_claude_is_not_shown_as_claude() {
+        let claude = |title: &str| info(SessionKind::Claude, title);
+        assert!(has_claude(&claude("✳ Claude Code")));
+        assert!(has_claude(&claude("◐ Fix it")));
+        assert!(!has_claude(&claude("me@mac:~/code/ruche")));
+        assert!(!has_claude(&claude("ruche")));
+        assert!(!has_claude(&info(SessionKind::Shell, "✳ Claude Code")));
+        // Under the user's own name, the hooks still tell.
+        assert!(has_claude(&SessionInfo {
+            claude_state: Some(ClaudeState::Done),
+            ..claude("My tab")
+        }));
+        assert!(!has_claude(&SessionInfo {
+            exited: Some(None),
+            ..claude("✳ Claude Code")
+        }));
     }
 
     #[test]
