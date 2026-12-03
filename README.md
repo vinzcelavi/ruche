@@ -40,7 +40,8 @@ understand each other.
 | Keys | Action |
 |---|---|
 | `cmd-t` | New Claude tab: a login shell in `new_tab.cwd` that runs `new_tab.command`; the shell stays when the command exits |
-| `cmd-shift-t` | New plain shell tab |
+| `cmd-shift-t` | The same with the other account, the first of `new_tab.accounts` |
+| `cmd-alt-t` | New plain shell tab |
 | `cmd-w` | Close the tab (asks first when something other than the shell runs in it) |
 | `cmd-1` … `cmd-9` | Go to tab 1 … 9, counted from the top of the sidebar (tabs of folded projects are skipped) |
 | `cmd-shift-]` / `cmd-shift-[`, `ctrl-tab` / `ctrl-shift-tab` | Next / previous tab |
@@ -119,6 +120,7 @@ the app runs; a file that cannot be read falls back to the defaults.
 | `new_tab.status_hooks` | `true` | Give the command Ruche's hooks (`--settings <file>`), which feed the tab's status. Turn off if the command is not Claude Code |
 | `window.opacity` | none | From `0.3` to `1` (opaque), for the whole window, terminals included, with any theme. Text, colored cells, menus and panels stay opaque. Left out, the theme decides |
 | `window.blur` | none | With an opacity under 1: whether what is behind the window is blurred or sharp. Left out, the theme decides |
+| `new_tab.accounts` | `[]` | Other accounts of Claude Code: `{ "name": "work", "command": "claude-work", "folders": ["~/work"] }`. The command is run by your shell, so a function or an alias will do. `cmd-shift-t` opens the first one, in the first of its `folders` (`new_tab.cwd` without any); the `+` of a project in one of them opens it too. A tab keeps its account when it is restored |
 | `sidebar.width` | `220` | In pixels. Also set by dragging the sidebar's right edge |
 | `sidebar.floating` | `true` | The sidebar is a rounded card detached from the window's edges. `false`: a panel that fills the window's left side |
 

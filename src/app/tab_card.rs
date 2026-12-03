@@ -292,7 +292,7 @@ mod tests {
         .unwrap();
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.simulate_keystrokes("cmd-alt-t");
         wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
         let [first, second] = workspace.read_with(cx, |workspace, _| {
             [workspace.sessions[0].id, workspace.sessions[1].id]

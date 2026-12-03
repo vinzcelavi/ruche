@@ -105,7 +105,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd--", workspace::ZoomOut, None),
         KeyBinding::new("cmd-0", workspace::ZoomReset, None),
         KeyBinding::new("cmd-t", workspace::NewClaudeTab, None),
-        KeyBinding::new("cmd-shift-t", workspace::NewShellTab, None),
+        KeyBinding::new("cmd-shift-t", workspace::NewAccountTab, None),
+        KeyBinding::new("cmd-alt-t", workspace::NewShellTab, None),
         KeyBinding::new("cmd-w", workspace::CloseTab, None),
         KeyBinding::new("cmd-d", workspace::SplitRight, None),
         KeyBinding::new("cmd-shift-d", workspace::SplitDown, None),
@@ -165,6 +166,7 @@ pub fn run() {
                     name: "File".into(),
                     items: vec![
                         MenuItem::action("New Claude Tab", workspace::NewClaudeTab),
+                        MenuItem::action("New Claude Tab, Other Account", workspace::NewAccountTab),
                         MenuItem::action("New Shell Tab", workspace::NewShellTab),
                         MenuItem::separator(),
                         MenuItem::action("Close Tab", workspace::CloseTab),

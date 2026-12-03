@@ -1178,7 +1178,7 @@ mod tests {
 
         // With a daemon that keeps no groups, a plain shell has nothing to
         // offer, and the list has no labels.
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.simulate_keystrokes("cmd-alt-t");
         wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
         workspace.update(cx, |workspace, _| workspace.groups = None);
         cx.update(|window, _| window.refresh());
@@ -1489,7 +1489,7 @@ mod tests {
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
         for count in [2, 3] {
-            cx.simulate_keystrokes("cmd-shift-t");
+            cx.simulate_keystrokes("cmd-alt-t");
             wait_until(&workspace, cx, |workspace, _| {
                 workspace.sessions.len() == count
             });
@@ -1688,7 +1688,7 @@ mod tests {
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
         // Three tabs; the first and the third share the screen.
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.simulate_keystrokes("cmd-alt-t");
         wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
         cx.simulate_keystrokes("cmd-1 cmd-d");
         wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 3);

@@ -74,6 +74,7 @@ fn create(connection: &mut Connection, kind: SessionKind) -> SessionId {
             cwd: None,
             cols: 80,
             rows: 24,
+            account: None,
         })
         .unwrap();
     recv_until(connection, |message| match message {
@@ -1504,5 +1505,70 @@ fn the_groups_are_kept_across_clients_and_daemons() {
     let left = get(&mut connect(&config));
     assert!(left.pinned.is_empty());
     assert_eq!(left.projects[0].sessions, [filed]);
+    daemon.shutdown();
+}
+
+#[test]
+fn a_tab_keeps_its_account_after_the_daemon_is_gone() {
+    let config = config("accounts");
+    let settings = serde_json::json!({
+        "terminal": { "shell": { "program": "/bin/sh" } },
+        "new_tab": {
+            "cwd": config.state_dir,
+            "command": "echo usual:",
+            "status_hooks": false,
+            "accounts": [{ "name": "work", "command": "echo work:" }],
+        },
+    });
+    std::fs::write(&config.settings_path, settings.to_string()).unwrap();
+    let daemon = Daemon::start(config.clone()).unwrap();
+    let mut connection = connect(&config);
+    connection.send(&ClientMessage::GetVersion).unwrap();
+    let version = recv_until(&mut connection, |message| match message {
+        ServerMessage::Version(version) => Some(version),
+        _ => None,
+    });
+    assert!(version >= ruche::protocol::ACCOUNTS_VERSION);
+
+    connection
+        .send(&ClientMessage::Create {
+            kind: SessionKind::Claude,
+            cwd: None,
+            cols: 80,
+            rows: 24,
+            account: Some("work".to_string()),
+        })
+        .unwrap();
+    let id = recv_until(&mut connection, |message| match message {
+        ServerMessage::Created { id } => Some(id),
+        _ => None,
+    });
+    snapshot_containing(&mut connection, id, "work:");
+    fire_hook(&config, id, "SessionStart", r#"{"session_id":"conv-w"}"#);
+    let saved = || std::fs::read_to_string(config.sessions_path()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !saved().contains("conv-w") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(saved().contains(r#""account": "work""#), "{}", saved());
+    daemon.shutdown();
+
+    // The next daemon picks the conversation up with the same account.
+    let daemon = Daemon::start(config.clone()).unwrap();
+    let mut connection = connect(&config);
+    snapshot_containing(&mut connection, id, "work: --resume conv-w");
+    daemon.shutdown();
+
+    // Without the account, the tab says so and loses nothing.
+    let without = serde_json::json!({
+        "terminal": { "shell": { "program": "/bin/sh" } },
+        "new_tab": { "cwd": config.state_dir, "command": "echo usual:", "status_hooks": false },
+    });
+    std::fs::write(&config.settings_path, without.to_string()).unwrap();
+    let daemon = Daemon::start(config.clone()).unwrap();
+    let mut connection = connect(&config);
+    let frame = snapshot_containing(&mut connection, id, "no account");
+    assert!(!frame_text(&frame).contains("usual:"));
+    assert!(saved().contains("conv-w") && saved().contains(r#""account": "work""#));
     daemon.shutdown();
 }

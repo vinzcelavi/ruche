@@ -38,6 +38,9 @@ pub struct SavedSession {
     /// Claude Code's own session id, to resume the conversation.
     #[serde(default)]
     pub claude_session_id: Option<String>,
+    /// The Claude Code account the tab was opened with, if not the usual one.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 impl Default for SavedState {
@@ -130,6 +133,7 @@ mod tests {
                     cwd: "/Users/someone/code".to_string(),
                     name: Some("notes".to_string()),
                     claude_session_id: Some("abc-123".to_string()),
+                    account: Some("work".to_string()),
                 },
                 SavedSession {
                     id: 2,
@@ -137,6 +141,7 @@ mod tests {
                     cwd: "/tmp".to_string(),
                     name: None,
                     claude_session_id: None,
+                    account: None,
                 },
             ],
             Some(SavedLayout {
@@ -180,6 +185,7 @@ mod tests {
         .unwrap();
         let state = SavedState::load(&path).unwrap();
         assert_eq!(state.sessions[0].name, None);
+        assert_eq!(state.sessions[0].account, None);
         assert_eq!(state.layout, None);
         assert_eq!(state.groups, Groups::default());
         std::fs::remove_dir_all(&dir).unwrap();

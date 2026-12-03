@@ -21,7 +21,7 @@
     "option_as_meta": false
   },
   // cmd-t: run `command` in a login shell started in `cwd`; the shell stays
-  // when the command exits. cmd-shift-t opens the shell alone.
+  // when the command exits. cmd-alt-t opens the shell alone.
   "new_tab": {
     "cwd": "~/code",
     "command": "claude",
@@ -29,7 +29,13 @@
     // tab can show whether Claude is working, waiting for you or done. Your
     // own ~/.claude/settings.json is never touched. Turn this off if the
     // command is not Claude Code.
-    "status_hooks": true
+    "status_hooks": true,
+    // Other accounts of Claude Code, each with the command that starts it (a
+    // function or an alias of your shell will do). cmd-shift-t opens the first
+    // one, in the first of its `folders`; the + of a project in one of them
+    // opens it too.
+    // { "name": "work", "command": "claude-work", "folders": ["~/work"] }
+    "accounts": []
   },
   // The whole window, terminals included. What is left out is up to the theme.
   "window": {

@@ -48,6 +48,45 @@ pub struct NewTab {
     /// Whether the command is given Ruche's hooks with `--settings <file>`,
     /// which is what feeds the tab's status.
     pub status_hooks: bool,
+    /// Other ways to start Claude Code. The first has a shortcut.
+    pub accounts: Vec<Account>,
+}
+
+/// Another account of Claude Code, started by a command of its own.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Account {
+    pub name: String,
+    pub command: String,
+    /// The projects in these folders open with this account, and its shortcut
+    /// opens in the first.
+    #[serde(default)]
+    pub folders: Vec<String>,
+}
+
+impl NewTab {
+    /// The account of a project: that of the closest folder around it, or
+    /// `None` for the usual command.
+    pub fn account_for(&self, project: &Path) -> Option<&Account> {
+        self.accounts
+            .iter()
+            .flat_map(|account| account.folders.iter().map(move |folder| (folder, account)))
+            .filter(|(folder, _)| project.starts_with(folder))
+            .max_by_key(|(folder, _)| Path::new(folder).components().count())
+            .map(|(_, account)| account)
+    }
+
+    /// The command that starts Claude Code with an account, the usual one
+    /// without.
+    pub fn command_of(&self, account: Option<&str>) -> Option<&str> {
+        match account {
+            None => Some(&self.command),
+            Some(name) => self
+                .accounts
+                .iter()
+                .find(|account| account.name == name)
+                .map(|account| account.command.as_str()),
+        }
+    }
 }
 
 /// The least opaque a window can be.
@@ -149,6 +188,14 @@ impl Settings {
             .opacity
             .map(|opacity| opacity.clamp(MIN_OPACITY, 1.0));
         settings.new_tab.cwd = expand_tilde(&settings.new_tab.cwd, home);
+        for folder in settings
+            .new_tab
+            .accounts
+            .iter_mut()
+            .flat_map(|account| &mut account.folders)
+        {
+            *folder = expand_tilde(folder, home);
+        }
         settings.terminal.shell.program = expand_tilde(&settings.terminal.shell.program, home);
         (settings, error)
     }
@@ -372,6 +419,32 @@ mod tests {
         // The theme's business.
         assert_eq!(settings.window.opacity, None);
         assert_eq!(settings.window.blur, None);
+    }
+
+    #[test]
+    fn a_project_gets_the_account_of_the_closest_folder() {
+        let user = r#"{ "new_tab": { "accounts": [
+            { "name": "work", "command": "claude-work", "folders": ["~/work", "/srv"] },
+            { "name": "client", "command": "claude-client", "folders": ["~/work/client"] },
+            { "name": "spare", "command": "claude-spare" },
+        ] } }"#;
+        let (settings, error) = Settings::from_user_json(Some(user), &home());
+        assert_eq!(error, None);
+        let new_tab = settings.new_tab;
+        let account = |project: &str| {
+            new_tab
+                .account_for(Path::new(project))
+                .map(|account| account.name.as_str())
+        };
+        assert_eq!(account("/Users/someone/work"), Some("work"));
+        assert_eq!(account("/Users/someone/work/app"), Some("work"));
+        assert_eq!(account("/Users/someone/work/client/site"), Some("client"));
+        assert_eq!(account("/Users/someone/workshop"), None);
+        assert_eq!(account("/Users/someone/code/ruche"), None);
+        assert_eq!(new_tab.command_of(None), Some("claude"));
+        assert_eq!(new_tab.command_of(Some("client")), Some("claude-client"));
+        assert_eq!(new_tab.command_of(Some("gone")), None);
+        assert_eq!(Settings::default().new_tab.accounts, []);
     }
 
     #[test]

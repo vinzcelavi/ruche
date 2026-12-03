@@ -23,8 +23,8 @@ use crate::groups::Groups;
 use crate::layout::SavedLayout;
 use crate::paths;
 use crate::protocol::{
-    ClaudeState, ClientMessage, HookEvent, ServerMessage, SessionId, SessionInfo, SessionKind,
-    read_frame, write_frame,
+    self, ClaudeState, ClientMessage, HookEvent, ServerMessage, SessionId, SessionInfo,
+    SessionKind, read_frame, write_frame,
 };
 use crate::settings::{Settings, expand_tilde};
 
@@ -107,6 +107,7 @@ impl State {
                 cwd: state.cwd.display().to_string(),
                 name: state.name.clone(),
                 claude_session_id: state.claude_session_id.clone(),
+                account: state.account.clone(),
             }
         });
         let groups = self.groups.clone().retain(|id| self.session(id).is_some());
@@ -443,8 +444,9 @@ impl Inner {
                 cwd,
                 cols,
                 rows,
+                account,
             } => {
-                let id = self.create(kind, cwd, cols, rows)?;
+                let id = self.create(kind, cwd, account, cols, rows)?;
                 let _ = sender.send(ServerMessage::Created { id });
             }
             ClientMessage::Attach { id } => session(id)?.attach(client, sender.clone()),
@@ -555,6 +557,9 @@ impl Inner {
                 };
                 let _ = sender.send(ServerMessage::PromptHistory { id, prompts });
             }
+            ClientMessage::GetVersion => {
+                let _ = sender.send(ServerMessage::Version(protocol::VERSION));
+            }
             ClientMessage::Shutdown => {
                 log("a client asked to stop everything");
                 self.stop();
@@ -607,6 +612,7 @@ impl Inner {
         self: &Arc<Self>,
         kind: SessionKind,
         cwd: Option<String>,
+        account: Option<String>,
         cols: u16,
         rows: u16,
     ) -> Result<SessionId, String> {
@@ -618,7 +624,16 @@ impl Inner {
         let mut state = self.state.lock().unwrap();
         state.next_session_id += 1;
         let id = state.next_session_id;
-        let session = self.spawn_session(id, kind, cwd, cols, rows, None)?;
+        let session = self.spawn_session(
+            id,
+            kind,
+            cwd,
+            (cols, rows),
+            Conversation {
+                account,
+                resume: None,
+            },
+        )?;
         state.sessions.push(Arc::new(session));
         self.announce(&mut state);
         Ok(id)
@@ -651,8 +666,11 @@ impl Inner {
             state.next_session_id = state.next_session_id.max(saved.id);
             // A directory that is gone falls back to the default one.
             let cwd = Some(PathBuf::from(&saved.cwd)).filter(|cwd| cwd.is_dir());
-            let spawned =
-                self.spawn_session(saved.id, saved.kind, cwd, 80, 24, saved.claude_session_id);
+            let conversation = Conversation {
+                account: saved.account,
+                resume: saved.claude_session_id,
+            };
+            let spawned = self.spawn_session(saved.id, saved.kind, cwd, (80, 24), conversation);
             match spawned {
                 Ok(session) => {
                     session.state().name = saved.name;
@@ -677,7 +695,7 @@ impl Inner {
             .position(|session| session.id() == id)
             .ok_or_else(|| format!("no such session: {id}"))?;
         let old = state.sessions[index].clone();
-        let (name, size, cwd, resume) = {
+        let (name, size, cwd, conversation) = {
             let old_state = old.state();
             if old_state.exited.is_none() {
                 return Err(format!("session {id} is still running"));
@@ -686,16 +704,18 @@ impl Inner {
                 old_state.name.clone(),
                 old_state.size,
                 old_state.cwd.clone(),
-                old_state.claude_session_id.clone(),
+                Conversation {
+                    account: old_state.account.clone(),
+                    resume: old_state.claude_session_id.clone(),
+                },
             )
         };
         let session = self.spawn_session(
             id,
             old.kind(),
             Some(cwd),
-            size.num_cols,
-            size.num_lines,
-            resume,
+            (size.num_cols, size.num_lines),
+            conversation,
         )?;
         session.state().name = name;
         state.sessions[index] = Arc::new(session);
@@ -704,16 +724,14 @@ impl Inner {
     }
 
     /// Starts a session's process from the current settings. `cwd` defaults
-    /// to `new_tab.cwd`. `resume` is the Claude conversation a Claude tab
-    /// picks up again.
+    /// to `new_tab.cwd`.
     fn spawn_session(
         self: &Arc<Self>,
         id: SessionId,
         kind: SessionKind,
         cwd: Option<PathBuf>,
-        cols: u16,
-        rows: u16,
-        resume: Option<String>,
+        (cols, rows): (u16, u16),
+        conversation: Conversation,
     ) -> Result<Session, String> {
         let settings = Settings::load_from(&self.config.settings_path);
         let cwd = cwd.unwrap_or_else(|| PathBuf::from(&settings.new_tab.cwd));
@@ -721,7 +739,7 @@ impl Inner {
             .claude_settings
             .as_deref()
             .filter(|_| settings.new_tab.status_hooks);
-        let (program, args) = command_line(&settings, kind, resume.as_deref(), hooks);
+        let (program, args) = command_line(&settings, kind, &conversation, hooks);
         let options = SessionOptions {
             program,
             args,
@@ -748,7 +766,11 @@ impl Inner {
             }
         })
         .map_err(|error| format!("cannot start the session: {error}"))?;
-        session.state().claude_session_id = resume;
+        {
+            let mut state = session.state();
+            state.claude_session_id = conversation.resume;
+            state.account = conversation.account;
+        }
         log(format!(
             "session {id} started ({kind:?}, pid {}, {})",
             session.pid(),
@@ -781,28 +803,50 @@ impl Inner {
     }
 }
 
+/// What a Claude tab talks to.
+#[derive(Debug, Clone, Default)]
+struct Conversation {
+    /// One of the `new_tab.accounts`, or the usual command.
+    account: Option<String>,
+    /// The conversation to pick up again.
+    resume: Option<String>,
+}
+
 /// The program and arguments of a new session: a login interactive shell,
-/// which for a Claude session first runs the `new_tab.command` and stays once
-/// it exits. The command resumes the conversation `resume` when there is
-/// one, and is given Ruche's `hooks` settings file when there is one.
+/// which for a Claude session first runs its account's command and stays once
+/// it exits. The command resumes the conversation when there is one, and is
+/// given Ruche's `hooks` settings file when there is one. When the account is
+/// no longer in the settings, the tab says so rather than start another one: it
+/// keeps its conversation for when the account is back.
 fn command_line(
     settings: &Settings,
     kind: SessionKind,
-    resume: Option<&str>,
+    conversation: &Conversation,
     hooks: Option<&Path>,
 ) -> (String, Vec<String>) {
     let shell = &settings.terminal.shell.program;
     let mut args = vec!["-l".to_string(), "-i".to_string()];
     if kind == SessionKind::Claude {
-        let mut command = settings.new_tab.command.clone();
-        if let Some(conversation) = resume {
-            command.push_str(" --resume ");
-            command.push_str(&shell_quote(conversation));
-        }
-        if let Some(hooks) = hooks {
-            command.push_str(" --settings ");
-            command.push_str(&shell_quote(&hooks.display().to_string()));
-        }
+        let command = match settings.new_tab.command_of(conversation.account.as_deref()) {
+            Some(command) => {
+                let mut command = command.to_string();
+                if let Some(resume) = &conversation.resume {
+                    command.push_str(" --resume ");
+                    command.push_str(&shell_quote(resume));
+                }
+                if let Some(hooks) = hooks {
+                    command.push_str(" --settings ");
+                    command.push_str(&shell_quote(&hooks.display().to_string()));
+                }
+                command
+            }
+            None => {
+                let account = conversation.account.as_deref().unwrap_or_default();
+                let message =
+                    format!("Ruche: the settings have no account “{account}” (new_tab.accounts)");
+                format!("echo {}", shell_quote(&message))
+            }
+        };
         args.push("-c".to_string());
         args.push(format!("{command}; exec {} -l -i", shell_quote(shell)));
     }
@@ -847,26 +891,53 @@ mod tests {
         let mut settings = Settings::default();
         settings.terminal.shell.program = "/bin/zsh".to_string();
         settings.new_tab.command = "claude".to_string();
+        settings.new_tab.accounts = vec![crate::settings::Account {
+            name: "work".to_string(),
+            command: "claude-work".to_string(),
+            folders: Vec::new(),
+        }];
+        let line = |kind, account: Option<&str>, resume: Option<&str>, hooks| {
+            let conversation = Conversation {
+                account: account.map(str::to_string),
+                resume: resume.map(str::to_string),
+            };
+            command_line(&settings, kind, &conversation, hooks)
+        };
         assert_eq!(
-            command_line(&settings, SessionKind::Shell, Some("ignored"), None),
+            line(SessionKind::Shell, None, Some("ignored"), None),
             (
                 "/bin/zsh".to_string(),
                 vec!["-l".to_string(), "-i".to_string()]
             )
         );
-        let (program, args) = command_line(&settings, SessionKind::Claude, None, None);
+        let (program, args) = line(SessionKind::Claude, None, None, None);
         assert_eq!(program, "/bin/zsh");
         assert_eq!(args, ["-l", "-i", "-c", "claude; exec '/bin/zsh' -l -i"]);
-        let (_, args) = command_line(&settings, SessionKind::Claude, Some("abc-123"), None);
+        let (_, args) = line(SessionKind::Claude, None, Some("abc-123"), None);
         assert_eq!(args[3], "claude --resume 'abc-123'; exec '/bin/zsh' -l -i");
         let hooks = Path::new("/state dir/claude-settings.json");
-        let (_, args) = command_line(&settings, SessionKind::Claude, Some("abc-123"), Some(hooks));
+        let (_, args) = line(
+            SessionKind::Claude,
+            Some("work"),
+            Some("abc-123"),
+            Some(hooks),
+        );
         assert_eq!(
             args[3],
-            "claude --resume 'abc-123' --settings '/state dir/claude-settings.json'; exec '/bin/zsh' -l -i"
+            "claude-work --resume 'abc-123' --settings '/state dir/claude-settings.json'; exec '/bin/zsh' -l -i"
         );
+        // An account that is gone is not replaced by another.
+        let (_, args) = line(
+            SessionKind::Claude,
+            Some("gone"),
+            Some("abc-123"),
+            Some(hooks),
+        );
+        assert!(args[3].starts_with("echo 'Ruche: "), "{}", args[3]);
+        assert!(args[3].ends_with("; exec '/bin/zsh' -l -i"));
+        assert!(!args[3].contains("claude"), "{}", args[3]);
         // A plain shell gets neither.
-        let (_, args) = command_line(&settings, SessionKind::Shell, None, Some(hooks));
+        let (_, args) = line(SessionKind::Shell, None, None, Some(hooks));
         assert_eq!(args, ["-l", "-i"]);
     }
 }

@@ -300,7 +300,7 @@ mod tests {
         let (daemon, config) = start_daemon("hide-sidebar");
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.simulate_keystrokes("cmd-alt-t");
         wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
         let saved = || std::fs::read_to_string(&config.settings_path).unwrap();
         let before = saved();

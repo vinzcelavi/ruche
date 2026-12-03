@@ -13,6 +13,13 @@ use crate::layout::SavedLayout;
 
 pub type SessionId = u64;
 
+/// What this build's daemon can do, for `ServerMessage::Version`. Bumped when
+/// the app comes to need something an older daemon does not know.
+pub const VERSION: u32 = 1;
+
+/// The first version that opens tabs with an account.
+pub const ACCOUNTS_VERSION: u32 = 1;
+
 /// Upper bound on a frame's payload, to reject garbage lengths early.
 const MAX_FRAME_LEN: u32 = 64 * 1024 * 1024;
 
@@ -35,6 +42,10 @@ pub enum ClientMessage {
         cwd: Option<String>,
         cols: u16,
         rows: u16,
+        /// For a Claude session, which of the `new_tab.accounts` setting to
+        /// start it with. Last, and ignored by an older daemon: ask for its
+        /// `Version` first.
+        account: Option<String>,
     },
     /// Answered with a `Snapshot`, then `Update`s until `Detach`.
     Attach {
@@ -128,6 +139,8 @@ pub enum ClientMessage {
     GetPromptHistory {
         id: SessionId,
     },
+    /// Asks for `ServerMessage::Version`.
+    GetVersion,
 }
 
 /// What Claude is doing in a tab, as told by its hooks.
@@ -223,6 +236,8 @@ pub enum ServerMessage {
         id: SessionId,
         prompts: Vec<String>,
     },
+    /// The daemon's `VERSION`. One too old to have any hangs up instead.
+    Version(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,6 +455,7 @@ mod tests {
                 cwd: Some("/tmp".to_string()),
                 cols: 80,
                 rows: 24,
+                account: Some("work".to_string()),
             },
             ClientMessage::Attach { id: 7 },
             ClientMessage::Detach { id: 7 },
@@ -488,6 +504,7 @@ mod tests {
             },
             ClientMessage::SetGroups { groups: groups() },
             ClientMessage::GetPromptHistory { id: 7 },
+            ClientMessage::GetVersion,
         ];
         let server = vec![
             ServerMessage::Sessions(vec![SessionInfo {
@@ -529,6 +546,7 @@ mod tests {
                 id: 2,
                 prompts: vec!["fix the \"flaky\" test\nplease".to_string()],
             },
+            ServerMessage::Version(VERSION),
         ];
 
         let mut wire = Vec::new();

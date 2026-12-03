@@ -106,6 +106,23 @@ pub fn prompt_history(config: &DaemonConfig, id: SessionId) -> Result<Vec<String
     }
 }
 
+/// What the daemon can do: its `protocol::VERSION`, 0 for one from before there
+/// was any. Blocks until the daemon answers.
+pub fn version(config: &DaemonConfig) -> u32 {
+    let answer = ask(
+        config,
+        &ClientMessage::GetVersion,
+        |message| match message {
+            ServerMessage::Version(version) => Some(version),
+            _ => None,
+        },
+    );
+    match answer {
+        Ok(Some(Ok(version))) => version,
+        _ => 0,
+    }
+}
+
 /// What a tab shows at the moment, on screen or not. Blocks until the daemon
 /// answers.
 pub fn screen(config: &DaemonConfig, id: SessionId) -> Option<Screen> {
@@ -146,10 +163,13 @@ mod tests {
         // Reads the request, does not understand it, leaves.
         let listener = UnixListener::bind(config.socket_path()).unwrap();
         let daemon = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; 64]);
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 64]);
+            }
         });
         assert_eq!(prompt_history(&config, 1), Err(OLD_DAEMON.to_string()));
+        assert_eq!(version(&config), 0);
         daemon.join().unwrap();
         // Nobody there at all.
         let error = prompt_history(&config, 1).unwrap_err();

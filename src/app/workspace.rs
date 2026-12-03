@@ -28,7 +28,8 @@ use crate::daemon::DaemonConfig;
 use crate::groups::{Groups, Section};
 use crate::layout::{Axis, Direction, Layout, Rect, SavedLayout};
 use crate::protocol::{
-    ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo, SessionKind,
+    ACCOUNTS_VERSION, ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo,
+    SessionKind,
 };
 use crate::settings::Settings;
 use crate::surfaces::opaque_panel;
@@ -44,6 +45,7 @@ actions!(
         ZoomOut,
         ZoomReset,
         NewClaudeTab,
+        NewAccountTab,
         NewShellTab,
         CloseTab,
         SplitRight,
@@ -391,8 +393,8 @@ impl Workspace {
                 self.notify_waiting(id, message, window);
             }
             ServerMessage::Exited { .. } | ServerMessage::Status { .. } => {}
-            // Asked for on a connection of its own (`link::prompt_history`).
-            ServerMessage::PromptHistory { .. } => {}
+            // Asked for on connections of their own (see `link`).
+            ServerMessage::PromptHistory { .. } | ServerMessage::Version(_) => {}
             ServerMessage::Error { message } => eprintln!("ruche: daemon: {message}"),
         }
     }
@@ -491,7 +493,7 @@ impl Workspace {
             self.activate(neighbor, window, cx);
         } else if !self.asked_for_first_session {
             self.asked_for_first_session = true;
-            self.create(SessionKind::Claude, None, 80, 24, cx);
+            self.create(SessionKind::Claude, None, None, (80, 24), cx);
         }
     }
 
@@ -1057,11 +1059,89 @@ impl Workspace {
     /// Asks the daemon for a new session, at the size of the focused pane.
     /// It is shown once the daemon confirms it.
     pub(super) fn new_session(&mut self, kind: SessionKind, cx: &mut Context<Self>) {
-        let (cols, rows) = self.new_session_size(cx);
-        self.create(kind, None, cols, rows, cx);
+        let size = self.new_session_size(cx);
+        self.create(kind, None, None, size, cx);
     }
 
-    /// Opens a Claude tab in a project: Claude starts in its folder.
+    /// `cmd-shift-t`: opens Claude with the other account of the settings, in
+    /// that account's folder.
+    fn new_account_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.settings.new_tab.accounts.first() else {
+            // Nothing to choose: the answer does not matter.
+            drop(window.prompt(
+                PromptLevel::Info,
+                "There is no other account",
+                Some("Add one to `new_tab.accounts` in settings.json."),
+                &["OK"],
+                cx,
+            ));
+            return;
+        };
+        self.new_session_as(account.name.clone(), None, window, cx);
+    }
+
+    /// Opens Claude with an account, in a project if any. Asks first whether
+    /// the daemon knows accounts: an older one would open the usual one
+    /// without a word.
+    fn new_session_as(
+        &mut self,
+        account: String,
+        project: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = self.daemon.clone();
+        let version = cx
+            .background_executor()
+            .spawn(async move { link::version(&config) });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let version = version.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                if version >= ACCOUNTS_VERSION {
+                    let size = workspace.new_session_size(cx);
+                    let account = Some(account);
+                    workspace.create(SessionKind::Claude, project, account, size, cx);
+                } else {
+                    workspace.offer_usual_account(&account, project, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The daemon is too old for accounts: says what to do, and offers the one
+    /// it can open.
+    fn offer_usual_account(
+        &mut self,
+        account: &str,
+        project: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("“{account}” needs a newer daemon"),
+            Some(
+                "The one running was started by an older build and only opens the usual \
+                 account. Use “Quit and Stop All Sessions” in the Ruche menu once, then open \
+                 Ruche again.",
+            ),
+            &["Cancel", "Open the Usual Account"],
+            cx,
+        );
+        cx.spawn(async move |workspace, cx| {
+            if answer.await == Ok(1) {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    let size = workspace.new_session_size(cx);
+                    workspace.create(SessionKind::Claude, project, None, size, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Opens a Claude tab in a project: Claude starts in its folder, with the
+    /// account the settings give that folder.
     pub(super) fn new_session_in(
         &mut self,
         project: String,
@@ -1079,8 +1159,13 @@ impl Workspace {
             ));
             return;
         }
-        let (cols, rows) = self.new_session_size(cx);
-        self.create(SessionKind::Claude, Some(project), cols, rows, cx);
+        match self.settings.new_tab.account_for(Path::new(&project)) {
+            Some(account) => self.new_session_as(account.name.clone(), Some(project), window, cx),
+            None => {
+                let size = self.new_session_size(cx);
+                self.create(SessionKind::Claude, Some(project), None, size, cx);
+            }
+        }
     }
 
     fn new_session_size(&self, cx: &gpui::App) -> (u16, u16) {
@@ -1093,17 +1178,27 @@ impl Workspace {
         &mut self,
         kind: SessionKind,
         project: Option<String>,
-        cols: u16,
-        rows: u16,
+        account: Option<String>,
+        (cols, rows): (u16, u16),
         cx: &mut Context<Self>,
     ) {
         self.pending_creates.push_back(project.clone());
+        // Out of any project, an account opens in its own folder.
+        let cwd = project.or_else(|| {
+            let accounts = &self.settings.new_tab.accounts;
+            let account = accounts
+                .iter()
+                .find(|other| Some(&other.name) == account.as_ref())?;
+            let folder = account.folders.first()?;
+            Path::new(folder).is_dir().then(|| folder.clone())
+        });
         self.send(
             ClientMessage::Create {
                 kind,
-                cwd: project,
+                cwd,
                 cols,
                 rows,
+                account,
             },
             cx,
         );
@@ -1162,7 +1257,7 @@ impl Workspace {
             Link::Connected(_) => Some(
                 status
                     .child("No open tab")
-                    .child("cmd-t opens Claude, cmd-shift-t a shell"),
+                    .child("cmd-t opens Claude, cmd-alt-t a shell"),
             ),
             Link::Connecting => Some(status.child("Connecting to the daemon…")),
             Link::Failed(reason) => {
@@ -1373,6 +1468,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &NewClaudeTab, _, cx| {
                 workspace.new_session(SessionKind::Claude, cx);
             }))
+            .on_action(cx.listener(|workspace, _: &NewAccountTab, window, cx| {
+                workspace.new_account_session(window, cx);
+            }))
             .on_action(cx.listener(|workspace, _: &NewShellTab, _, cx| {
                 workspace.new_session(SessionKind::Shell, cx);
             }))
@@ -1581,7 +1679,7 @@ mod tests {
             screen_text(workspace, cx).contains("stay-42")
         });
 
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.simulate_keystrokes("cmd-alt-t");
         wait_until(&workspace, cx, |workspace, cx| {
             workspace.sessions.len() == 3
                 && workspace.active_session(cx) == Some(workspace.sessions[2].id)
@@ -1594,13 +1692,75 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tabs_open_with_the_account_of_the_shortcut_or_of_the_folder(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("accounts");
+        let [work, home] = ["work/app", "home"].map(|name| config.state_dir.join(name));
+        for folder in [&work, &home] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let set_accounts = |accounts: serde_json::Value| {
+            crate::settings::save_setting(&config.settings_path, "new_tab", "accounts", &accounts)
+                .unwrap();
+        };
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+
+        // Without any, the shortcut tells where to add one.
+        cx.simulate_keystrokes("cmd-shift-t");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Ok");
+        set_accounts(serde_json::json!([{
+            "name": "work",
+            "command": "echo hello from work",
+            "folders": [config.state_dir.join("work")],
+        }]));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.reload_settings(window, cx);
+        });
+        let shows = |count: usize, text: &'static str, cx: &mut gpui::VisualTestContext| {
+            wait_until(&workspace, cx, move |workspace, cx| {
+                workspace.sessions.len() == count && screen_text(workspace, cx).contains(text)
+            });
+        };
+        cx.simulate_keystrokes("cmd-shift-t");
+        shows(2, "hello from work", cx);
+        // In the account's folder, but in no project.
+        workspace.read_with(cx, |workspace, _| {
+            let session = &workspace.sessions[1];
+            assert!(session.cwd.ends_with("/work"), "{}", session.cwd);
+            let groups = workspace.groups.as_ref().unwrap();
+            assert_eq!(groups.section(session.id), Section::Loose);
+        });
+        cx.simulate_keystrokes("cmd-t");
+        shows(3, "fake claude", cx);
+        // A project's plus goes by its folder.
+        for (count, folder, text) in [(4, &work, "hello from work"), (5, &home, "fake claude")] {
+            let folder = folder.display().to_string();
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.edit_groups(|groups| groups.add_project(folder.clone()), cx);
+                workspace.new_session_in(folder, window, cx);
+            });
+            shows(count, text, cx);
+        }
+
+        // An older daemon would open the usual account without a word.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.offer_usual_account("work", None, window, cx);
+        });
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Open the Usual Account");
+        shows(6, "fake claude", cx);
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
     fn tab_shortcuts_switch_tabs(cx: &mut TestAppContext) {
         let (daemon, config) = start_daemon("switch");
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.simulate_keystrokes("cmd-alt-t");
         wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.simulate_keystrokes("cmd-alt-t");
         wait_until(&workspace, cx, |workspace, cx| {
             workspace.sessions.len() == 3
                 && workspace.active_session(cx) == Some(workspace.sessions[2].id)
@@ -1701,7 +1861,7 @@ mod tests {
         let (daemon, config) = start_daemon("close-tab");
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.simulate_keystrokes("cmd-alt-t");
         wait_until(&workspace, cx, |workspace, cx| {
             workspace.sessions.len() == 2
                 && workspace.active_session(cx) == Some(workspace.sessions[1].id)
@@ -1755,7 +1915,7 @@ mod tests {
         });
         assert!(!cx.has_pending_prompt());
         // Shortcuts still work with nothing on screen.
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.simulate_keystrokes("cmd-alt-t");
         wait_until(&workspace, cx, |workspace, _| {
             workspace.sessions.len() == 1 && workspace.focused_terminal().is_some()
         });
@@ -1915,7 +2075,7 @@ mod tests {
         let (daemon, config) = start_daemon("notify");
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.simulate_keystrokes("cmd-alt-t");
         wait_until(&workspace, cx, |workspace, cx| {
             workspace.sessions.len() == 2
                 && workspace.active_session(cx) == Some(workspace.sessions[1].id)
@@ -2209,7 +2369,7 @@ mod tests {
         let (layout, focused) = {
             let (workspace, cx) = open_workspace(&config, cx);
             wait_for_first_session(&workspace, cx);
-            cx.simulate_keystrokes("cmd-shift-t");
+            cx.simulate_keystrokes("cmd-alt-t");
             wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
             cx.simulate_keystrokes("cmd-d");
             wait_until(&workspace, cx, |workspace, _| workspace.panes.len() == 2);
