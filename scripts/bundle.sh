@@ -13,7 +13,10 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 
 # Assembled in place: files of a previous build are overwritten.
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp -f target/release/ruche "$app/Contents/MacOS/ruche"
+# Except the binary: Ruche may be running from it, and macOS kills a process
+# whose signed file changes under it. Removed first, it stays whole for it.
+rm -f "$app/Contents/MacOS/ruche"
+cp target/release/ruche "$app/Contents/MacOS/ruche"
 
 # The icon, in every size macOS asks for, from the one source image.
 iconset=target/release/Ruche.iconset
