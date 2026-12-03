@@ -4,12 +4,12 @@
 use std::time::Duration;
 
 use gpui::{
-    ClipboardItem, Context, Corner, Deferred, DispatchPhase, LineFragment, MouseExitEvent, Pixels,
-    Point, ScrollHandle, SharedString, Task, Window, anchored, canvas, deferred, div, point,
-    prelude::*, px,
+    ClipboardItem, Context, Corner, Deferred, DispatchPhase, Font, LineFragment, MouseExitEvent,
+    Pixels, Point, ScrollHandle, SharedString, Task, Window, anchored, canvas, deferred, div,
+    point, prelude::*, px,
 };
 
-use super::terminal_view::TerminalView;
+use super::terminal_view::{LINE_HEIGHT, TerminalView};
 use crate::selection::CellPoint;
 use crate::theme::Theme;
 
@@ -83,9 +83,14 @@ fn preview(prompt: &str) -> String {
 
 /// `text` on two lines of `width` at most, with an ellipsis where it is cut.
 /// GPUI's own, on several lines, does not count the room lost at their ends.
-fn two_lines(text: String, width: Pixels, text_size: Pixels, window: &Window) -> Vec<SharedString> {
-    let font = window.text_style().font();
-    let mut wrapper = window.text_system().line_wrapper(font, text_size);
+fn two_lines(
+    text: String,
+    width: Pixels,
+    font: Font,
+    font_size: Pixels,
+    window: &Window,
+) -> Vec<SharedString> {
+    let mut wrapper = window.text_system().line_wrapper(font, font_size);
     let end = wrapper
         .wrap_line(&[LineFragment::text(&text)], width)
         .next()
@@ -239,13 +244,15 @@ impl PromptPopup {
         cx.notify();
     }
 
-    /// The popup, its bottom on the top of the word. `word_origin` tells
-    /// where a cell is in the window.
+    /// The popup, its bottom on the top of the word, in the terminal's font:
+    /// the prompts read as they were typed. `word_origin` tells where a cell is
+    /// in the window.
     pub(super) fn render(
         &self,
         word_origin: impl Fn(CellPoint) -> Option<Point<Pixels>>,
         theme: &Theme,
-        text_size: Pixels,
+        font: &Font,
+        font_size: Pixels,
         window: &Window,
         cx: &mut Context<TerminalView>,
     ) -> Option<Deferred> {
@@ -282,7 +289,13 @@ impl PromptPopup {
                             view.prompt_popup.copy(index, cx);
                         }))
                         .whitespace_nowrap()
-                        .children(two_lines(preview(prompt), text_width, text_size, window))
+                        .children(two_lines(
+                            preview(prompt),
+                            text_width,
+                            font.clone(),
+                            font_size,
+                            window,
+                        ))
                         .when(copied, |row| {
                             row.child(
                                 div()
@@ -317,7 +330,9 @@ impl PromptPopup {
             .bg(theme.elevated_surface)
             .shadow_lg()
             .text_color(theme.text)
-            .text_size(text_size)
+            .font_family(font.family.clone())
+            .text_size(font_size)
+            .line_height((font_size * LINE_HEIGHT).round())
             .children(rows);
         // Leaving the window is leaving the popup, or the word.
         let view = cx.entity();

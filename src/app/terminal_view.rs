@@ -17,7 +17,6 @@ use gpui::{
 
 use super::image_tags::{ImageTags, tags_in};
 use super::prompt_history::{PromptPopup, word_at};
-use super::sidebar::LABEL_SCALE;
 use crate::keys::{encode_keystroke, encode_paste};
 use crate::mouse::{Button, MouseAction, MouseModifiers, encode_mouse, reports_mouse};
 use crate::protocol::{ClientMessage, Cursor, CursorShape, Frame, Line, SessionId};
@@ -74,7 +73,7 @@ const PADDING: f32 = 8.0;
 
 /// Line height as a multiple of the font size: Zed's "comfortable" terminal
 /// default.
-const LINE_HEIGHT: f32 = 1.618;
+pub(super) const LINE_HEIGHT: f32 = 1.618;
 
 /// Thickness of the beam and underline cursors.
 const CURSOR_THICKNESS: f32 = 2.0;
@@ -117,8 +116,6 @@ pub struct TerminalView {
     theme: Theme,
     font: Font,
     font_size: Pixels,
-    /// Of the text of the popups.
-    label_size: Pixels,
     option_as_meta: bool,
     focus_handle: FocusHandle,
     /// Text being composed (dead key, input method), shown at the cursor
@@ -180,7 +177,6 @@ impl TerminalView {
             session,
             screen: Screen::default(),
             theme: theme.clone(),
-            label_size: px(settings.ui_font_size * LABEL_SCALE),
             font: font(SharedString::from(settings.buffer_font_family.clone())),
             font_size: px(settings.buffer_font_size),
             option_as_meta: settings.terminal.option_as_meta,
@@ -214,7 +210,6 @@ impl TerminalView {
     /// next paint, which also resizes the session if the cell size changed.
     pub fn apply_settings(&mut self, settings: &Settings, theme: &Theme, cx: &mut Context<Self>) {
         self.theme = theme.clone();
-        self.label_size = px(settings.ui_font_size * LABEL_SCALE);
         self.font = font(SharedString::from(settings.buffer_font_family.clone()));
         self.font_size = px(settings.buffer_font_size);
         self.option_as_meta = settings.terminal.option_as_meta;
@@ -897,9 +892,14 @@ impl Render for TerminalView {
                 bounds.origin.y + metrics.height * cell.row as f32,
             ))
         };
-        let prompts =
-            self.prompt_popup
-                .render(word_origin, &self.theme, self.label_size, window, cx);
+        let prompts = self.prompt_popup.render(
+            word_origin,
+            &self.theme,
+            &self.font,
+            self.font_size,
+            window,
+            cx,
+        );
         let grid_area = div()
             .id("terminal-grid")
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
