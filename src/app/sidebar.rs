@@ -221,14 +221,12 @@ fn fading_text(
 /// Claude's own orange, in every theme.
 const CLAUDE_COLOR: u32 = 0xd97757;
 
-/// The status color: Claude's pink while it works (the terminal's red, as
-/// Claude Code's own spinner shows in it), the warning color when it waits
-/// for the user, Claude's orange when it is done or has not started.
+/// The status color: the warning color when Claude waits for the user, its
+/// orange otherwise. The animation alone tells a Claude at work from a still one.
 fn status_color(theme: &Theme, state: Option<ClaudeState>) -> Rgba {
     match state {
-        Some(ClaudeState::Working) => theme.terminal.ansi[1],
         Some(ClaudeState::Waiting) => theme.warning,
-        Some(ClaudeState::Done) | None => rgb(CLAUDE_COLOR),
+        Some(ClaudeState::Working | ClaudeState::Done) | None => rgb(CLAUDE_COLOR),
     }
 }
 
@@ -1524,18 +1522,15 @@ mod tests {
     }
 
     #[test]
-    fn each_state_has_its_color() {
+    fn only_a_waiting_claude_changes_color() {
         let theme = Theme::builtin(Theme::DEFAULT).unwrap();
         let color = |state| status_color(&theme, state);
-        let working = color(Some(ClaudeState::Working));
-        let waiting = color(Some(ClaudeState::Waiting));
-        let still = color(Some(ClaudeState::Done));
-        assert_eq!(working, theme.terminal.ansi[1]);
-        assert_eq!(waiting, theme.warning);
-        assert_eq!(still, rgb(CLAUDE_COLOR));
-        assert_eq!(color(None), still);
-        // Three states the eye can tell apart.
-        assert!(working != waiting && waiting != still && still != working);
+        let orange = rgb(CLAUDE_COLOR);
+        assert_eq!(color(Some(ClaudeState::Working)), orange);
+        assert_eq!(color(Some(ClaudeState::Done)), orange);
+        assert_eq!(color(None), orange);
+        assert_eq!(color(Some(ClaudeState::Waiting)), theme.warning);
+        assert_ne!(theme.warning, orange);
     }
 
     fn info(kind: SessionKind, title: &str) -> SessionInfo {
