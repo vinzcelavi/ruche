@@ -1,5 +1,6 @@
 //! The GPUI app: one window with the tab sidebar and the terminal area.
 
+mod about;
 mod assets;
 mod bundle_notifications;
 mod drag;
@@ -32,7 +33,7 @@ use crate::fonts;
 use crate::settings::Settings;
 use crate::theme::{Appearance, BackgroundAppearance, Theme};
 
-actions!(ruche, [Quit]);
+actions!(ruche, [About, Hide, HideOthers, ShowAll, Quit]);
 
 /// macOS's light or dark appearance, in the theme's terms.
 fn system_appearance(appearance: WindowAppearance) -> Appearance {
@@ -97,6 +98,8 @@ fn window_options(theme: &Theme, settings: &Settings, state_dir: &Path, cx: &App
 fn bind_keys(cx: &mut App) {
     let terminal = Some(terminal_view::KEY_CONTEXT);
     cx.bind_keys([
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-,", workspace::ToggleSettings, None),
         KeyBinding::new("cmd-s", workspace::ToggleSidebar, None),
@@ -150,13 +153,25 @@ pub fn run() {
                 &themes_dir(&Settings::default_path()),
             );
 
+            cx.on_action(|_: &About, cx| {
+                cx.spawn(async move |_| about::show()).detach();
+            });
+            cx.on_action(|_: &Hide, cx| cx.hide());
+            cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+            cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
             cx.on_action(|_: &Quit, cx| cx.quit());
             bind_keys(cx);
             cx.set_menus(vec![
                 Menu {
                     name: "Ruche".into(),
                     items: vec![
+                        MenuItem::action("About Ruche", About),
+                        MenuItem::separator(),
                         MenuItem::action("Settings…", workspace::ToggleSettings),
+                        MenuItem::separator(),
+                        MenuItem::action("Hide Ruche", Hide),
+                        MenuItem::action("Hide Others", HideOthers),
+                        MenuItem::action("Show All", ShowAll),
                         MenuItem::separator(),
                         MenuItem::action("Quit Ruche", Quit),
                         MenuItem::action("Quit and Stop All Sessions", workspace::QuitAndStopAll),

@@ -52,6 +52,7 @@ understand each other.
 | `cmd-s` | Hide the sidebar, or show it again. A relaunch always shows it |
 | `cmd-,` | Settings panel |
 | `cmd-k` | Clear the screen and the scrollback |
+| `cmd-h` / `cmd-alt-h` | Hide Ruche / the other apps |
 | `cmd-q` | Quit the app; sessions keep running |
 
 In the terminal: `shift-enter` sends a line feed (a new line without
