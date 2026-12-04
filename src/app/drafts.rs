@@ -23,9 +23,15 @@ const SAVE_DELAY: Duration = Duration::from_millis(300);
 /// A title is cut there; the sidebar shows less.
 const TITLE_LENGTH: usize = 80;
 
+/// The name of a file is cut there, for the 255 bytes macOS allows.
+const FILE_NAME_LENGTH: usize = 60;
+
 pub(super) struct Draft {
     pub id: SessionId,
     pub editor: Entity<DraftEditor>,
+    /// What `cmd-shift-s` last wrote to a file: closing the draft loses
+    /// nothing as long as it is still the text.
+    saved: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -46,6 +52,19 @@ pub(super) fn title(text: &str) -> String {
         .map_or("Draft".to_string(), |line| {
             line.chars().take(TITLE_LENGTH).collect()
         })
+}
+
+/// The file name the save panel starts with. Without any dot but that of the
+/// extension: GPUI takes `CLAUDE.md first.md` for a bug of macOS, and cuts it.
+fn file_name(text: &str) -> String {
+    let title = title(text).replace(['/', ':', '.'], "-");
+    let name: String = title
+        .trim_start_matches(['#', '-', ' '])
+        .chars()
+        .take(FILE_NAME_LENGTH)
+        .collect();
+    let name = name.trim_end();
+    format!("{}.md", if name.is_empty() { "Draft" } else { name })
 }
 
 fn path(state_dir: &Path) -> PathBuf {
@@ -96,11 +115,16 @@ impl Workspace {
                     cx.notify();
                 }
                 DraftEvent::Send => workspace.send_draft(id, window, cx),
+                DraftEvent::SaveAs => workspace.save_draft_as(id, window, cx),
             },
         )
         .detach();
         self.follow_focus(id, &editor.focus_handle(cx), window, cx);
-        self.drafts.push(Draft { id, editor });
+        self.drafts.push(Draft {
+            id,
+            editor,
+            saved: None,
+        });
     }
 
     pub(super) fn draft(&self, id: SessionId) -> Option<&Draft> {
@@ -126,7 +150,8 @@ impl Workspace {
         self.activate(id, window, cx);
     }
 
-    /// Closes a draft, which deletes its text: asks first when there is some.
+    /// Closes a draft, which deletes its text: asks first when there is some
+    /// that no file has.
     pub(super) fn close_draft(
         &mut self,
         id: SessionId,
@@ -137,7 +162,7 @@ impl Workspace {
             return;
         };
         let text = draft.editor.read(cx).text();
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || draft.saved.as_deref() == Some(text) {
             self.delete_draft(id, window, cx);
             return;
         }
@@ -202,6 +227,45 @@ impl Workspace {
         if let Some(terminal) = self.focused_terminal().cloned() {
             terminal.update(cx, |terminal, cx| terminal.paste_text(text, cx));
         }
+    }
+
+    /// `cmd-shift-s`: writes a copy of a draft where the user says, from the
+    /// folder of the terminal last used. The draft is not tied to that file.
+    fn save_draft_as(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft(id) else {
+            return;
+        };
+        let text = draft.editor.read(cx).text().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        let folder = self
+            .sessions
+            .iter()
+            .find(|session| Some(session.id) == self.last_terminal)
+            .map_or(&self.settings.new_tab.cwd, |session| &session.cwd);
+        let chosen = cx.prompt_for_new_path(Path::new(folder), Some(&file_name(&text)));
+        cx.spawn_in(window, async move |workspace, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let written = std::fs::write(&path, &text);
+            let _ = workspace.update_in(cx, |workspace, window, cx| match written {
+                Ok(()) => {
+                    if let Some(draft) = workspace.drafts.iter_mut().find(|draft| draft.id == id) {
+                        draft.saved = Some(text);
+                    }
+                }
+                Err(error) => drop(window.prompt(
+                    PromptLevel::Warning,
+                    &format!("Cannot save “{}”", path.display()),
+                    Some(&error.to_string()),
+                    &["OK"],
+                    cx,
+                )),
+            });
+        })
+        .detach();
     }
 
     fn save_drafts_soon(&mut self, cx: &mut Context<Self>) {
@@ -332,6 +396,61 @@ mod tests {
         assert!(texts(&workspace, cx).is_empty());
         assert_eq!(active(&workspace, cx), terminal);
         assert!(load(&config.state_dir).is_empty());
+        daemon.shutdown();
+    }
+
+    #[test]
+    fn a_file_is_called_after_the_draft() {
+        assert_eq!(file_name("# Fix the header\nand more"), "Fix the header.md");
+        assert_eq!(file_name("CLAUDE.md first"), "CLAUDE-md first.md");
+        assert_eq!(file_name("../a:b"), "a-b.md");
+        assert_eq!(file_name("---"), "Draft.md");
+        assert!(file_name(&"🐝".repeat(500)).len() <= 255);
+    }
+
+    #[gpui::test]
+    fn cmd_shift_s_writes_the_draft_to_a_file(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("draft-save");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let file = config.state_dir.join("notes.txt");
+
+        // Only a draft can be saved, and only with something in it.
+        cx.simulate_keystrokes("cmd-shift-s");
+        assert!(!cx.did_prompt_for_new_path());
+        cx.simulate_keystrokes("cmd-n");
+        draw(cx);
+        cx.simulate_keystrokes("cmd-shift-s");
+        assert!(!cx.did_prompt_for_new_path());
+
+        cx.simulate_input("précieux");
+        cx.simulate_keystrokes("cmd-shift-s");
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert!(!file.exists());
+
+        // A folder that is not there: told, and still not saved.
+        cx.simulate_keystrokes("cmd-shift-s");
+        cx.simulate_new_path_selection(|_| Some(config.state_dir.join("nowhere/notes.md")));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Ok");
+
+        cx.simulate_keystrokes("cmd-shift-s");
+        cx.simulate_new_path_selection(|_| Some(file.clone()));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "précieux");
+        assert_eq!(texts(&workspace, cx), ["précieux"]);
+
+        // Closing asks only for what the file does not have.
+        cx.simulate_input("!");
+        cx.simulate_keystrokes("cmd-w");
+        cx.simulate_prompt_answer("Cancel");
+        draw(cx);
+        cx.simulate_keystrokes("backspace cmd-w");
+        draw(cx);
+        assert!(!cx.has_pending_prompt());
+        assert!(texts(&workspace, cx).is_empty());
         daemon.shutdown();
     }
 

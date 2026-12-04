@@ -44,7 +44,8 @@ understand each other.
 | `cmd-alt-t` | New plain shell tab |
 | `cmd-n` | New draft: a tab of plain text (see below) |
 | `cmd-enter` | In a draft: put its text in the terminal used last, without sending it |
-| `cmd-w` | Close the tab (asks first when something other than the shell runs in it, or when a draft has text) |
+| `cmd-shift-s` | In a draft: save a copy of its text to a file |
+| `cmd-w` | Close the tab (asks first when something other than the shell runs in it, or when a draft has text that is not in a file) |
 | `cmd-1` … `cmd-9` | Go to tab 1 … 9, counted from the top of the sidebar (tabs of folded projects are skipped) |
 | `cmd-shift-]` / `cmd-shift-[`, `ctrl-tab` / `ctrl-shift-tab` | Next / previous tab |
 | `cmd-d` / `cmd-shift-d` | Split the focused pane right / down, with a new shell |
@@ -110,6 +111,11 @@ the usual macOS keys (by word with `alt`, to the end of the row with `cmd`, undo
 with `cmd-z`). There is no file to name or to save. `cmd-enter` pastes the text
 in the terminal you used last, which comes on screen; pressing `enter` there is
 up to you. The draft stays, until you close its tab.
+
+To keep one as a file, `cmd-shift-s` asks where, starting from the folder of the
+terminal you used last. The name it suggests ends in `.md`; type any other
+extension. It is a copy: what you write in the draft afterwards is not in the
+file until you save again.
 
 Drafts are at the bottom of the sidebar, under **Drafts**, named after their
 first line. They cannot be pinned, filed under a project or reordered. An empty

@@ -1,6 +1,6 @@
 //! The editor of a draft: plain text with line numbers, wrapped to the pane,
 //! and the usual macOS keys. What is written there goes to a terminal with
-//! `cmd-enter`, or out through the clipboard.
+//! `cmd-enter`, to a file with `cmd-shift-s`, or out through the clipboard.
 
 use std::ops::Range;
 
@@ -8,14 +8,16 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, ElementInputHandler, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, Font, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollWheelEvent, SharedString, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, canvas, div, fill, font, point,
-    prelude::*, px, size,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, canvas, div, fill, font,
+    point, prelude::*, px, size,
 };
 
 use super::terminal_view::{CellMetrics, PADDING};
 use crate::settings::Settings;
 use crate::text_buffer::{TextBuffer, Unit};
 use crate::theme::Theme;
+
+actions!(draft, [SaveAs]);
 
 /// What the tab key types.
 const TAB: &str = "  ";
@@ -37,6 +39,8 @@ pub(super) enum DraftEvent {
     Changed,
     /// `cmd-enter`.
     Send,
+    /// `cmd-shift-s`.
+    SaveAs,
 }
 
 pub(super) struct DraftEditor {
@@ -684,6 +688,7 @@ impl Render for DraftEditor {
             .cursor_text()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(|_, _: &SaveAs, _, cx| cx.emit(DraftEvent::SaveAs)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
