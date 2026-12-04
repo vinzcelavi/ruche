@@ -265,10 +265,13 @@ const SPINNER_CYCLE: Duration = Duration::from_millis(2000);
 
 /// Room kept for the star, whose frames differ in width, so that the title
 /// beside it does not move.
-const SPINNER_WIDTH: f32 = 14.0;
+const SPINNER_WIDTH: f32 = 16.0;
+
+/// Font size of the star, larger than the titles': its glyph is small.
+const SPINNER_SIZE: f32 = 18.0;
 
 /// Side of Claude's mark, in that same room, and of a draft's pencil.
-const CLAUDE_MARK_SIZE: f32 = 10.0;
+const CLAUDE_MARK_SIZE: f32 = 13.0;
 const PENCIL_SIZE: f32 = 12.0;
 
 /// The frame to show at `progress` (0 to 1) of a cycle.
@@ -293,6 +296,7 @@ fn status_icon(theme: &Theme, id: SessionId, state: Option<ClaudeState>) -> AnyE
         .items_center()
         .justify_center()
         .w(px(SPINNER_WIDTH))
+        .text_size(px(SPINNER_SIZE))
         .text_color(color);
     if state != Some(ClaudeState::Working) {
         let mark = svg()
