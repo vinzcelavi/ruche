@@ -27,6 +27,9 @@ use crate::protocol::SessionId;
 /// a tab replaces the older one.
 const IDENTIFIER_PREFIX: &str = "ruche-session-";
 
+/// One of the system's alert sounds.
+const SOUND: &str = "Morse";
+
 /// Where clicks on notifications are sent.
 static CLICKS: Mutex<Option<UnboundedSender<SessionId>>> = Mutex::new(None);
 
@@ -114,7 +117,9 @@ pub fn post(notification: Notification) {
         content.setTitle(&NSString::from_str(&notification.title));
         content.setSubtitle(&NSString::from_str(&notification.subtitle));
         content.setBody(&NSString::from_str(&notification.body));
-        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        content.setSound(Some(&UNNotificationSound::soundNamed(&NSString::from_str(
+            SOUND,
+        ))));
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(&identifier(notification.session)),
             &content,

@@ -177,7 +177,9 @@ Claude's mark otherwise, in the theme's warning color when it waits for you (a
 permission, or a prompt left idle) and orange the rest of the time. When Claude
 finishes or starts waiting in a tab you are not looking at, Ruche posts a
 notification: the tab's title, its folder, and what Claude wants. The reminder
-Claude Code sends a minute after it finished is left out.
+Claude Code sends a minute after it finished is left out. To keep notifications
+on screen until you dismiss them, which only macOS can decide, set Ruche's alert
+style to Persistent in System Settings → Notifications.
 
 If your own Claude Code hooks post notifications too, you get both. Have them
 stay quiet for the Claudes that Ruche launches: `RUCHE_SESSION_ID` is set, and
