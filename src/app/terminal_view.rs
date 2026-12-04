@@ -635,12 +635,14 @@ impl TerminalView {
             return;
         };
         if let Some(text) = item.text().filter(|text| !text.is_empty()) {
-            // A file copied in the Finder comes as its name; Claude Code
-            // finds the file itself, and the thumbnail shows it here.
+            // A file copied in the Finder comes as its name, without the
+            // extension when the Finder hides it: Claude Code cannot tell
+            // that it is an image. Its path says so, as on a drop.
             let image_file = (self.copied_file)()
                 .filter(|path| self.runs_claude && super::pasteboard::is_image(path));
             if let Some(path) = image_file {
-                self.hand_over(path.into(), cx);
+                self.drop_files(&[path], cx);
+                return;
             }
             self.input(encode_paste(&text, self.screen.mode.bracketed_paste), cx);
             return;
@@ -664,9 +666,10 @@ impl TerminalView {
         }
     }
 
-    /// Files dropped from the Finder: their paths are pasted, escaped for a
-    /// shell, as other terminals do. Claude Code turns an image's path into
-    /// the image, and the thumbnail shows the first one.
+    /// Files dropped from the Finder, or an image copied there: their paths
+    /// are pasted, escaped for a shell, as other terminals do. Claude Code
+    /// turns an image's path into the image, and the thumbnail shows the first
+    /// one.
     fn drop_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let mut text = String::new();
         for path in paths {
@@ -1705,18 +1708,19 @@ mod tests {
         assert_eq!(requests.take(), [input("plain")]);
         assert!(!has_preview(cx));
 
-        // A file copied in the Finder comes as its name, pasted as text for
-        // Claude to find; an image file also gets its thumbnail.
-        let paste_copied_file = |name: &str, cx: &mut gpui::VisualTestContext| {
+        // A file copied in the Finder comes as its name, without the extension
+        // when the Finder hides it. An image goes to Claude as its path, with
+        // its thumbnail; anything else is pasted as its name.
+        let paste_copied_file = |name: &str, pasted: &str, cx: &mut gpui::VisualTestContext| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(name.to_string()));
             requests.take();
             cx.simulate_keystrokes("cmd-v");
-            assert_eq!(requests.take(), [input(name)]);
+            assert_eq!(requests.take(), [input(pasted)]);
         };
         view.update(cx, |view, _| {
             view.copied_file = || Some(PathBuf::from("/Users/me/bottom panel.png"));
         });
-        paste_copied_file("bottom panel.png", cx);
+        paste_copied_file("bottom panel", "/Users/me/bottom\\ panel.png ", cx);
         assert!(has_preview(cx));
         cx.update(|window, cx| window.draw(cx).clear());
         cx.simulate_keystrokes("enter");
@@ -1724,14 +1728,14 @@ mod tests {
         view.update(cx, |view, _| {
             view.copied_file = || Some(PathBuf::from("/Users/me/notes.md"));
         });
-        paste_copied_file("notes.md", cx);
+        paste_copied_file("notes.md", "notes.md", cx);
         assert!(!has_preview(cx));
-        // In a plain shell: no thumbnail either.
+        // In a plain shell: the name, and no thumbnail either.
         view.update(cx, |view, _| {
             view.set_runs_claude(false);
             view.copied_file = || Some(PathBuf::from("/Users/me/bottom panel.png"));
         });
-        paste_copied_file("bottom panel.png", cx);
+        paste_copied_file("bottom panel", "bottom panel", cx);
         assert!(!has_preview(cx));
     }
 
