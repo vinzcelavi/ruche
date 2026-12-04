@@ -631,7 +631,7 @@ impl Inner {
             (cols, rows),
             Conversation {
                 account,
-                resume: None,
+                ..Conversation::default()
             },
         )?;
         state.sessions.push(Arc::new(session));
@@ -642,7 +642,9 @@ impl Inner {
     /// Recreates the tabs saved in `sessions.json`. Runs once, on a daemon
     /// that has no session yet: after a reboot, or after the previous daemon
     /// was stopped. The processes are new; ids, order, names and directories
-    /// are the saved ones, and Claude tabs resume their conversation.
+    /// are the saved ones, and Claude tabs resume their conversation: those on
+    /// screen at once, the others one second apart, as a dozen starting
+    /// together would bog the machine down.
     fn restore(self: &Arc<Self>) {
         let path = self.config.sessions_path();
         let saved = match SavedState::load(&path) {
@@ -662,13 +664,24 @@ impl Inner {
         let mut state = self.state.lock().unwrap();
         state.layout = saved.layout;
         state.groups = saved.groups;
+        let mut next_delay = 0;
         for saved in saved.sessions {
             state.next_session_id = state.next_session_id.max(saved.id);
             // A directory that is gone falls back to the default one.
             let cwd = Some(PathBuf::from(&saved.cwd)).filter(|cwd| cwd.is_dir());
+            let on_screen = state
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.root.contains(saved.id));
+            let mut delay = 0;
+            if saved.kind == SessionKind::Claude && !on_screen {
+                delay = next_delay;
+                next_delay += 1;
+            }
             let conversation = Conversation {
                 account: saved.account,
                 resume: saved.claude_session_id,
+                delay,
             };
             let spawned = self.spawn_session(saved.id, saved.kind, cwd, (80, 24), conversation);
             match spawned {
@@ -707,6 +720,7 @@ impl Inner {
                 Conversation {
                     account: old_state.account.clone(),
                     resume: old_state.claude_session_id.clone(),
+                    delay: 0,
                 },
             )
         };
@@ -810,6 +824,8 @@ struct Conversation {
     account: Option<String>,
     /// The conversation to pick up again.
     resume: Option<String>,
+    /// Seconds to wait before starting the command.
+    delay: u32,
 }
 
 /// The program and arguments of a new session: a login interactive shell,
@@ -847,8 +863,17 @@ fn command_line(
                 format!("echo {}", shell_quote(&message))
             }
         };
+        // In a shell of its own, deaf to ctrl-c: one pressed while waiting
+        // would end the tab's shell, and the tab with it.
+        let wait = match conversation.delay {
+            0 => String::new(),
+            delay => format!("/bin/sh -c 'trap \"\" INT; sleep {delay}'; "),
+        };
         args.push("-c".to_string());
-        args.push(format!("{command}; exec {} -l -i", shell_quote(shell)));
+        args.push(format!(
+            "{wait}{command}; exec {} -l -i",
+            shell_quote(shell)
+        ));
     }
     (shell.clone(), args)
 }
@@ -900,6 +925,7 @@ mod tests {
             let conversation = Conversation {
                 account: account.map(str::to_string),
                 resume: resume.map(str::to_string),
+                delay: 0,
             };
             command_line(&settings, kind, &conversation, hooks)
         };
@@ -936,6 +962,15 @@ mod tests {
         assert!(args[3].starts_with("echo 'Ruche: "), "{}", args[3]);
         assert!(args[3].ends_with("; exec '/bin/zsh' -l -i"));
         assert!(!args[3].contains("claude"), "{}", args[3]);
+        let delayed = Conversation {
+            delay: 3,
+            ..Conversation::default()
+        };
+        let (_, args) = command_line(&settings, SessionKind::Claude, &delayed, None);
+        assert_eq!(
+            args[3],
+            "/bin/sh -c 'trap \"\" INT; sleep 3'; claude; exec '/bin/zsh' -l -i"
+        );
         // A plain shell gets neither.
         let (_, args) = line(SessionKind::Shell, None, None, Some(hooks));
         assert_eq!(args, ["-l", "-i"]);

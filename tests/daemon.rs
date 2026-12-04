@@ -962,6 +962,32 @@ fn a_fresh_daemon_recreates_the_saved_tabs() {
 }
 
 #[test]
+fn restored_claude_tabs_start_one_after_the_other_behind_the_one_on_screen() {
+    let config = config("stagger");
+    let settings = serde_json::json!({
+        "terminal": { "shell": { "program": "/bin/sh" } },
+        "new_tab": { "cwd": config.state_dir, "command": "echo is up; cat", "status_hooks": false },
+    });
+    std::fs::write(&config.settings_path, settings.to_string()).unwrap();
+    let tab = |id| serde_json::json!({ "id": id, "kind": "Claude", "cwd": config.state_dir });
+    let saved = serde_json::json!({
+        "version": 1,
+        "sessions": [tab(1), tab(2), tab(3), tab(4), tab(5)],
+        "layout": { "root": { "Pane": 5 }, "focused": 5 },
+    });
+    std::fs::write(config.sessions_path(), saved.to_string()).unwrap();
+
+    let daemon = Daemon::start(config.clone()).unwrap();
+    let mut connection = connect(&config);
+    // Last in the list, but on screen: it does not wait, unlike the fourth.
+    snapshot_containing(&mut connection, 5, "is up");
+    let waiting = frame_text(&snapshot_containing(&mut connection, 4, ""));
+    assert!(!waiting.contains("is up"), "{waiting}");
+    snapshot_containing(&mut connection, 4, "is up");
+    daemon.shutdown();
+}
+
+#[test]
 fn tabs_come_back_after_the_daemon_was_stopped() {
     let (daemon, config) = start("stop-start", "echo pid=$$.; cat");
     let mut connection = connect(&config);

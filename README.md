@@ -212,7 +212,8 @@ finds the same tabs, panes and screens. The tabs, their order, names,
 directories, Claude conversation ids and the pane layout are also written to
 `sessions.json` on every change, so after a reboot (or "Quit and Stop All
 Sessions") the daemon recreates them: shells in their last directory, Claude
-tabs with `claude --resume <id>`.
+tabs with `claude --resume <id>`, those on screen at once and the others one
+second apart.
 
 State lives in `~/Library/Application Support/Ruche/`: `daemon.sock`,
 `daemon.lock`, `daemon.log`, `sessions.json`, `claude-settings.json`, and
