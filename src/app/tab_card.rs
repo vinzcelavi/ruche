@@ -1,17 +1,19 @@
 //! The card beside the tab under the pointer: its whole title, where it runs,
-//! and what Claude Code's status line says of it.
+//! and what Claude Code's status line says of it. The pointer can go to it, to
+//! copy the folder or the branch.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, Deferred, FontWeight, Rgba, SharedString, Task, anchored, deferred, div, prelude::*,
-    px, relative, svg,
+    ClipboardItem, Context, Deferred, FontWeight, Rgba, SharedString, Stateful, Task, anchored,
+    deferred, div, prelude::*, px, relative, svg,
 };
 
 use super::assets;
 use super::link;
+use super::prompt_history::{CLOSE_DELAY, COPIED_DURATION};
 use super::sidebar::{LABEL_SCALE, display_title, short_path};
 use super::workspace::Workspace;
 use crate::git_branch;
@@ -19,6 +21,8 @@ use crate::protocol::{SessionId, SessionInfo, SessionKind};
 use crate::status_line::{self, StatusLine};
 
 const CARD_WIDTH: f32 = 300.0;
+const CARD_PADDING: f32 = 12.0;
+const CARD_BORDER: f32 = 1.0;
 
 /// Between the sidebar and the card, and between the card and the window's
 /// edges.
@@ -30,10 +34,26 @@ const DETAIL_SCALE: f32 = 0.75;
 
 const BRANCH_ICON_SIZE: f32 = 13.0;
 
+/// Between an icon, the text and the button of a line.
+const DETAIL_GAP: f32 = 5.0;
+
+/// Names the hover group of a line of the card: hovering it reveals the button
+/// that copies it.
+const DETAIL_GROUP: &str = "detail";
+
+/// That button and its icon. It is larger than its place in the line.
+const COPY_BUTTON_SIZE: f32 = 22.0;
+const COPY_ICON_SIZE: f32 = 13.0;
+const COPY_OVERFLOW: f32 = 3.0;
+
 /// How long the pointer rests on a tab before its card opens, and how long
 /// after a card closed the next one opens at once.
 const OPEN_DELAY: Duration = Duration::from_millis(400);
 const WARM: Duration = Duration::from_millis(300);
+
+/// How long the pointer is on another tab before its card takes the place of
+/// the open one: on its way to that one, it often crosses the tab below.
+const SWITCH_DELAY: Duration = Duration::from_millis(150);
 
 /// From there, the context is close to being compacted; the status line's own
 /// colors change at the same points.
@@ -48,11 +68,24 @@ pub(super) struct TabDetails {
     status: Option<StatusLine>,
 }
 
+/// What a card gives to copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Copied {
+    Folder,
+    Branch,
+}
+
 #[derive(Default)]
 pub(super) struct TabCards {
     /// The tab whose card is open.
     open: Option<SessionId>,
+    /// Whether the pointer is on the card.
+    has_pointer: bool,
+    /// What was just copied from it.
+    copied: Option<Copied>,
+    copied_task: Option<Task<()>>,
     opening: Option<Task<()>>,
+    closing: Option<Task<()>>,
     closed_at: Option<Instant>,
     details: HashMap<SessionId, TabDetails>,
 }
@@ -71,21 +104,33 @@ impl Workspace {
         if hovered {
             self.hovered_tab = Some(id);
             let cards = &mut self.tab_cards;
-            let warm = cards.open.is_some()
-                || cards
-                    .closed_at
-                    .is_some_and(|closed| closed.elapsed() < WARM);
-            if warm {
+            let warm = cards
+                .closed_at
+                .is_some_and(|closed| closed.elapsed() < WARM);
+            let delay = match cards.open {
+                // Back from its card.
+                Some(open) if open == id => {
+                    cards.opening = None;
+                    return;
+                }
+                Some(_) => SWITCH_DELAY,
+                None if warm => Duration::ZERO,
+                None => OPEN_DELAY,
+            };
+            if delay.is_zero() {
                 self.open_tab_card(id, cx);
             } else {
                 cards.opening = Some(cx.spawn(async move |workspace, cx| {
-                    cx.background_executor().timer(OPEN_DELAY).await;
+                    cx.background_executor().timer(delay).await;
                     let _ = workspace.update(cx, |workspace, cx| workspace.open_tab_card(id, cx));
                 }));
             }
-        } else if self.hovered_tab == Some(id) {
-            self.hovered_tab = None;
-            self.close_tab_card();
+        } else {
+            if self.hovered_tab == Some(id) {
+                self.hovered_tab = None;
+                self.tab_cards.opening = None;
+            }
+            self.close_tab_card_soon(cx);
         }
         cx.notify();
     }
@@ -93,9 +138,56 @@ impl Workspace {
     /// Closes the card, until the pointer comes over a tab again.
     pub(super) fn close_tab_card(&mut self) {
         self.tab_cards.opening = None;
-        if self.tab_cards.open.take().is_some() {
-            self.tab_cards.closed_at = Some(Instant::now());
+        self.put_card_away();
+    }
+
+    /// Closes the card; the one about to open still does.
+    fn put_card_away(&mut self) {
+        let cards = &mut self.tab_cards;
+        cards.closing = None;
+        cards.has_pointer = false;
+        cards.copied = None;
+        if cards.open.take().is_some() {
+            cards.closed_at = Some(Instant::now());
         }
+    }
+
+    /// Closes the card unless the pointer is, by then, on it or on its tab.
+    fn close_tab_card_soon(&mut self, cx: &mut Context<Self>) {
+        self.tab_cards.closing = Some(cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(CLOSE_DELAY).await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                let cards = &workspace.tab_cards;
+                if !cards.has_pointer && cards.open != workspace.hovered_tab {
+                    workspace.put_card_away();
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The pointer came over the card, or left it.
+    fn hover_card(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.tab_cards.has_pointer = hovered;
+        if hovered {
+            self.tab_cards.opening = None;
+        } else {
+            self.close_tab_card_soon(cx);
+        }
+    }
+
+    /// Puts a detail of the card on the clipboard and says so for a moment.
+    fn copy_detail(&mut self, copied: Copied, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.tab_cards.copied = Some(copied);
+        self.tab_cards.copied_task = Some(cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(COPIED_DURATION).await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.tab_cards.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// Opens a tab's card with what is known of it, and asks for the rest.
@@ -103,10 +195,10 @@ impl Workspace {
         let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
             return;
         };
-        self.tab_cards.opening = None;
+        let (cwd, kind) = (session.cwd.clone(), session.kind);
+        self.close_tab_card();
         self.tab_cards.open = Some(id);
         let config = self.daemon.clone();
-        let (cwd, kind) = (session.cwd.clone(), session.kind);
         let found = cx.background_executor().spawn(async move {
             let screen = (kind == SessionKind::Claude)
                 .then(|| link::screen(&config, id))
@@ -153,18 +245,40 @@ impl Workspace {
                 .absolute()
                 .top_0()
                 .left(px(left))
-                .child(self.tab_card(session, details)),
+                .child(self.tab_card(session, details, cx)),
         )
     }
 
-    fn tab_card(&self, session: &SessionInfo, details: &TabDetails) -> Deferred {
+    fn tab_card(
+        &self,
+        session: &SessionInfo,
+        details: &TabDetails,
+        cx: &Context<Self>,
+    ) -> Deferred {
         let theme = &self.theme;
         let detail_size = px(self.settings.ui_font_size * DETAIL_SCALE);
         let detail = || {
             div()
+                .flex()
+                .items_center()
+                .gap(px(DETAIL_GAP))
                 .font_family(self.settings.buffer_font_family.clone())
                 .text_size(detail_size)
                 .text_color(theme.text_faint())
+        };
+        // As wide as its text, so that the button comes right after; on several
+        // lines past the room there is. The width is told: left to shrink, a
+        // text without spaces goes down to a character per line.
+        let room = CARD_WIDTH
+            - 2.0 * (CARD_PADDING + CARD_BORDER)
+            - DETAIL_GAP
+            - (COPY_BUTTON_SIZE - 2.0 * COPY_OVERFLOW);
+        let value = |name: &'static str, text: SharedString, room: f32| {
+            div()
+                .debug_selector(move || name.to_string())
+                .flex_none()
+                .max_w(px(room))
+                .child(text)
         };
         let title = SharedString::from(display_title(session).to_string());
         let home = crate::paths::home_dir().display().to_string();
@@ -175,10 +289,8 @@ impl Workspace {
         });
         let branch = details.branch.clone().map(|branch| {
             detail()
+                .group(DETAIL_GROUP)
                 .text_color(theme.text_accent)
-                .flex()
-                .items_center()
-                .gap(px(5.0))
                 .child(
                     svg()
                         .flex_none()
@@ -186,17 +298,29 @@ impl Workspace {
                         .size(px(BRANCH_ICON_SIZE))
                         .text_color(theme.text_accent),
                 )
-                .child(div().flex_1().min_w_0().child(SharedString::from(branch)))
+                .child(value(
+                    "branch",
+                    branch.clone().into(),
+                    room - BRANCH_ICON_SIZE - DETAIL_GAP,
+                ))
+                .child(self.copy_button(Copied::Branch, branch, cx))
         });
         let chips = details.status.as_ref().map(|status| self.chips(status));
         let card = div()
             .id("tab-card")
             .debug_selector(|| "tab-card".to_string())
+            // Nothing in here reaches the terminal below, the keyboard
+            // included.
+            .occlude()
+            .cursor_default()
+            .on_hover(cx.listener(|workspace, hovered: &bool, _, cx| {
+                workspace.hover_card(*hovered, cx);
+            }))
             .w(px(CARD_WIDTH))
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .p(px(12.0))
+            .p(px(CARD_PADDING))
             .rounded(px(12.0))
             .border_1()
             .border_color(theme.border)
@@ -206,7 +330,12 @@ impl Workspace {
             .text_size(px(self.settings.ui_font_size * LABEL_SCALE))
             .line_height(relative(1.4))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(detail().child(path))
+            .child(
+                detail()
+                    .group(DETAIL_GROUP)
+                    .child(value("folder", path, room))
+                    .child(self.copy_button(Copied::Folder, session.cwd.clone(), cx)),
+            )
             .children(branch)
             .children(exited.map(|exited| detail().child(SharedString::from(exited))))
             .children(chips);
@@ -216,6 +345,45 @@ impl Workspace {
                 .child(card),
         )
         .with_priority(1)
+    }
+
+    /// Copies `text`. Shown while its line is hovered; a check then takes the
+    /// place of the icon for a moment.
+    fn copy_button(&self, what: Copied, text: String, cx: &Context<Self>) -> Stateful<gpui::Div> {
+        let theme = &self.theme;
+        let copied = self.tab_cards.copied == Some(what);
+        let (icon, color) = if copied {
+            (assets::CHECK, theme.success)
+        } else {
+            (assets::COPY, theme.text_muted)
+        };
+        let name = match what {
+            Copied::Folder => "copy-folder",
+            Copied::Branch => "copy-branch",
+        };
+        div()
+            .id(name)
+            .debug_selector(|| name.to_string())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(COPY_BUTTON_SIZE))
+            .m(px(-COPY_OVERFLOW))
+            .rounded(px(6.0))
+            .when(!copied, |button| {
+                button
+                    .invisible()
+                    .group_hover(DETAIL_GROUP, |style| style.visible())
+            })
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.element_hover))
+            .active(|style| style.bg(theme.element_active))
+            .on_click(cx.listener(move |workspace, _, _, cx| {
+                workspace.copy_detail(what, text.clone(), cx);
+                cx.stop_propagation();
+            }))
+            .child(svg().path(icon).size(px(COPY_ICON_SIZE)).text_color(color))
     }
 
     /// The account, the model with its effort, and the context.
@@ -348,8 +516,11 @@ mod tests {
         assert_eq!(card.left(), sidebar + px(CARD_GAP));
         assert_eq!(card.top(), cx.debug_bounds("tab-0").unwrap().top());
 
-        // The next one opens at once; a shell has no status line.
+        // The next one takes its place; a shell has no status line.
         cx.simulate_mouse_move(on_second, None, none);
+        assert_eq!(open_card(&workspace, cx), Some(first));
+        cx.executor().advance_clock(SWITCH_DELAY);
+        cx.run_until_parked();
         assert_eq!(open_card(&workspace, cx), Some(second));
         wait_until(&workspace, cx, |workspace, _| {
             workspace.tab_cards.details.contains_key(&second)
@@ -371,6 +542,167 @@ mod tests {
         assert_eq!(open_card(&workspace, cx), Some(first));
         cx.simulate_mouse_down(on_first, MouseButton::Right, none);
         draw(cx);
+        assert_eq!(open_card(&workspace, cx), None);
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_card_opens_whatever_the_pointer_crossed_before(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("tab-card-cross");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        for count in 2..=3 {
+            cx.simulate_keystrokes("cmd-alt-t");
+            wait_until(&workspace, cx, |workspace, _| {
+                workspace.sessions.len() == count
+            });
+        }
+        draw(cx);
+        let ids = workspace.read_with(cx, |workspace, _| {
+            let ids = workspace.sessions.iter().map(|session| session.id);
+            ids.collect::<Vec<_>>()
+        });
+        let none = Modifiers::none();
+        let tabs = ["tab-0", "tab-1", "tab-2"].map(|name| cx.debug_bounds(name).unwrap().center());
+        // In small steps, as the time passes for real: what was planned when
+        // a tab was left comes due while the next one is under the pointer.
+        let rest = |delay: Duration, cx: &mut VisualTestContext| {
+            let step = Duration::from_millis(10);
+            for _ in 0..delay.as_millis() / step.as_millis() {
+                cx.executor().advance_clock(step);
+                cx.run_until_parked();
+                draw(cx);
+            }
+        };
+        // Down the list, no card open yet.
+        for tab in tabs {
+            cx.simulate_mouse_move(tab, None, none);
+            rest(Duration::from_millis(50), cx);
+        }
+        rest(OPEN_DELAY, cx);
+        assert_eq!(open_card(&workspace, cx), Some(ids[2]));
+        // Back up, through a stop on the way shorter than the switch.
+        cx.simulate_mouse_move(tabs[1], None, none);
+        rest(SWITCH_DELAY - Duration::from_millis(20), cx);
+        cx.simulate_mouse_move(tabs[0], None, none);
+        rest(OPEN_DELAY, cx);
+        assert_eq!(open_card(&workspace, cx), Some(ids[0]));
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_pointer_goes_to_the_card_to_copy_from_it(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("tab-card-copy");
+        std::fs::create_dir_all(config.state_dir.join(".git")).unwrap();
+        std::fs::write(
+            config.state_dir.join(".git/HEAD"),
+            "ref: refs/heads/feat/copy",
+        )
+        .unwrap();
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_keystrokes("cmd-alt-t");
+        wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
+        let first = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        draw(cx);
+        let none = Modifiers::none();
+        let [on_first, on_second] =
+            ["tab-0", "tab-1"].map(|name| cx.debug_bounds(name).unwrap().center());
+        let wait = |delay: Duration, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(delay);
+            cx.run_until_parked();
+            draw(cx);
+        };
+        cx.simulate_mouse_move(on_first, None, none);
+        wait(OPEN_DELAY, cx);
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.tab_cards.details.contains_key(&first)
+        });
+        draw(cx);
+
+        // On its way, the pointer crosses the tab below, then the gap.
+        let folder = cx.debug_bounds("copy-folder").unwrap().center();
+        let branch = cx.debug_bounds("copy-branch").unwrap().center();
+        cx.simulate_mouse_move(on_second, None, none);
+        wait(SWITCH_DELAY / 2, cx);
+        let gap = point(
+            cx.debug_bounds("tab-card").unwrap().left() - px(4.0),
+            folder.y,
+        );
+        cx.simulate_mouse_move(gap, None, none);
+        wait(CLOSE_DELAY / 2, cx);
+        cx.simulate_mouse_move(folder, None, none);
+        wait(CLOSE_DELAY * 4, cx);
+        assert_eq!(open_card(&workspace, cx), Some(first));
+
+        // A short text is on one line, with its button right after; a long one
+        // takes the width of the card, and leaves room for the button.
+        let card = cx.debug_bounds("tab-card").unwrap();
+        for _ in 0..2 {
+            let [short, short_button, long, long_button] =
+                ["branch", "copy-branch", "folder", "copy-folder"]
+                    .map(|name| cx.debug_bounds(name).unwrap());
+            assert!(short.size.height < px(25.0), "{short:?}");
+            assert!(short.size.width > px(40.0), "{short:?}");
+            assert!(short_button.left() - short.right() < px(6.0));
+            assert!(long.size.height < px(80.0), "{long:?}");
+            assert!(long.size.width > card.size.width * 0.75, "{long:?}");
+            assert!(
+                long_button.right() <= card.right() - px(8.0),
+                "{long_button:?}"
+            );
+            // The same once drawn again.
+            draw(cx);
+        }
+
+        // The whole path, not the short one it shows. The keyboard stays in
+        // the terminal.
+        let copied = |cx: &mut VisualTestContext| {
+            let state = workspace.read_with(cx, |workspace, _| workspace.tab_cards.copied);
+            (state, cx.read_from_clipboard().and_then(|item| item.text()))
+        };
+        let cwd = workspace.read_with(cx, |workspace, _| workspace.sessions[0].cwd.clone());
+        cx.simulate_click(folder, none);
+        assert_eq!(copied(cx), (Some(Copied::Folder), Some(cwd)));
+        // A button is there once its line is hovered.
+        cx.simulate_click(branch, none);
+        assert_eq!(copied(cx).0, Some(Copied::Folder));
+        cx.simulate_mouse_move(branch, None, none);
+        draw(cx);
+        cx.simulate_click(branch, none);
+        let feature = Some("feat/copy".to_string());
+        assert_eq!(copied(cx), (Some(Copied::Branch), feature.clone()));
+        wait(COPIED_DURATION, cx);
+        assert_eq!(copied(cx), (None, feature));
+        assert_eq!(open_card(&workspace, cx), Some(first));
+        let has_keyboard = cx.update(|window, cx| {
+            let terminal = workspace.read(cx).focused_terminal().unwrap();
+            gpui::Focusable::focus_handle(terminal, cx).is_focused(window)
+        });
+        assert!(has_keyboard);
+
+        // Back on the tab it stays, elsewhere it closes.
+        cx.simulate_mouse_move(on_first, None, none);
+        wait(CLOSE_DELAY * 2, cx);
+        assert_eq!(open_card(&workspace, cx), Some(first));
+        cx.simulate_mouse_move(folder, None, none);
+        cx.simulate_mouse_move(point(px(900.0), px(600.0)), None, none);
+        assert_eq!(open_card(&workspace, cx), Some(first));
+        wait(CLOSE_DELAY, cx);
+        assert_eq!(open_card(&workspace, cx), None);
+
+        // A draft has no card: that of the tab left for it closes too.
+        cx.simulate_keystrokes("cmd-n");
+        draw(cx);
+        cx.simulate_mouse_move(on_first, None, none);
+        wait(OPEN_DELAY, cx);
+        assert_eq!(open_card(&workspace, cx), Some(first));
+        let draft = workspace.read_with(cx, |workspace, _| workspace.drafts[0].id);
+        workspace.update(cx, |workspace, cx| {
+            workspace.hover_tab(draft, true, cx);
+            workspace.hover_tab(first, false, cx);
+        });
+        wait(CLOSE_DELAY, cx);
         assert_eq!(open_card(&workspace, cx), None);
         daemon.shutdown();
     }

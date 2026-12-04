@@ -26,11 +26,12 @@ const ROW_PADDING: f32 = 8.0;
 const GAP: f32 = 4.0;
 const WINDOW_MARGIN: f32 = 8.0;
 
-/// How long the popup waits for the pointer, on its way from the word.
+/// How long the popup waits for the pointer, on its way from the word. A tab's
+/// card waits as long.
 pub(super) const CLOSE_DELAY: Duration = Duration::from_millis(250);
 
 /// How long a prompt says that it was copied.
-const COPIED_DURATION: Duration = Duration::from_millis(1500);
+pub(super) const COPIED_DURATION: Duration = Duration::from_millis(1500);
 
 /// More than two lines hold, whatever the font.
 const PREVIEW_LENGTH: usize = 300;

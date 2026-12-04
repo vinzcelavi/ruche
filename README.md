@@ -76,9 +76,9 @@ request below that line, to open it (Claude Code does, in fullscreen mode). In t
 sidebar: click a tab to show it, double click to rename it, drag to reorder,
 `+` for a new Claude tab (a plain shell with `alt` held), the cross that appears
 on a hovered tab to close it,
-rest on a tab to see its whole title, folder and git branch, and for Claude the
-account, model, effort and context (read from its status line, see
-`docs/STATUS-LINE-HISTORY.md`),
+rest on a tab to see its whole title, folder and git branch (each with a button
+that copies it), and for Claude the account, model, effort and context (read from
+its status line, see `docs/STATUS-LINE-HISTORY.md`),
 right click on a Claude tab → **Add Folder to Claude…** to pick a folder that
 Ruche hands to Claude Code as `/add-dir <folder>` (Claude then asks to confirm;
 type it on an empty prompt, as the command is added to whatever is there). Drag the line between two panes to resize them.
