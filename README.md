@@ -189,8 +189,9 @@ installation.
 Each tab where Claude is shows it: Claude Code's animated star while it works,
 Claude's mark otherwise, in the theme's warning color when it waits for you (to
 grant a permission, or to answer the question its turn ended on) and orange the
-rest of the time. An interrupted Claude rests, as its title tells. When Claude
-finishes or starts waiting in a tab you are not looking at, Ruche posts a
+rest of the time. An interrupted Claude rests, as its title tells. A waiting
+mark wiggles until you answer, and the Dock shows how many tabs wait. When
+Claude finishes or starts waiting in a tab you are not looking at, Ruche posts a
 notification: the tab's title, its folder, and what Claude wants. The reminder
 Claude Code sends a minute after it finished is left out. To keep notifications
 on screen until you dismiss them, which only macOS can decide, set Ruche's alert

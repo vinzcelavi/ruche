@@ -164,7 +164,7 @@ fn has_claude(session: &SessionInfo) -> bool {
 /// it at work, or at rest. A Claude started by hand in the tab, or with another
 /// configuration, has no hooks of Ruche's; the title is there all the same. And
 /// no hook tells when the user interrupts Claude.
-fn claude_state(session: &SessionInfo) -> Option<ClaudeState> {
+pub(super) fn claude_state(session: &SessionInfo) -> Option<ClaudeState> {
     let is_claude = session.kind == SessionKind::Claude;
     let works = is_claude
         && WORKING_TITLE_PREFIXES
@@ -297,7 +297,7 @@ fn spinner_frame(progress: f32) -> &'static str {
 
 /// The icon at the left of a tab where Claude is: Claude Code's animated star
 /// while it works, Claude's mark otherwise, in the warning color when it waits
-/// for the user.
+/// for the user, and wiggling then.
 fn status_icon(theme: &Theme, id: SessionId, state: Option<ClaudeState>) -> AnyElement {
     let color = status_color(theme, state);
     let slot = div()
@@ -314,6 +314,11 @@ fn status_icon(theme: &Theme, id: SessionId, state: Option<ClaudeState>) -> AnyE
             .path(assets::CLAUDE)
             .size(px(CLAUDE_MARK_SIZE))
             .text_color(color);
+        if state == Some(ClaudeState::Waiting) {
+            return slot
+                .child(super::waiting::wiggling(mark, id))
+                .into_any_element();
+        }
         return slot.child(mark).into_any_element();
     }
     slot.with_animation(

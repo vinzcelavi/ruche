@@ -123,6 +123,8 @@ pub struct Workspace {
     focused: Option<SessionId>,
     /// The terminal that held it last: where a draft goes.
     pub(super) last_terminal: Option<SessionId>,
+    /// How many waiting tabs the Dock shows.
+    pub(super) dock_badge: usize,
     /// Sessions asked for and not yet confirmed by the daemon. Between the
     /// daemon's new list and its confirmation, the new tab is listed but not
     /// on screen yet. Each with the project it goes in, if any.
@@ -204,6 +206,7 @@ impl Workspace {
             drafts_task: Task::ready(()),
             focused: None,
             last_terminal: None,
+            dock_badge: 0,
             pending_creates: VecDeque::new(),
             pending_split: None,
             dragged_divider: None,
@@ -1468,6 +1471,7 @@ const DIVIDER_GRIP: f32 = 5.0;
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.alt_held = window.modifiers().alt;
+        self.update_dock_badge(cx);
         let link_status = self.render_link_status(cx);
         let panes = self
             .layout
