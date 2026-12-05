@@ -19,8 +19,12 @@ use crate::theme::Theme;
 
 actions!(draft, [SaveAs]);
 
-/// What the tab key types.
+/// What the tab key types, and `cmd-]` puts before a line.
 const TAB: &str = "  ";
+
+/// On the clipboard, beside lines copied whole with nothing selected: pasted
+/// above the caret's line, as Zed does.
+const WHOLE_LINES: &str = "ruche-whole-lines";
 
 const CARET_WIDTH: Pixels = px(2.0);
 
@@ -301,6 +305,18 @@ impl DraftEditor {
         // Without shift, an arrow leaves the selection by its side.
         let leaves = !selection.is_empty() && !extend && !command && !word;
         match event.keystroke.key.as_str() {
+            // Zed's keys for lines.
+            "enter" if command && extend => self.buffer.newline_above(),
+            "k" if command && extend => self.buffer.delete_lines(),
+            key @ ("up" | "down") if word && !command => {
+                if extend {
+                    self.buffer.duplicate_lines(key == "down");
+                } else {
+                    self.buffer.move_lines(key == "up");
+                }
+            }
+            "[" if command && !extend => self.buffer.indent(TAB, true),
+            "]" if command && !extend => self.buffer.indent(TAB, false),
             "left" if leaves => self.buffer.move_to(selection.start, false),
             "right" if leaves => self.buffer.move_to(selection.end, false),
             "left" => self.buffer.move_to(backward(self, window), extend),
@@ -339,11 +355,20 @@ impl DraftEditor {
             "c" if command => self.copy(cx),
             "x" if command => {
                 self.copy(cx);
-                self.buffer.delete_to(head);
+                if selection.is_empty() {
+                    self.buffer.delete_lines();
+                } else {
+                    self.buffer.delete_to(head);
+                }
             }
             "v" if command => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.buffer.paste(&text);
+                let item = cx.read_from_clipboard();
+                let lines = item.as_ref().and_then(|item| item.metadata());
+                let lines = selection.is_empty() && lines.is_some_and(|lines| lines == WHOLE_LINES);
+                match item.and_then(|item| item.text()) {
+                    Some(text) if lines => self.buffer.paste_lines(&text),
+                    Some(text) => self.buffer.paste(&text),
+                    None => {}
                 }
             }
             "z" if command && extend => self.buffer.redo(),
@@ -359,11 +384,15 @@ impl DraftEditor {
         self.after_edit(revision, cx);
     }
 
+    /// The selection, or else the caret's line.
     fn copy(&self, cx: &mut Context<Self>) {
         let text = self.buffer.selected_text();
-        if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-        }
+        cx.write_to_clipboard(if text.is_empty() {
+            let lines = WHOLE_LINES.to_string();
+            ClipboardItem::new_string_with_metadata(self.buffer.lines_text(), lines)
+        } else {
+            ClipboardItem::new_string(text.to_string())
+        });
     }
 
     /// How many rows a page is.
@@ -827,6 +856,28 @@ mod tests {
         cx.simulate_keystrokes("cmd-enter");
         assert_eq!(*sent.borrow(), 1);
         assert_eq!(text(&editor, cx), "ix header the ix header the ");
+    }
+
+    #[gpui::test]
+    fn zed_keys_edit_whole_lines(cx: &mut TestAppContext) {
+        let (editor, sent, cx) = open("one\ntwo\nthree", cx);
+        cx.simulate_keystrokes("alt-up cmd-shift-enter");
+        cx.simulate_input("zero");
+        assert_eq!(text(&editor, cx), "one\nzero\nthree\ntwo");
+        cx.simulate_keystrokes("cmd-shift-k alt-up alt-up alt-shift-down");
+        assert_eq!(text(&editor, cx), "three\nthree\none\ntwo");
+        cx.simulate_keystrokes("cmd-] cmd-] cmd-[");
+        assert_eq!(text(&editor, cx), "three\n  three\none\ntwo");
+
+        // Nothing selected: cut and copy take the line, pasted above another.
+        cx.simulate_keystrokes("cmd-x down cmd-v");
+        assert_eq!(text(&editor, cx), "three\none\n  three\ntwo");
+        cx.simulate_keystrokes("up up cmd-c cmd-down cmd-v");
+        assert_eq!(text(&editor, cx), "three\none\n  three\none\ntwo");
+        // Over a selection, it is a paste like any other.
+        cx.simulate_keystrokes("shift-alt-left cmd-v");
+        assert_eq!(text(&editor, cx), "three\none\n  three\none\none\n");
+        assert_eq!(*sent.borrow(), 0);
     }
 
     #[gpui::test]

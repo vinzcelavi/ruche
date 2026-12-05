@@ -205,6 +205,155 @@ impl TextBuffer {
         }
     }
 
+    /// The lines the selection is on, without the line end of the last. One
+    /// it ends at the start of is left out.
+    pub fn selected_lines(&self) -> Range<usize> {
+        let selection = self.selection();
+        let start = line_start(&self.text, selection.start);
+        let end = if selection.end > start && self.text[..selection.end].ends_with('\n') {
+            selection.end - 1
+        } else {
+            selection.end
+        };
+        start..line_end(&self.text, end)
+    }
+
+    /// Those lines as whole lines: with a line end, even the last.
+    pub fn lines_text(&self) -> String {
+        format!("{}\n", &self.text[self.selected_lines()])
+    }
+
+    /// Deletes the lines of the selection, and one line end.
+    pub fn delete_lines(&mut self) {
+        let lines = self.selected_lines();
+        let range = if lines.end < self.text.len() {
+            lines.start..lines.end + 1
+        } else {
+            lines.start.saturating_sub(1)..lines.end
+        };
+        self.edit(range, "", Edit::Other);
+    }
+
+    /// Opens a line above the caret's, as indented, and puts the caret there.
+    pub fn newline_above(&mut self) {
+        let start = line_start(&self.text, self.head);
+        let line = &self.text[start..];
+        let indent = line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_string();
+        self.edit(start..start, &format!("{indent}\n"), Edit::Other);
+        let caret = start + indent.len();
+        self.select(caret, caret);
+    }
+
+    /// Swaps the lines of the selection with the line above, or below. The
+    /// selection goes with them.
+    pub fn move_lines(&mut self, up: bool) {
+        let lines = self.selected_lines();
+        let text = &self.text;
+        let (range, moved, shift) = if up {
+            if lines.start == 0 {
+                return;
+            }
+            let above = line_start(text, lines.start - 1);
+            let moved = format!(
+                "{}\n{}",
+                &text[lines.clone()],
+                &text[above..lines.start - 1]
+            );
+            (
+                above..lines.end,
+                moved,
+                above as isize - lines.start as isize,
+            )
+        } else {
+            if lines.end == text.len() {
+                return;
+            }
+            let below = line_end(text, lines.end + 1);
+            let moved = format!("{}\n{}", &text[lines.end + 1..below], &text[lines.clone()]);
+            (lines.start..below, moved, (below - lines.end) as isize)
+        };
+        let (anchor, head) = (self.anchor, self.head);
+        self.edit(range, &moved, Edit::Other);
+        self.select(
+            anchor.saturating_add_signed(shift),
+            head.saturating_add_signed(shift),
+        );
+    }
+
+    /// Repeats the lines of the selection below them. `down` takes the
+    /// selection to the copy.
+    pub fn duplicate_lines(&mut self, down: bool) {
+        let lines = self.selected_lines();
+        let copy = format!("\n{}", &self.text[lines.clone()]);
+        let shift = if down { copy.len() } else { 0 };
+        let (anchor, head) = (self.anchor, self.head);
+        self.edit(lines.end..lines.end, &copy, Edit::Other);
+        self.select(anchor + shift, head + shift);
+    }
+
+    /// Whole lines from the clipboard: above the caret's line, the caret
+    /// staying where it is in its own.
+    pub fn paste_lines(&mut self, lines: &str) {
+        let start = line_start(&self.text, self.head);
+        let caret = self.head + lines.len();
+        self.edit(start..start, lines, Edit::Other);
+        self.select(caret, caret);
+    }
+
+    /// Puts `unit` at the start of each line of the selection, but the empty
+    /// ones among several; or, `outdent`, takes off as much of it as each
+    /// starts with, or a tab.
+    pub fn indent(&mut self, unit: &str, outdent: bool) {
+        let lines = self.selected_lines();
+        let several = self.text[lines.clone()].contains('\n');
+        // What happens at the start of each line.
+        let mut shifts: Vec<(usize, isize)> = Vec::new();
+        let mut text = String::new();
+        let mut start = lines.start;
+        for line in self.text[lines.clone()].split('\n') {
+            if start > lines.start {
+                text.push('\n');
+            }
+            let shift = if outdent {
+                let spaces = line.bytes().take(unit.len()).take_while(|&b| b == b' ');
+                let removed = if line.starts_with('\t') {
+                    1
+                } else {
+                    spaces.count()
+                };
+                -(removed as isize)
+            } else if line.is_empty() && several {
+                0
+            } else {
+                text.push_str(unit);
+                unit.len() as isize
+            };
+            text.push_str(&line[shift.min(0).unsigned_abs()..]);
+            shifts.push((start, shift));
+            start += line.len() + 1;
+        }
+        if text == self.text[lines.clone()] {
+            return;
+        }
+        // A caret at the start of a line goes with the text; a selection
+        // that starts there takes the indentation in.
+        let caret = self.anchor == self.head;
+        let moved = |offset: usize| {
+            let shift: isize = shifts
+                .iter()
+                .map(|&(start, shift)| match shift {
+                    ..0 => -(shift.unsigned_abs().min(offset.saturating_sub(start)) as isize),
+                    _ if start < offset || (caret && start == offset) => shift,
+                    _ => 0,
+                })
+                .sum();
+            offset.saturating_add_signed(shift)
+        };
+        let (anchor, head) = (moved(self.anchor), moved(self.head));
+        self.edit(lines, &text, Edit::Other);
+        self.select(anchor, head);
+    }
+
     fn edit(&mut self, range: Range<usize>, text: &str, kind: Edit) {
         if range.is_empty() && text.is_empty() {
             return;
@@ -313,6 +462,17 @@ fn from_utf16(text: &str, offset: usize) -> usize {
     text.len()
 }
 
+fn line_start(text: &str, offset: usize) -> usize {
+    text[..offset].rfind('\n').map_or(0, |end| end + 1)
+}
+
+/// Where the line ends, before its line end.
+fn line_end(text: &str, offset: usize) -> usize {
+    text[offset..]
+        .find('\n')
+        .map_or(text.len(), |length| offset + length)
+}
+
 fn is_word(character: &str) -> bool {
     character.starts_with(|c: char| c.is_alphanumeric() || c == '_')
 }
@@ -394,6 +554,95 @@ mod tests {
         // Line ends of other systems.
         buffer.paste("a\r\nb\rc");
         assert_eq!(buffer.text(), "a\nb\nc");
+    }
+
+    /// The text, with `|` for the caret, or `[` and `]` around the selection.
+    fn shown(buffer: &TextBuffer) -> String {
+        let mut text = buffer.text().to_string();
+        let selection = buffer.selection();
+        if selection.is_empty() {
+            text.insert(buffer.head(), '|');
+        } else {
+            text.insert(selection.end, ']');
+            text.insert(selection.start, '[');
+        }
+        text
+    }
+
+    #[test]
+    fn whole_lines_are_deleted_opened_and_copied() {
+        let mut buffer = buffer("  one\ntwo\nthree");
+        buffer.move_to(3, false);
+        assert_eq!(buffer.lines_text(), "  one\n");
+        buffer.newline_above();
+        assert_eq!(shown(&buffer), "  |\n  one\ntwo\nthree");
+        buffer.undo();
+        // A selection that ends at the start of a line leaves it out.
+        buffer.select(4, "  one\ntwo\n".len());
+        assert_eq!(buffer.lines_text(), "  one\ntwo\n");
+        buffer.delete_lines();
+        assert_eq!(shown(&buffer), "|three");
+        buffer.delete_lines();
+        assert_eq!(buffer.text(), "");
+        buffer.undo();
+        buffer.undo();
+        assert_eq!(buffer.text(), "  one\ntwo\nthree");
+        // The last line takes the line end before it.
+        buffer.move_to(buffer.text().len(), false);
+        assert_eq!(buffer.lines_text(), "three\n");
+        buffer.delete_lines();
+        assert_eq!(shown(&buffer), "  one\ntwo|");
+
+        buffer.move_to(5, false);
+        buffer.paste_lines("new\n");
+        assert_eq!(shown(&buffer), "new\n  one|\ntwo");
+    }
+
+    #[test]
+    fn lines_move_and_are_duplicated_with_the_selection() {
+        let mut buffer = buffer("a\nbc\nd");
+        buffer.select(3, 4);
+        buffer.move_lines(true);
+        assert_eq!(shown(&buffer), "b[c]\na\nd");
+        // Already at the top: nothing happens, not even a step to undo.
+        buffer.move_lines(true);
+        buffer.move_lines(false);
+        buffer.move_lines(false);
+        assert_eq!(shown(&buffer), "a\nd\nb[c]");
+        buffer.move_lines(false);
+        buffer.undo();
+        assert_eq!(buffer.text(), "a\nbc\nd");
+
+        buffer.select(0, 3);
+        buffer.duplicate_lines(true);
+        assert_eq!(shown(&buffer), "a\nbc\n[a\nb]c\nd");
+        buffer.duplicate_lines(false);
+        assert_eq!(shown(&buffer), "a\nbc\n[a\nb]c\na\nbc\nd");
+    }
+
+    #[test]
+    fn lines_are_indented_and_outdented() {
+        let mut buffer = buffer("a\n\n b\n\tc");
+        buffer.select(0, buffer.text().len());
+        buffer.indent("  ", false);
+        // The empty line stays empty.
+        assert_eq!(shown(&buffer), "[  a\n\n   b\n  \tc]");
+        buffer.indent("  ", true);
+        buffer.indent("  ", true);
+        assert_eq!(shown(&buffer), "[a\n\nb\nc]");
+        // Nothing left to take off.
+        let revision = buffer.revision();
+        buffer.indent("  ", true);
+        assert_eq!(buffer.revision(), revision);
+
+        // The caret goes with its text, even from the start of the line.
+        buffer.move_to(0, false);
+        buffer.indent("  ", false);
+        assert_eq!(shown(&buffer), "  |a\n\nb\nc");
+        buffer.indent("  ", false);
+        buffer.move_to(1, false);
+        buffer.indent("  ", true);
+        assert_eq!(shown(&buffer), "|  a\n\nb\nc");
     }
 
     #[test]

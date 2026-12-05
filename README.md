@@ -113,6 +113,13 @@ with `cmd-z`). There is no file to name or to save. `cmd-enter` pastes the text
 in the terminal you used last, which comes on screen; pressing `enter` there is
 up to you. The draft stays, until you close its tab.
 
+Lines go by Zed's keys: `cmd-shift-enter` opens one above, `cmd-shift-k`
+deletes it, `alt-up` / `alt-down` move it, `alt-shift-up` / `alt-shift-down`
+copy it above / below, `cmd-]` / `cmd-[` indent / outdent it; all of them take
+every line of the selection. With nothing selected, `cmd-c` and `cmd-x` take the
+whole line, and `cmd-v` puts it back above the caret's line. `cmd-enter` stays
+Ruche's: Zed opens a line below with it.
+
 To keep one as a file, `cmd-shift-s` asks where, starting from the folder of the
 terminal you used last. The name it suggests ends in `.md`; type any other
 extension. It is a copy: what you write in the draft afterwards is not in the
