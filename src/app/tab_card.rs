@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClipboardItem, Context, Deferred, FontWeight, Rgba, SharedString, Stateful, Task, anchored,
-    deferred, div, prelude::*, px, relative, svg,
+    Animation, AnimationExt, ClipboardItem, Context, Deferred, FontWeight, Rgba, SharedString,
+    Stateful, Task, anchored, deferred, div, ease_in_out, font, prelude::*, px, relative, svg,
 };
 
 use super::assets;
@@ -41,6 +41,11 @@ const DETAIL_GAP: f32 = 5.0;
 /// that copies it.
 const DETAIL_GROUP: &str = "detail";
 
+/// Under the pointer, a branch too long for its line shows its start for that
+/// long, then slides to its end at that speed, in pixels per second.
+const SLIDE_PAUSE: Duration = Duration::from_millis(500);
+const SLIDE_SPEED: f32 = 60.0;
+
 /// That button and its icon. It is larger than its place in the line.
 const COPY_BUTTON_SIZE: f32 = 22.0;
 const COPY_ICON_SIZE: f32 = 13.0;
@@ -68,6 +73,22 @@ pub(super) struct TabDetails {
     status: Option<StatusLine>,
 }
 
+/// The last `columns` characters of a name, an ellipsis in place of the first
+/// ones: what tells two branches apart is at the end.
+fn without_start(name: &str, columns: usize) -> String {
+    let kept = columns.saturating_sub(1);
+    let hidden = name.chars().count().saturating_sub(kept);
+    std::iter::once('…')
+        .chain(name.chars().skip(hidden))
+        .collect()
+}
+
+/// How far the slide is when `progress` of the whole is over, of which `pause`
+/// is spent at the start. All from 0 to 1.
+fn slid(progress: f32, pause: f32) -> f32 {
+    ease_in_out(((progress - pause) / (1.0 - pause)).clamp(0.0, 1.0))
+}
+
 /// What a card gives to copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Copied {
@@ -79,8 +100,9 @@ enum Copied {
 pub(super) struct TabCards {
     /// The tab whose card is open.
     open: Option<SessionId>,
-    /// Whether the pointer is on the card.
+    /// Whether the pointer is on the card, and on the line of the branch.
     has_pointer: bool,
+    on_branch: bool,
     /// What was just copied from it.
     copied: Option<Copied>,
     copied_task: Option<Task<()>>,
@@ -146,6 +168,7 @@ impl Workspace {
         let cards = &mut self.tab_cards;
         cards.closing = None;
         cards.has_pointer = false;
+        cards.on_branch = false;
         cards.copied = None;
         if cards.open.take().is_some() {
             cards.closed_at = Some(Instant::now());
@@ -273,9 +296,9 @@ impl Workspace {
             - 2.0 * (CARD_PADDING + CARD_BORDER)
             - DETAIL_GAP
             - (COPY_BUTTON_SIZE - 2.0 * COPY_OVERFLOW);
-        let value = |name: &'static str, text: SharedString, room: f32| {
+        let folder = |text: SharedString| {
             div()
-                .debug_selector(move || name.to_string())
+                .debug_selector(|| "folder".to_string())
                 .flex_none()
                 .max_w(px(room))
                 .child(text)
@@ -289,7 +312,12 @@ impl Workspace {
         });
         let branch = details.branch.clone().map(|branch| {
             detail()
+                .id("branch-line")
                 .group(DETAIL_GROUP)
+                .on_hover(cx.listener(|workspace, hovered: &bool, _, cx| {
+                    workspace.tab_cards.on_branch = *hovered;
+                    cx.notify();
+                }))
                 .text_color(theme.text_accent)
                 .child(
                     svg()
@@ -298,11 +326,7 @@ impl Workspace {
                         .size(px(BRANCH_ICON_SIZE))
                         .text_color(theme.text_accent),
                 )
-                .child(value(
-                    "branch",
-                    branch.clone().into(),
-                    room - BRANCH_ICON_SIZE - DETAIL_GAP,
-                ))
+                .child(self.branch_name(&branch, room - BRANCH_ICON_SIZE - DETAIL_GAP, cx))
                 .child(self.copy_button(Copied::Branch, branch, cx))
         });
         let chips = details.status.as_ref().map(|status| self.chips(status));
@@ -333,7 +357,7 @@ impl Workspace {
             .child(
                 detail()
                     .group(DETAIL_GROUP)
-                    .child(value("folder", path, room))
+                    .child(folder(path))
                     .child(self.copy_button(Copied::Folder, session.cwd.clone(), cx)),
             )
             .children(branch)
@@ -345,6 +369,48 @@ impl Workspace {
                 .child(card),
         )
         .with_priority(1)
+    }
+
+    /// A branch, always on one line. One too long for the `room` there is loses
+    /// its start; under the pointer it shows it, then slides to its end.
+    fn branch_name(&self, branch: &str, room: f32, cx: &Context<Self>) -> gpui::Div {
+        // In the terminal's font every character is as wide.
+        let text_system = cx.text_system();
+        let family = SharedString::from(self.settings.buffer_font_family.clone());
+        let size = px(self.settings.ui_font_size * DETAIL_SCALE);
+        let character = text_system
+            .advance(text_system.resolve_font(&font(family)), size, 'm')
+            .map_or(size * 0.6, |advance| advance.width);
+        let columns = (px(room) / character).floor() as usize;
+        let length = branch.chars().count();
+        let name = SharedString::from(branch.to_string());
+
+        let line = div()
+            .debug_selector(|| "branch".to_string())
+            .flex_none()
+            .whitespace_nowrap();
+        if length <= columns {
+            return line.child(name);
+        }
+        let line = line.w(px(room)).overflow_hidden();
+        if !self.tab_cards.on_branch {
+            return line.child(SharedString::from(without_start(branch, columns)));
+        }
+        let hidden = character * length as f32 - px(room);
+        let slide = Duration::from_secs_f32(f32::from(hidden) / SLIDE_SPEED);
+        let whole = SLIDE_PAUSE + slide;
+        let pause = SLIDE_PAUSE.div_duration_f32(whole);
+        line.child(
+            div()
+                .debug_selector(|| "sliding-branch".to_string())
+                .relative()
+                .child(name)
+                .with_animation(
+                    "slide",
+                    Animation::new(whole).with_easing(move |progress| slid(progress, pause)),
+                    move |name, slid| name.left(-hidden * slid),
+                ),
+        )
     }
 
     /// Copies `text`. Shown while its line is hovered; a check then takes the
@@ -590,13 +656,27 @@ mod tests {
         daemon.shutdown();
     }
 
+    #[test]
+    fn a_long_branch_loses_its_start_and_slides_to_its_end() {
+        let branch = "feat/creative-print-editor-carousel";
+        assert_eq!(without_start(branch, 10), "…-carousel");
+        assert_eq!(without_start("été/œuvre", 6), "…œuvre");
+        assert_eq!(without_start(branch, 0), "…");
+
+        // A quarter of the time at the start, then to the end and no further.
+        assert_eq!((slid(0.0, 0.25), slid(0.25, 0.25)), (0.0, 0.0));
+        assert!(slid(0.4, 0.25) < slid(0.6, 0.25));
+        assert_eq!(slid(1.0, 0.25), 1.0);
+    }
+
     #[gpui::test]
     fn the_pointer_goes_to_the_card_to_copy_from_it(cx: &mut TestAppContext) {
+        const BRANCH: &str = "feat/creative-print-editor-carousel-screencasts";
         let (daemon, config) = start_daemon("tab-card-copy");
         std::fs::create_dir_all(config.state_dir.join(".git")).unwrap();
         std::fs::write(
             config.state_dir.join(".git/HEAD"),
-            "ref: refs/heads/feat/copy",
+            format!("ref: refs/heads/{BRANCH}"),
         )
         .unwrap();
         let (workspace, cx) = open_workspace(&config, cx);
@@ -635,25 +715,44 @@ mod tests {
         wait(CLOSE_DELAY * 4, cx);
         assert_eq!(open_card(&workspace, cx), Some(first));
 
-        // A short text is on one line, with its button right after; a long one
-        // takes the width of the card, and leaves room for the button.
+        // The branch is on one line, the folder on as many as it needs; each has
+        // its button right after, within the card.
         let card = cx.debug_bounds("tab-card").unwrap();
-        for _ in 0..2 {
-            let [short, short_button, long, long_button] =
-                ["branch", "copy-branch", "folder", "copy-folder"]
-                    .map(|name| cx.debug_bounds(name).unwrap());
-            assert!(short.size.height < px(25.0), "{short:?}");
-            assert!(short.size.width > px(40.0), "{short:?}");
-            assert!(short_button.left() - short.right() < px(6.0));
-            assert!(long.size.height < px(80.0), "{long:?}");
-            assert!(long.size.width > card.size.width * 0.75, "{long:?}");
-            assert!(
-                long_button.right() <= card.right() - px(8.0),
-                "{long_button:?}"
-            );
-            // The same once drawn again.
-            draw(cx);
-        }
+        let check_lines = |cx: &mut VisualTestContext| {
+            let one_line = px(25.0);
+            for (text, button, highest) in [
+                ("branch", "copy-branch", one_line),
+                ("folder", "copy-folder", px(80.0)),
+            ] {
+                let text = cx.debug_bounds(text).unwrap();
+                let button = cx.debug_bounds(button).unwrap();
+                assert!(text.size.width > card.size.width * 0.7, "{text:?}");
+                assert!(text.size.height < highest, "{text:?}");
+                assert!(button.left() >= text.right(), "{text:?} {button:?}");
+                assert!(
+                    button.left() - text.right() < px(6.0),
+                    "{text:?} {button:?}"
+                );
+                assert!(button.right() <= card.right() - px(8.0), "{button:?}");
+            }
+        };
+        check_lines(cx);
+        // The same once drawn again.
+        draw(cx);
+        check_lines(cx);
+        assert_eq!(cx.debug_bounds("sliding-branch"), None);
+
+        // Under the pointer, the branch starts from its first character. The
+        // button does not move.
+        cx.simulate_mouse_move(branch, None, none);
+        draw(cx);
+        check_lines(cx);
+        let sliding = cx.debug_bounds("sliding-branch").unwrap();
+        assert_eq!(sliding.left(), cx.debug_bounds("branch").unwrap().left());
+        assert_eq!(cx.debug_bounds("copy-branch").unwrap().center(), branch);
+        cx.simulate_mouse_move(folder, None, none);
+        draw(cx);
+        assert!(!workspace.read_with(cx, |workspace, _| workspace.tab_cards.on_branch));
 
         // The whole path, not the short one it shows. The keyboard stays in
         // the terminal.
@@ -670,7 +769,8 @@ mod tests {
         cx.simulate_mouse_move(branch, None, none);
         draw(cx);
         cx.simulate_click(branch, none);
-        let feature = Some("feat/copy".to_string());
+        // The whole name, not what the line shows.
+        let feature = Some(BRANCH.to_string());
         assert_eq!(copied(cx), (Some(Copied::Branch), feature.clone()));
         wait(COPIED_DURATION, cx);
         assert_eq!(copied(cx), (None, feature));
