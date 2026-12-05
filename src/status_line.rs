@@ -2,7 +2,7 @@
 //! account, the model, the effort and how full the context is.
 //!
 //! The line comes from the user's own script and looks like
-//! ` celavi  Opus 5.5 xhigh ctx 53% [CAVEMAN]`, the account on a background of
+//! ` celavi  Opus 5.5 xhigh ctx 53% history`, the account on a background of
 //! its own. With another script, whatever is not recognized is left out.
 
 use crate::protocol::{Cell, Color, Line, flags};
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn the_whole_line_is_read() {
-        let status = row(" celavi ", " Opus 5.5 xhigh ctx 53% [CAVEMAN] history");
+        let status = row(" celavi ", " Opus 5.5 xhigh ctx 53% history");
         let mode = plain("  ⏵⏵ auto mode on (shift+tab to cycle)");
         assert_eq!(
             read(&screen(vec![status, mode]), 60),
@@ -196,7 +196,7 @@ mod tests {
     fn what_is_missing_is_left_out() {
         let read = |line: Line| read(&screen(vec![line]), 60);
         // Before the first answer, there is no context yet.
-        let new = read(row(" pictarine ", " Haiku 5.5 [CAVEMAN] history")).unwrap();
+        let new = read(row(" pictarine ", " Haiku 5.5 [BADGE] history")).unwrap();
         assert_eq!(new.account.unwrap().name, "pictarine");
         assert_eq!(new.model.as_deref(), Some("Haiku 5.5"));
         assert_eq!((new.effort, new.context), (None, None));

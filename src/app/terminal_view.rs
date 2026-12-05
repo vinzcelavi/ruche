@@ -1999,7 +1999,7 @@ mod tests {
                     let text = match last - row {
                         4 | 2 => rule.as_str(),
                         3 => "> history",
-                        1 => " [CAVEMAN] history",
+                        1 => " Haiku 5.5 history",
                         _ => "some history",
                     };
                     (row, text_line(text))
