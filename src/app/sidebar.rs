@@ -5,8 +5,8 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt, AnyElement, BorderStyle, Bounds, ClickEvent, ContentMask, Context,
     HighlightStyle, MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString, Stateful,
-    StyledText, TextRun, Window, anchored, canvas, deferred, div, fill, font, point, prelude::*,
-    px, quad, rgb, size, svg,
+    StyledText, TextRun, Window, anchored, canvas, deferred, div, fill, font, linear_color_stop,
+    linear_gradient, point, prelude::*, px, quad, rgb, size, svg,
 };
 
 use super::assets;
@@ -54,6 +54,15 @@ pub(super) const LABEL_SCALE: f32 = 0.875;
 
 /// Around the buttons of the bottom bar.
 pub(super) const BOTTOM_BAR_PADDING: f32 = 8.0;
+
+/// The bottom bar floats over the end of the list, which fades out under it
+/// over that height, its own included.
+const BOTTOM_BAR_HEIGHT: f32 = ROW_HEIGHT + 2.0 * BOTTOM_BAR_PADDING;
+const BOTTOM_FADE_HEIGHT: f32 = BOTTOM_BAR_HEIGHT + 24.0;
+
+/// Over the buttons, a line of the text's color, that faint at its middle and
+/// gone at its ends.
+const BOTTOM_LINE_ALPHA: f32 = 0.15;
 
 /// Height of a section's label ("PINNED", "PROJECTS", "TABS", "DRAFTS"), and the
 /// part of it that keeps the label away from the section above.
@@ -487,7 +496,9 @@ impl Workspace {
             .on_drop(cx.listener(|workspace, dragged: &DraggedTab, _, cx| {
                 workspace.move_tab(dragged.id, usize::MAX, cx);
             }))
-            .children(rows);
+            .children(rows)
+            // The last tab can come out from under the bottom bar.
+            .child(div().flex_none().h(px(BOTTOM_BAR_HEIGHT)));
         // Always there, unlike a project's: alt changes its icon under the
         // pointer only, not each time the keyboard uses alt.
         let new_tab = self
@@ -507,14 +518,65 @@ impl Workspace {
             .on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.toggle_settings(window, cx);
             }));
-        let bottom_bar = div()
+        // Over the list: the tabs fade out above the buttons, and no click
+        // reaches those hidden under them; the wheel still scrolls the list.
+        let buttons = div()
             .flex()
-            .flex_none()
             .items_center()
             .justify_between()
             .p(px(BOTTOM_BAR_PADDING))
+            .block_mouse_except_scroll()
             .child(new_tab)
             .child(gear);
+        let fade = linear_gradient(
+            180.0,
+            linear_color_stop(
+                Rgba {
+                    a: 0.0,
+                    ..surfaces.sidebar
+                },
+                0.0,
+            ),
+            linear_color_stop(
+                surfaces.sidebar,
+                1.0 - BOTTOM_BAR_HEIGHT / BOTTOM_FADE_HEIGHT,
+            ),
+        );
+        let line_color = Rgba {
+            a: BOTTOM_LINE_ALPHA,
+            ..self.theme.text
+        };
+        let clear = Rgba {
+            a: 0.0,
+            ..line_color
+        };
+        let half = |from: Rgba, to: Rgba| {
+            div().flex_1().h_full().bg(linear_gradient(
+                90.0,
+                linear_color_stop(from, 0.0),
+                linear_color_stop(to, 1.0),
+            ))
+        };
+        let line = div()
+            .flex()
+            .flex_none()
+            .h(px(1.0))
+            .mx(px(LIST_PADDING_X))
+            .child(half(clear, line_color))
+            .child(half(line_color, clear));
+        let bottom_bar = div()
+            .absolute()
+            .left(px(margin))
+            .right_0()
+            .bottom(px(margin))
+            .h(px(BOTTOM_FADE_HEIGHT))
+            .flex()
+            .flex_col()
+            .justify_end()
+            .bg(fade)
+            .when(floating, |bar| bar.rounded_b(px(CARD_RADIUS)))
+            .child(line)
+            .child(buttons);
 
         div()
             .id("sidebar")
@@ -1471,6 +1533,45 @@ mod tests {
         });
         assert_eq!(click_row(&[Label, Project, Tab], cx), terminal);
         assert!(is_draft(click_row(&[Label, Project, Tab, Label, Tab], cx)));
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_bottom_bar_floats_over_the_end_of_the_list(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("bottom-bar");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_resize(size(px(900.0), px(330.0)));
+        for count in 2..=8 {
+            cx.simulate_keystrokes("cmd-alt-t");
+            wait_until(&workspace, cx, |workspace, _| {
+                workspace.sessions.len() == count
+            });
+        }
+        cx.simulate_keystrokes("cmd-1");
+        cx.update(|window, cx| window.draw(cx).clear());
+        let active = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| workspace.active_session(cx).unwrap())
+        };
+        let first = active(cx);
+        let sidebar = cx.update(|window, cx| workspace.read(cx).sidebar_bounds(window));
+        // Between the two buttons, over a tab: the click is the bar's.
+        let bar = point(
+            sidebar.center().x,
+            sidebar.bottom() - px(BOTTOM_BAR_HEIGHT / 2.0),
+        );
+        let under = (0..8).any(|index| {
+            let name = Box::leak(format!("tab-{index}").into_boxed_str());
+            cx.debug_bounds(name).is_some_and(|tab| tab.contains(&bar))
+        });
+        assert!(under, "no tab under the bar");
+        click(bar, cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(active(cx), first);
+        // Above the buttons, in the fade, tabs can still be clicked.
+        click(bar - point(px(0.0), px(BOTTOM_BAR_HEIGHT)), cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_ne!(active(cx), first);
         daemon.shutdown();
     }
 
