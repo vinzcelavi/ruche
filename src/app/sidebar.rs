@@ -28,9 +28,12 @@ pub(super) const TITLE_BAR_HEIGHT: f32 = 34.0;
 pub(super) const HEADER_HEIGHT: f32 = 40.0;
 
 /// A floating sidebar: its distance to the window's edges, and the radius of
-/// its corners.
+/// its corners, which follow the window's at that distance.
 pub(super) const CARD_MARGIN: f32 = 8.0;
-pub(super) const CARD_RADIUS: f32 = 16.0;
+pub(super) const CARD_RADIUS: f32 = WINDOW_RADIUS - CARD_MARGIN;
+
+/// Radius of the window's corners, as macOS cuts them (measured on macOS 27).
+const WINDOW_RADIUS: f32 = 16.0;
 
 /// Thickness of the frame painted around a translucent card. Enough for the
 /// frame's own rounded corners to stay out of sight.
