@@ -18,6 +18,7 @@ use super::image_tags::ImageTags;
 use super::link::{self, LinkEvent};
 use super::name_editor::{NameEditor, NameEditorEvent};
 use super::notifications::{self, Notification};
+use super::processes::Processes;
 use super::project_icons::ProjectIcon;
 use super::settings_panel::SettingsPanel;
 use super::sidebar::{MenuTarget, display_title};
@@ -29,8 +30,8 @@ use crate::daemon::DaemonConfig;
 use crate::groups::{Groups, Section};
 use crate::layout::{Axis, Direction, Layout, Rect, SavedLayout};
 use crate::protocol::{
-    ACCOUNTS_VERSION, ClaudeState, ClientMessage, ServerMessage, SessionId, SessionInfo,
-    SessionKind,
+    ACCOUNTS_VERSION, ClaudeState, ClientMessage, PROCESSES_VERSION, ServerMessage, SessionId,
+    SessionInfo, SessionKind,
 };
 use crate::settings::Settings;
 use crate::surfaces::opaque_panel;
@@ -125,6 +126,8 @@ pub struct Workspace {
     pub(super) last_terminal: Option<SessionId>,
     /// How many waiting tabs the Dock shows.
     pub(super) dock_badge: usize,
+    /// What the shells of the tabs run, when the daemon tells.
+    pub(super) processes: Processes,
     /// Sessions asked for and not yet confirmed by the daemon. Between the
     /// daemon's new list and its confirmation, the new tab is listed but not
     /// on screen yet. Each with the project it goes in, if any.
@@ -207,6 +210,7 @@ impl Workspace {
             focused: None,
             last_terminal: None,
             dock_badge: 0,
+            processes: Processes::default(),
             pending_creates: VecDeque::new(),
             pending_split: None,
             dragged_divider: None,
@@ -350,6 +354,7 @@ impl Workspace {
         self.clear_panes();
         self.layout_received = false;
         self.groups = None;
+        self.processes.clear();
         self.asked_for_first_session = false;
         let mut events = link::start(self.daemon.clone());
         self.link_task = cx.spawn_in(window, async move |workspace, cx| {
@@ -371,6 +376,7 @@ impl Workspace {
                 self.link = Link::Connected(writer);
                 self.send(ClientMessage::List, cx);
                 self.send(ClientMessage::GetLayout, cx);
+                self.watch_processes(window, cx);
             }
             LinkEvent::Message(message) => self.on_message(message, window, cx),
             LinkEvent::Lost(reason) => {
@@ -382,6 +388,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Asks the daemon to tell what the shells run, if it knows how: an older
+    /// one would hang up at the request, and the icons then simply show
+    /// nothing.
+    fn watch_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let config = self.daemon.clone();
+        let version = cx
+            .background_executor()
+            .spawn(async move { link::version(&config) });
+        cx.spawn_in(window, async move |workspace, cx| {
+            if version.await >= PROCESSES_VERSION {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.send(ClientMessage::WatchProcesses, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     fn on_message(&mut self, message: ServerMessage, window: &mut Window, cx: &mut Context<Self>) {
         match message {
             ServerMessage::Sessions(sessions) => {
@@ -391,6 +415,8 @@ impl Workspace {
                 self.image_tags
                     .retain(|id, _| sessions.iter().any(|session| session.id == *id));
                 self.tab_cards.retain(&self.sessions);
+                self.processes
+                    .retain(|id| sessions.iter().any(|session| session.id == id));
                 self.fetch_details_at_work(&before, cx);
                 // The saved layout decides what goes on screen first.
                 if self.layout_received {
@@ -423,6 +449,7 @@ impl Workspace {
             // For `ruche edit`.
             ServerMessage::EditDone { .. } => {}
             ServerMessage::Error { message } => eprintln!("ruche: daemon: {message}"),
+            ServerMessage::Processes(running) => self.processes.update(running, self.focused),
         }
     }
 
@@ -582,6 +609,7 @@ impl Workspace {
 
     fn set_focused(&mut self, id: SessionId) {
         self.focused = Some(id);
+        self.processes.seen(id);
         if !is_draft(id) {
             self.last_terminal = Some(id);
         }

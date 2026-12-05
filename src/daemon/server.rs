@@ -66,6 +66,8 @@ struct Client {
     sender: Sender<ServerMessage>,
     /// Kept to hang up on the client when the daemon stops.
     stream: UnixStream,
+    /// Asked to be told what the shells run.
+    watches_processes: bool,
 }
 
 #[derive(Default)]
@@ -83,6 +85,9 @@ struct State {
     saved_json: String,
     /// The `ruche edit`s waiting for the app, by the file they edit.
     edits: HashMap<String, (ClientId, Sender<ServerMessage>)>,
+    /// What the shells ran at the last look, as last told to the clients that
+    /// watch.
+    processes: Vec<(SessionId, String)>,
 }
 
 impl State {
@@ -285,7 +290,7 @@ fn acquire_lock(config: &DaemonConfig) -> io::Result<File> {
 }
 
 /// How often the daemon looks at what no event announces: the shells'
-/// working directories.
+/// working directories, and what they run.
 const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn tick_loop(inner: &std::sync::Weak<Inner>) {
@@ -304,6 +309,22 @@ fn tick_loop(inner: &std::sync::Weak<Inner>) {
         }
         if moved {
             inner.announce(&mut state);
+        }
+        let processes: Vec<_> = state
+            .sessions
+            .iter()
+            .filter_map(|session| Some((session.id(), session.foreground_process()?)))
+            .collect();
+        if processes != state.processes {
+            state.processes = processes;
+            let message = ServerMessage::Processes(state.processes.clone());
+            for client in state
+                .clients
+                .values()
+                .filter(|client| client.watches_processes)
+            {
+                let _ = client.sender.send(message.clone());
+            }
         }
     }
 }
@@ -360,6 +381,7 @@ fn serve_client(inner: &Arc<Inner>, stream: UnixStream) -> io::Result<()> {
             Client {
                 sender: sender.clone(),
                 stream: stream.try_clone()?,
+                watches_processes: false,
             },
         );
         id
@@ -599,6 +621,14 @@ impl Inner {
             }
             ClientMessage::GetVersion => {
                 let _ = sender.send(ServerMessage::Version(protocol::VERSION));
+            }
+            ClientMessage::WatchProcesses => {
+                let mut state = self.state.lock().unwrap();
+                if let Some(client) = state.clients.get_mut(&client) {
+                    client.watches_processes = true;
+                }
+                // As of the last look; the next one tells what changed since.
+                let _ = sender.send(ServerMessage::Processes(state.processes.clone()));
             }
             ClientMessage::Shutdown => {
                 log("a client asked to stop everything");

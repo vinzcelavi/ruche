@@ -188,7 +188,7 @@ installation.
 
 Each tab where Claude is shows it: Claude Code's animated star while it works,
 Claude's mark otherwise, in the theme's warning color when it waits for you (to
-grant a permission, or to answer the question its turn ended on) and gray the
+grant a permission, or to answer a question in the last three lines of its turn) and gray the
 rest of the time. A waiting mark wiggles until you answer, and the Dock shows how
 many tabs wait. An interrupted Claude rests, as its title tells. The star takes
 the background color of the account's badge, when your status line starts with
@@ -215,6 +215,19 @@ when it waits, and its prompts are not shown over the word `history`. Your
 The hooks also tell where Claude Code keeps its configuration (`~/.claude`, or
 `CLAUDE_CONFIG_DIR`). The prompts shown over the word `history` are read there,
 from `history.jsonl`.
+
+## Terminal status
+
+A tab where Claude is not shows a `>_` icon. While its shell runs something, a
+lighter band sweeps across the icon every two seconds. When that ends in a tab
+you are not typing in, the icon wiggles until you come to the tab or start
+something else in it. The daemon looks once a second, so a command that short
+may go unseen.
+
+The daemon tells the app what the shells run, and only a daemon of this build or
+later can: after an update, both take effect once the daemon restarts (**Ruche →
+Quit and Stop All Sessions**, then open Ruche again). With an older daemon the
+icon simply stays still.
 
 ## How it works
 

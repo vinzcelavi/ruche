@@ -11,6 +11,7 @@ use gpui::{
 
 use super::assets;
 use super::drafts::{self, Draft, is_draft};
+use super::processes::{SHIMMER_CYCLE, shimmer_band};
 use super::project_icons::PROJECT_ICON_SIZE;
 use super::tab_card::CARD_GAP;
 use super::workspace::Workspace;
@@ -1098,7 +1099,7 @@ impl Workspace {
             .child(if has_claude(session) {
                 self.render_status(session)
             } else {
-                self.terminal_icon()
+                self.terminal_icon(session)
             })
             .child(self.render_tab_title(session, title, renaming, indent, window))
             .children(self.render_tab_card(
@@ -1109,20 +1110,55 @@ impl Workspace {
             .when(!renaming, |tab| tab.child(self.close_button(id, cx)))
     }
 
-    /// The icon of a tab where Claude is not.
-    fn terminal_icon(&self) -> AnyElement {
-        div()
+    /// The icon of a tab where Claude is not: a lighter band sweeps across it
+    /// while the shell runs something, and it wiggles once that is over, until
+    /// the user comes to the tab.
+    fn terminal_icon(&self, session: &SessionInfo) -> AnyElement {
+        let id = session.id;
+        let icon = |color: Rgba| {
+            svg()
+                .flex_none()
+                .path(assets::TERMINAL)
+                .size(px(TERMINAL_ICON_SIZE))
+                .text_color(color)
+        };
+        let slot = div()
             .flex()
             .flex_none()
             .justify_center()
-            .w(px(SPINNER_WIDTH))
-            .child(
-                svg()
-                    .path(assets::TERMINAL)
-                    .size(px(TERMINAL_ICON_SIZE))
-                    .text_color(self.theme.text_muted),
-            )
-            .into_any_element()
+            .w(px(SPINNER_WIDTH));
+        let (muted, light) = (self.theme.text_muted, self.theme.text);
+        let alive = session.exited.is_none();
+        if alive && self.processes.runs(id) {
+            let shimmering = div()
+                .relative()
+                .size(px(TERMINAL_ICON_SIZE))
+                .with_animation(
+                    ("shimmer", id as usize),
+                    Animation::new(SHIMMER_CYCLE).repeat(),
+                    move |frame, progress| {
+                        let (left, width) = shimmer_band(progress);
+                        let (left, width) = (left * TERMINAL_ICON_SIZE, width * TERMINAL_ICON_SIZE);
+                        // The lighter icon, seen through the band only.
+                        let band = div()
+                            .absolute()
+                            .top_0()
+                            .left(px(left))
+                            .w(px(width))
+                            .h_full()
+                            .overflow_hidden()
+                            .child(icon(light).absolute().top_0().left(px(-left)));
+                        frame.child(icon(muted)).child(band)
+                    },
+                );
+            return slot.child(shimmering).into_any_element();
+        }
+        if alive && self.processes.finished(id) {
+            return slot
+                .child(super::waiting::wiggling(icon(muted), id))
+                .into_any_element();
+        }
+        slot.child(icon(muted)).into_any_element()
     }
 
     /// What Claude is doing in a tab, as an icon.

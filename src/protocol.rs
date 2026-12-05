@@ -15,10 +15,13 @@ pub type SessionId = u64;
 
 /// What this build's daemon can do, for `ServerMessage::Version`. Bumped when
 /// the app comes to need something an older daemon does not know.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The first version that opens tabs with an account.
 pub const ACCOUNTS_VERSION: u32 = 1;
+
+/// The first version that tells what the shells run (`WatchProcesses`).
+pub const PROCESSES_VERSION: u32 = 2;
 
 /// Upper bound on a frame's payload, to reject garbage lengths early.
 const MAX_FRAME_LEN: u32 = 64 * 1024 * 1024;
@@ -153,6 +156,9 @@ pub enum ClientMessage {
     EditDone {
         path: String,
     },
+    /// Asks for `ServerMessage::Processes`, now and whenever it changes, for
+    /// as long as the connection lasts.
+    WatchProcesses,
 }
 
 /// What Claude is doing in a tab, as told by its hooks.
@@ -261,6 +267,9 @@ pub enum ServerMessage {
     EditDone {
         path: String,
     },
+    /// The process each session's shell runs in the foreground, for the
+    /// clients that sent `WatchProcesses`. A session left out runs nothing.
+    Processes(Vec<(SessionId, String)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -535,6 +544,7 @@ mod tests {
             ClientMessage::EditDone {
                 path: "/tmp/claude-prompt.md".to_string(),
             },
+            ClientMessage::WatchProcesses,
         ];
         let server = vec![
             ServerMessage::Sessions(vec![SessionInfo {
@@ -584,6 +594,7 @@ mod tests {
             ServerMessage::EditDone {
                 path: "/tmp/claude-prompt.md".to_string(),
             },
+            ServerMessage::Processes(vec![(2, "cargo".to_string())]),
         ];
 
         let mut wire = Vec::new();

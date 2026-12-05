@@ -536,6 +536,44 @@ fn close_without_force_spares_a_busy_session() {
 }
 
 #[test]
+fn clients_that_ask_are_told_what_the_shells_run() {
+    let (daemon, config) = start("processes", "true");
+    let mut watcher = connect(&config);
+    let id = create(&mut watcher, SessionKind::Shell);
+    let mut other = connect(&config);
+    let mut viewer = Viewer::attach(&config, id);
+    let processes = |watcher: &mut Connection| {
+        recv_until(watcher, |message| match message {
+            ServerMessage::Processes(processes) => Some(processes),
+            _ => None,
+        })
+    };
+    // The answer comes at once, then only when something changes.
+    watcher.send(&ClientMessage::WatchProcesses).unwrap();
+    assert_eq!(processes(&mut watcher), vec![]);
+    viewer.type_text("sleep 30\n");
+    assert_eq!(processes(&mut watcher), vec![(id, "sleep".to_string())]);
+    viewer.type_text("\u{3}");
+    assert_eq!(processes(&mut watcher), vec![]);
+
+    // Nothing for a client that did not ask.
+    other.send(&ClientMessage::List).unwrap();
+    other
+        .stream()
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    loop {
+        match other.recv() {
+            Ok(Some(ServerMessage::Processes(_))) => panic!("told without asking"),
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the daemon hung up"),
+            Err(_) => break,
+        }
+    }
+    daemon.shutdown();
+}
+
+#[test]
 fn titles_follow_the_program_until_the_user_names_the_tab() {
     let (daemon, config) = start("titles", "printf '\\033]2;from the program\\007'; cat");
     let mut connection = connect(&config);
