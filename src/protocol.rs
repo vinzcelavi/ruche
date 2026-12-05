@@ -160,7 +160,7 @@ pub enum ClientMessage {
 pub enum ClaudeState {
     /// Working on a prompt.
     Working,
-    /// Waiting for the user: a permission to grant, or a prompt left idle.
+    /// Waiting for the user, to grant a permission for instance.
     Waiting,
     /// Finished its turn.
     Done,

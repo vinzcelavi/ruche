@@ -101,8 +101,8 @@ sessions only; **never edit the user's `~/.claude/settings.json`**.
 |---|---|
 | `SessionStart` | record `session_id` in `sessions.json` |
 | `UserPromptSubmit` | working |
-| `Notification` | waiting for you (permission or idle prompt) |
-| `Stop` | done |
+| `Notification` | waiting for you (a permission for instance); nothing for the idle reminder |
+| `Stop` | done, or waiting for you when the turn ends on a question |
 
 The hook reads its JSON on stdin and `RUCHE_SESSION_ID` from the environment.
 It must return fast and never block Claude, even when the daemon is down.

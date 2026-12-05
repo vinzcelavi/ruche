@@ -18,26 +18,12 @@ pub struct Notification {
     pub body: String,
 }
 
-/// What Claude Code says when a prompt has been left idle for a minute.
-const IDLE_MESSAGE: &str = "Claude is waiting for your input";
-
-/// What to tell the user when a tab's Claude goes from a state to another,
-/// `message` being what Claude said about it. `None` when there is nothing to
-/// tell.
-pub fn body(
-    previous: Option<ClaudeState>,
-    next: ClaudeState,
-    message: Option<String>,
-) -> Option<String> {
-    match next {
+/// What to tell the user when a tab's Claude gets to a state, `message` being
+/// what Claude said about it. `None` when there is nothing to tell.
+pub fn body(state: ClaudeState, message: Option<String>) -> Option<String> {
+    match state {
         ClaudeState::Working => None,
         ClaudeState::Done => Some("Claude has finished".to_string()),
-        // The reminder that follows the end of a turn: already told.
-        ClaudeState::Waiting
-            if previous == Some(ClaudeState::Done) && message.as_deref() == Some(IDLE_MESSAGE) =>
-        {
-            None
-        }
         ClaudeState::Waiting => {
             Some(message.unwrap_or_else(|| "Claude is waiting for you".to_string()))
         }
@@ -121,24 +107,16 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_a_turn_is_told_once() {
+    fn the_user_is_told_when_it_is_their_turn() {
         use ClaudeState::{Done, Waiting, Working};
-        let idle = || Some(IDLE_MESSAGE.to_string());
         let permission = || Some("Claude needs your permission to use Bash".to_string());
+        assert_eq!(body(Done, None).as_deref(), Some("Claude has finished"));
+        assert_eq!(body(Waiting, permission()), permission());
         assert_eq!(
-            body(Some(Working), Done, None).as_deref(),
-            Some("Claude has finished")
-        );
-        assert_eq!(body(Some(Done), Waiting, idle()), None);
-        // Interrupted, Claude never said it was done.
-        assert_eq!(body(Some(Working), Waiting, idle()), idle());
-        // Claude can go on by itself after the end of a turn, and then ask.
-        assert_eq!(body(Some(Done), Waiting, permission()), permission());
-        assert_eq!(
-            body(Some(Working), Waiting, None).as_deref(),
+            body(Waiting, None).as_deref(),
             Some("Claude is waiting for you")
         );
-        assert_eq!(body(Some(Waiting), Working, None), None);
+        assert_eq!(body(Working, None), None);
     }
 
     #[test]

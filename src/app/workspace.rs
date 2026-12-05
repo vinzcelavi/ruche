@@ -993,11 +993,10 @@ impl Workspace {
         if !notifications::should_notify(on_screen, window.is_window_active()) {
             return;
         }
-        // The list still has the state before: the daemon sends it afterwards.
         let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
             return;
         };
-        let Some(body) = notifications::body(session.claude_state, state, message) else {
+        let Some(body) = notifications::body(state, message) else {
             return;
         };
         let folder = Path::new(&session.cwd).file_name().unwrap_or_default();
@@ -2253,30 +2252,21 @@ mod tests {
         ask(shown, None, cx);
         assert_eq!(posted.take()[0].body, "Claude is waiting for you");
 
-        // The end of a turn, and the reminder that comes a minute later.
-        for (event, message, state) in [
-            (HookEvent::Stop, None, ClaudeState::Done),
-            (
-                HookEvent::Notification,
-                Some("Claude is waiting for your input"),
-                ClaudeState::Waiting,
-            ),
-        ] {
-            workspace.update(cx, |workspace, cx| {
-                let hook = ClientMessage::Hook {
-                    id: hidden,
-                    event,
-                    claude_session_id: None,
-                    message: message.map(str::to_string),
-                    cwd: None,
-                    config_dir: None,
-                };
-                workspace.send(hook, cx);
-            });
-            wait_until(&workspace, cx, move |workspace, _| {
-                workspace.sessions[0].claude_state == Some(state)
-            });
-        }
+        // The end of a turn.
+        workspace.update(cx, |workspace, cx| {
+            let hook = ClientMessage::Hook {
+                id: hidden,
+                event: HookEvent::Stop,
+                claude_session_id: None,
+                message: None,
+                cwd: None,
+                config_dir: None,
+            };
+            workspace.send(hook, cx);
+        });
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.sessions[0].claude_state == Some(ClaudeState::Done)
+        });
         let bodies: Vec<String> = posted.take().into_iter().map(|told| told.body).collect();
         assert_eq!(bodies, ["Claude has finished"]);
         daemon.shutdown();

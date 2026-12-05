@@ -1364,8 +1364,11 @@ fn hooks_drive_the_status_broadcast_to_every_client() {
     expect("Stop", payload, Some(ClaudeState::Done), None);
     // The reminder that comes a minute later changes nothing: the next thing
     // the observer hears is the following prompt.
-    let idle = r#"{"session_id":"conv-7","hook_event_name":"Notification","message":"Claude is waiting for your input","notification_type":"idle_prompt"}"#;
-    fire_hook(&config, id, "Notification", idle);
+    let reminder = "Claude is waiting for your input";
+    let idle = format!(
+        r#"{{"session_id":"conv-7","hook_event_name":"Notification","message":"{reminder}","notification_type":"idle_prompt"}}"#
+    );
+    fire_hook(&config, id, "Notification", &idle);
     expect(
         "UserPromptSubmit",
         payload,
@@ -1374,7 +1377,7 @@ fn hooks_drive_the_status_broadcast_to_every_client() {
     );
     // Interrupted, Claude runs no `Stop`, and the reminder changes nothing
     // either: the app reads the title. A turn that ends on a question waits.
-    fire_hook(&config, id, "Notification", idle);
+    fire_hook(&config, id, "Notification", &idle);
     let question = r#"{"session_id":"conv-7","hook_event_name":"Stop","last_assistant_message":"Je rédige lequel ?"}"#;
     expect(
         "Stop",
