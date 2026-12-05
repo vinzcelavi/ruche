@@ -32,16 +32,36 @@ pub struct HookPayload {
     pub question: Option<String>,
 }
 
-/// The last line of a message, when it asks something. Markdown, quotes and
-/// brackets around it do not count.
+/// How many lines of text, from the end of a message, may ask the question.
+const QUESTION_LINES: usize = 3;
+
+/// A Markdown rule: `---`, `***` or `___`, spaces allowed in between.
+fn is_separator(line: &str) -> bool {
+    let mut marks = line.chars().filter(|c| !c.is_whitespace());
+    let Some(mark) = marks.next().filter(|mark| "-*_".contains(*mark)) else {
+        return false;
+    };
+    let mut count = 1;
+    marks.all(|c| {
+        count += 1;
+        c == mark
+    }) && count >= 3
+}
+
+/// The last of the closing lines of a message that asks something: Claude
+/// often adds a word or two after its question. Empty lines and separators
+/// are not lines of text; Markdown, quotes and brackets around a line do not
+/// count.
 fn question(message: &str) -> Option<String> {
-    let line = message
+    message
         .lines()
         .map(str::trim)
-        .rfind(|line| !line.is_empty())?;
-    let line = line.trim_matches(|c: char| "*_`#> «»\"“”'‘’()[]".contains(c));
-    line.ends_with(['?', '？'])
-        .then(|| line.chars().take(QUESTION_LENGTH).collect())
+        .filter(|line| !line.is_empty() && !is_separator(line))
+        .rev()
+        .take(QUESTION_LINES)
+        .map(|line| line.trim_matches(|c: char| "*_`#> «»\"“”'‘’()[]".contains(c)))
+        .find(|line| line.ends_with(['?', '？']))
+        .map(|line| line.chars().take(QUESTION_LENGTH).collect())
 }
 
 /// Parses a hook's stdin. Anything unexpected (empty, not JSON, other
@@ -178,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_last_line_that_asks_is_a_question() {
+    fn only_a_closing_line_that_asks_is_a_question() {
         assert_eq!(
             question("Done.\n\nShould I push?").as_deref(),
             Some("Should I push?")
@@ -199,6 +219,35 @@ mod tests {
             question(&format!("{}?", "a".repeat(300))).unwrap().len(),
             QUESTION_LENGTH
         );
+    }
+
+    #[test]
+    fn a_question_may_be_followed_by_two_lines_of_text() {
+        // A real end of a turn.
+        let turn = "…qu'il finira par oublier.\n\n**Et chez vous : ce genre de garde-fou, vous le mettez dans le code, ou vous comptez plutôt sur le prompt et les evals ?**\n\n---\n\nSi vous voulez une question moins directe : « Je serais curieux de savoir où vous placez la frontière entre ce que l'agent décide et ce que le code garantit. »";
+        assert_eq!(
+            question(turn).as_deref(),
+            Some(
+                "Et chez vous : ce genre de garde-fou, vous le mettez dans le code, ou vous comptez plutôt sur le prompt et les evals ?"
+            )
+        );
+        // Third line of text from the end, rules and empty lines left out.
+        assert_eq!(
+            question("Which one?\n\n***\n- one\n_ _ _\n\n- two\n").as_deref(),
+            Some("Which one?")
+        );
+        // The fourth is too far.
+        assert_eq!(question("Which one?\n- one\n- two\n- three"), None);
+        assert_eq!(question("Which one?\n\none\n\ntwo\n\nthree\n\nfour"), None);
+        // The last one that asks is the one shown.
+        assert_eq!(question("Sure?\nReally?\nBye.").as_deref(), Some("Really?"));
+        // A rule is three marks or more, all the same.
+        for rule in ["---", "***", "___", "- - -", "----------"] {
+            assert!(is_separator(rule), "{rule}");
+        }
+        for text in ["--", "-*-", "--- a", "a", ""] {
+            assert!(!is_separator(text), "{text}");
+        }
     }
 
     #[test]
