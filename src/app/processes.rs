@@ -12,8 +12,9 @@ use crate::protocol::SessionId;
 pub(super) const SHIMMER_CYCLE: Duration = Duration::from_millis(2000);
 const SHIMMER_SWEEP: Duration = Duration::from_millis(900);
 
-/// Width of the band, for an icon of width 1.
-const SHIMMER_BAND: f32 = 0.4;
+/// Width of the band, for an icon of width 1: wide enough for its light to
+/// fade in and out across the icon.
+const SHIMMER_BAND: f32 = 0.8;
 
 /// Where the band is at `progress` of a cycle, for an icon of width 1: its
 /// left edge and its width. It comes in from the left, leaves at the right
@@ -21,6 +22,20 @@ const SHIMMER_BAND: f32 = 0.4;
 pub(super) fn shimmer_band(progress: f32) -> (f32, f32) {
     let swept = (progress * SHIMMER_CYCLE.div_duration_f32(SHIMMER_SWEEP)).clamp(0.0, 1.0);
     (swept * (1.0 + SHIMMER_BAND) - SHIMMER_BAND, SHIMMER_BAND)
+}
+
+/// The band as a gradient, for an icon of width 1 cut into `strips` of equal
+/// width: the left edge of each strip the band covers, and how much light it
+/// gets there, 1 at the band's middle down to 0 at its edges.
+pub(super) fn shimmer_strips(progress: f32, strips: usize) -> impl Iterator<Item = (f32, f32)> {
+    let (left, width) = shimmer_band(progress);
+    let strip = 1.0 / strips as f32;
+    (0..strips).filter_map(move |index| {
+        let start = index as f32 * strip;
+        let along = (start + strip / 2.0 - left) / width;
+        let light = 1.0 - (2.0 * along - 1.0).abs();
+        (light > 0.0).then_some((start, light))
+    })
 }
 
 /// What runs in the tabs, and which tabs finished something the user has not
@@ -123,12 +138,35 @@ mod tests {
         assert_eq!(at(0.0), -SHIMMER_BAND);
         assert!(at(sweep / 2.0) > 0.0 && at(sweep / 2.0) < 1.0 - SHIMMER_BAND);
         assert!((at(sweep) - 1.0).abs() < 0.001);
-        assert_eq!(at(sweep + 0.5), 1.0);
-        assert_eq!(at(SHIMMER_CYCLE.as_secs_f32()), 1.0);
+        assert!((at(sweep + 0.5) - 1.0).abs() < 0.001);
+        assert!((at(SHIMMER_CYCLE.as_secs_f32()) - 1.0).abs() < 0.001);
         let lefts: Vec<f32> = (0..=20)
             .map(|step| at(sweep * step as f32 / 20.0))
             .collect();
         assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn the_band_is_brightest_in_its_middle() {
+        let lights = |progress: f32| -> Vec<(f32, f32)> { shimmer_strips(progress, 13).collect() };
+        // Out of the icon: no light anywhere.
+        assert!(lights(0.0).is_empty());
+        assert!(lights(1.0).is_empty());
+
+        // Across: the light rises to near full, then falls.
+        let middle = SHIMMER_SWEEP.div_duration_f32(SHIMMER_CYCLE) / 2.0;
+        let across = lights(middle);
+        let (left, width) = shimmer_band(middle);
+        assert!(
+            across
+                .iter()
+                .all(|&(start, _)| start + 1.0 / 13.0 > left && start < left + width)
+        );
+        let peak = across.iter().map(|&(_, light)| light).fold(0.0, f32::max);
+        assert!(peak > 0.9 && peak <= 1.0);
+        let top = across.iter().position(|&(_, light)| light == peak).unwrap();
+        assert!(across[..=top].windows(2).all(|pair| pair[0].1 < pair[1].1));
+        assert!(across[top..].windows(2).all(|pair| pair[0].1 > pair[1].1));
     }
 
     #[test]

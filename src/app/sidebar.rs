@@ -11,7 +11,7 @@ use gpui::{
 
 use super::assets;
 use super::drafts::{self, Draft, is_draft};
-use super::processes::{SHIMMER_CYCLE, shimmer_band};
+use super::processes::{SHIMMER_CYCLE, shimmer_strips};
 use super::project_icons::PROJECT_ICON_SIZE;
 use super::tab_card::CARD_GAP;
 use super::workspace::Workspace;
@@ -303,6 +303,10 @@ const PENCIL_SIZE: f32 = 12.0;
 
 /// Side of a terminal's icon, in that room too.
 const TERMINAL_ICON_SIZE: f32 = 13.0;
+
+/// How much of the text color a terminal's icon keeps while its shell runs
+/// something: faded, for the band of light that crosses it to show.
+const RUNNING_ICON_ALPHA: f32 = 0.35;
 
 /// The frame to show at `progress` (0 to 1) of a cycle.
 fn spinner_frame(progress: f32) -> &'static str {
@@ -1110,15 +1114,16 @@ impl Workspace {
             .when(!renaming, |tab| tab.child(self.close_button(id, cx)))
     }
 
-    /// The icon of a tab where Claude is not: a lighter band sweeps across it
-    /// while the shell runs something, and it wiggles once that is over, until
-    /// the user comes to the tab.
+    /// The icon of a tab where Claude is not: it fades and a band of light
+    /// sweeps across it while the shell runs something, and it wiggles in the
+    /// warning color, as a waiting Claude's mark, once that is over, until the
+    /// user comes to the tab.
     fn terminal_icon(&self, session: &SessionInfo) -> AnyElement {
         let id = session.id;
         let icon = |color: Rgba| {
             svg()
                 .flex_none()
-                .path(assets::TERMINAL)
+                .path(assets::TERMINAL_BOLD)
                 .size(px(TERMINAL_ICON_SIZE))
                 .text_color(color)
         };
@@ -1130,6 +1135,14 @@ impl Workspace {
         let (muted, light) = (self.theme.text_muted, self.theme.text);
         let alive = session.exited.is_none();
         if alive && self.processes.runs(id) {
+            // One strip a point wide: GPUI has no gradient mask, so the band's
+            // gradient is drawn strip by strip.
+            let strips = TERMINAL_ICON_SIZE as usize;
+            let strip = TERMINAL_ICON_SIZE / strips as f32;
+            let faded = Rgba {
+                a: light.a * RUNNING_ICON_ALPHA,
+                ..light
+            };
             let shimmering = div()
                 .relative()
                 .size(px(TERMINAL_ICON_SIZE))
@@ -1137,25 +1150,31 @@ impl Workspace {
                     ("shimmer", id as usize),
                     Animation::new(SHIMMER_CYCLE).repeat(),
                     move |frame, progress| {
-                        let (left, width) = shimmer_band(progress);
-                        let (left, width) = (left * TERMINAL_ICON_SIZE, width * TERMINAL_ICON_SIZE);
-                        // The lighter icon, seen through the band only.
-                        let band = div()
-                            .absolute()
-                            .top_0()
-                            .left(px(left))
-                            .w(px(width))
-                            .h_full()
-                            .overflow_hidden()
-                            .child(icon(light).absolute().top_0().left(px(-left)));
-                        frame.child(icon(muted)).child(band)
+                        // Over the faded icon, the lit one, seen through each
+                        // strip of the band and more opaque toward its middle.
+                        let band = shimmer_strips(progress, strips).map(|(start, lit)| {
+                            let left = start * TERMINAL_ICON_SIZE;
+                            let color = Rgba {
+                                a: light.a * lit,
+                                ..light
+                            };
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(left))
+                                .w(px(strip))
+                                .h_full()
+                                .overflow_hidden()
+                                .child(icon(color).absolute().top_0().left(px(-left)))
+                        });
+                        frame.child(icon(faded)).children(band)
                     },
                 );
             return slot.child(shimmering).into_any_element();
         }
         if alive && self.processes.finished(id) {
             return slot
-                .child(super::waiting::wiggling(icon(muted), id))
+                .child(super::waiting::wiggling(icon(self.theme.warning), id))
                 .into_any_element();
         }
         slot.child(icon(muted)).into_any_element()

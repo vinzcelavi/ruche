@@ -12,11 +12,12 @@ pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
 pub const GIT_BRANCH: &str = "icons/git-branch.svg";
 pub const CLAUDE: &str = "icons/claude.svg";
 pub const TERMINAL: &str = "icons/terminal.svg";
+pub const TERMINAL_BOLD: &str = "icons/terminal-bold.svg";
 pub const PENCIL: &str = "icons/pencil-simple.svg";
 pub const COPY: &str = "icons/copy.svg";
 pub const CHECK: &str = "icons/check.svg";
 
-const ICONS: [(&str, &[u8]); 11] = [
+const ICONS: [(&str, &[u8]); 12] = [
     (CLAUDE, include_bytes!("../../assets/icons/claude.svg")),
     (PLUS, include_bytes!("../../assets/icons/plus.svg")),
     (CLOSE, include_bytes!("../../assets/icons/close.svg")),
@@ -31,6 +32,10 @@ const ICONS: [(&str, &[u8]); 11] = [
         include_bytes!("../../assets/icons/git-branch.svg"),
     ),
     (TERMINAL, include_bytes!("../../assets/icons/terminal.svg")),
+    (
+        TERMINAL_BOLD,
+        include_bytes!("../../assets/icons/terminal-bold.svg"),
+    ),
     (
         PENCIL,
         include_bytes!("../../assets/icons/pencil-simple.svg"),
@@ -73,6 +78,7 @@ mod tests {
             GIT_BRANCH,
             CLAUDE,
             TERMINAL,
+            TERMINAL_BOLD,
             PENCIL,
             COPY,
             CHECK,
@@ -81,6 +87,6 @@ mod tests {
             assert!(bytes.starts_with(b"<svg"), "{path}");
         }
         assert!(Assets.load("icons/nope.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), 11);
+        assert_eq!(Assets.list("icons/").unwrap().len(), 12);
     }
 }

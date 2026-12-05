@@ -218,9 +218,10 @@ from `history.jsonl`.
 
 ## Terminal status
 
-A tab where Claude is not shows a `>_` icon. While its shell runs something, a
-lighter band sweeps across the icon every two seconds. When that ends in a tab
-you are not typing in, the icon wiggles until you come to the tab or start
+A tab where Claude is not shows a `>_` icon. While its shell runs something, the
+icon fades and a band of light sweeps across it every two seconds. When that
+ends in a tab you are not typing in, the icon turns yellow and wiggles, as
+Claude's mark does when it waits for you, until you come to the tab or start
 something else in it. The daemon looks once a second, so a command that short
 may go unseen.
 
