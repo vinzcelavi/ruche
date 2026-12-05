@@ -131,8 +131,12 @@ const CLOSE_BUTTON_SIZE: f32 = 20.0;
 const CLOSE_ROOM: f32 = CLOSE_BUTTON_SIZE + 4.0;
 
 /// Glyphs Claude Code puts before its terminal title: a half circle turning
-/// while it works, a star when idle, `>` / `*` in a mode of its own. The
-/// sidebar draws its own status icon instead.
+/// while it works, a star at rest. The sidebar draws its own status icon
+/// instead, and never shows them, whatever the tab.
+const CLAUDE_TITLE_GLYPHS: [&str; 3] = ["◐ ", "◑ ", "✳ "];
+
+/// What a title of Claude Code's starts with: its glyphs, or `>` / `*` in a
+/// mode of its own, which only mean Claude in a Claude tab.
 const CLAUDE_TITLE_PREFIXES: [&str; 5] = ["◐ ", "◑ ", "✳ ", "> ", "* "];
 
 /// Those it shows while it works.
@@ -146,13 +150,15 @@ pub(super) fn tab_height(ui_font_size: f32) -> f32 {
     (ui_font_size * LABEL_SCALE * LINE_HEIGHT + 2.0 * TAB_PADDING_Y).round()
 }
 
-/// The title to show: a Claude tab's title loses the glyph Claude Code
-/// prefixes it with.
+/// The title to show, without what Claude Code prefixes it with: its glyphs
+/// in any tab, as Claude may be started by hand in a terminal tab, and its
+/// other prefixes in a Claude tab.
 pub(super) fn display_title(session: &SessionInfo) -> &str {
-    if session.kind != SessionKind::Claude {
-        return &session.title;
-    }
-    CLAUDE_TITLE_PREFIXES
+    let prefixes: &[&str] = match session.kind {
+        SessionKind::Claude => &CLAUDE_TITLE_PREFIXES,
+        _ => &CLAUDE_TITLE_GLYPHS,
+    };
+    prefixes
         .iter()
         .find_map(|prefix| session.title.strip_prefix(prefix))
         .unwrap_or(&session.title)
@@ -1902,7 +1908,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_tabs_lose_the_glyph_of_claudes_title() {
+    fn no_tab_shows_the_glyph_of_claudes_title() {
         fn shown(kind: SessionKind, title: &str) -> String {
             display_title(&info(kind, title)).to_string()
         }
@@ -1913,9 +1919,18 @@ mod tests {
             );
         }
         assert_eq!(shown(SessionKind::Claude, "Plain"), "Plain");
-        // Only the first glyph, and only in Claude tabs.
+        // Only the first glyph.
         assert_eq!(shown(SessionKind::Claude, "✳ * notes"), "* notes");
+        // A Claude started by hand in a terminal tab sets the same titles.
+        for glyph in CLAUDE_TITLE_GLYPHS {
+            assert_eq!(
+                shown(SessionKind::Shell, &format!("{glyph}Fix it")),
+                "Fix it"
+            );
+        }
+        // What a shell may well put there itself stays.
         assert_eq!(shown(SessionKind::Shell, "> prompt"), "> prompt");
+        assert_eq!(shown(SessionKind::Shell, "* notes"), "* notes");
     }
 
     #[test]

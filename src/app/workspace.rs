@@ -736,7 +736,7 @@ impl Workspace {
             .sessions
             .iter()
             .find(|session| session.id == id)
-            .map(|session| session.title.clone())
+            .map(|session| display_title(session).to_string())
             .unwrap_or_default();
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -769,7 +769,7 @@ impl Workspace {
             return;
         };
         let (title, text_color, selection_color) = (
-            session.title.clone(),
+            display_title(session).to_string(),
             self.theme.text,
             self.theme.terminal.selection,
         );
