@@ -129,6 +129,9 @@ const CLAUDE_TITLE_PREFIXES: [&str; 5] = ["◐ ", "◑ ", "✳ ", "> ", "* "];
 /// Those it shows while it works.
 const WORKING_TITLE_PREFIXES: [&str; 2] = ["◐ ", "◑ "];
 
+/// The one it shows once it rests or waits on the user.
+const RESTING_TITLE_PREFIX: &str = "✳ ";
+
 /// Height of a tab row for a UI font size: a line and some room.
 pub(super) fn tab_height(ui_font_size: f32) -> f32 {
     (ui_font_size * LABEL_SCALE * LINE_HEIGHT + 2.0 * TAB_PADDING_Y).round()
@@ -158,16 +161,20 @@ fn has_claude(session: &SessionInfo) -> bool {
 }
 
 /// What Claude is doing in a tab: what its hooks said, unless its title shows
-/// it at work. A Claude started by hand in the tab, or with another
-/// configuration, has no hooks of Ruche's; the title is there all the same.
+/// it at work, or at rest. A Claude started by hand in the tab, or with another
+/// configuration, has no hooks of Ruche's; the title is there all the same. And
+/// no hook tells when the user interrupts Claude.
 fn claude_state(session: &SessionInfo) -> Option<ClaudeState> {
-    let works = session.kind == SessionKind::Claude
+    let is_claude = session.kind == SessionKind::Claude;
+    let works = is_claude
         && WORKING_TITLE_PREFIXES
             .iter()
             .any(|prefix| session.title.starts_with(prefix));
+    let rests = is_claude && session.title.starts_with(RESTING_TITLE_PREFIX);
     match session.claude_state {
         Some(ClaudeState::Waiting) => Some(ClaudeState::Waiting),
         _ if works => Some(ClaudeState::Working),
+        Some(ClaudeState::Working) if rests => Some(ClaudeState::Done),
         state => state,
     }
 }
@@ -1787,6 +1794,8 @@ mod tests {
         // user's.
         assert_eq!(state("◐ Fix it", Some(Waiting)), Some(Waiting));
         assert_eq!(state("My tab", Some(Working)), Some(Working));
+        // Interrupted: still at work for the hooks, at rest for the title.
+        assert_eq!(state("✳ Fix it", Some(Working)), Some(Done));
         // Another program's title means nothing.
         assert_eq!(claude_state(&info(SessionKind::Shell, "◐ build")), None);
     }
