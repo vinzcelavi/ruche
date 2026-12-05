@@ -768,3 +768,85 @@ the others are the window alone, its transparency in the PNG's alpha.
   little lighter than the terminals, as a darker one was too black.
 - The window opens where it was when the app quit (`src/app/window_state.rs`,
   `window.json` in the state directory): size, place, display, fullscreen.
+
+## Session 2026-12-05 11:35
+
+- Branch: `afk/2026-12-05-1135`
+- Start: 2026-12-05 11:35
+- Scope: M10 of `docs/TODO.md`, plus one item given with `/afk`: Claude Code's
+  title glyphs never show in the sidebar.
+- `docs/BRIEF.md` and `docs/TODO.md` had uncommitted changes at the start, not
+  from this session. They are left as they were and are in no commit. The boxes
+  of M10 are ticked in `docs/TODO.md`, which therefore stays uncommitted too:
+  commit both files once read.
+
+### Items
+
+- **M10 question in the last three lines — done, not checked visually.**
+  `src/hook.rs`. `question()` reads the last three lines of text of the turn,
+  empty lines and rules (`---`, `***`, `___`, with or without spaces, three
+  marks or more) left out, and returns the last one that asks. The real end of
+  a turn given in the TODO counts; a question four lines from the end does
+  not. Commit `c397e8d`.
+- **Title glyphs — done, not checked visually.** `src/app/sidebar.rs`,
+  `src/app/workspace.rs`. `display_title` drops `◐ `, `◑ ` and `✳ ` whatever
+  the tab's kind; `> ` and `* ` still only go in a Claude tab, as a shell may
+  well put them there itself. The rename editor and the "Close …?" prompt used
+  the raw title: they go through `display_title` too, like the sidebar, the
+  tab's card and the notifications already did. Commit `6f877ea`.
+- **M10 shimmer while a shell runs something — done, not checked visually.**
+  `src/protocol.rs`, `src/daemon/server.rs`, `src/app/processes.rs` (new),
+  `src/app/sidebar.rs`, `src/app/workspace.rs`, `tests/daemon.rs`.
+  `ClientMessage::WatchProcesses` and `ServerMessage::Processes`, both last in
+  their enums; `protocol::VERSION` is 2, `PROCESSES_VERSION` 2. The daemon's
+  one-second tick compares what the shells run with what it last told and
+  writes to the clients that asked, on change only. The app asks for the
+  daemon's version at each connection, on a connection of its own, and sends
+  `WatchProcesses` only to a version 2. The band is a second, lighter copy of
+  the icon (the theme's text color) seen through a strip 40 % of the icon wide,
+  which crosses in 0.9 s of a 2 s cycle. `src/protocol.rs` had no uncommitted
+  change. Commit `22aca13`.
+- **M10 wiggle when the process ends — done, not checked visually.** Same
+  files and same commit `22aca13` as the item above: the two share
+  `src/app/processes.rs` and `terminal_icon`, and could not be split cleanly.
+  README: new section "Terminal status", with the daemon restart. The user's
+  daemon was not restarted.
+
+Checks after each item: `cargo build`, `cargo clippy --all-targets -- -D
+warnings`, `cargo test` (215 + 3 + 35 + 1 tests, all green).
+
+- End: 2026-12-05, 4 items done, 0 blocked.
+
+### To validate
+
+- When several of the last three lines ask, the notification shows the last
+  one. Alternative: the first.
+- A terminal tab where Claude was started by hand keeps its `>_` icon; only
+  its title loses the glyph. As Claude is then what the shell runs, the icon
+  shimmers for as long as Claude is there, working or not, and wiggles when it
+  exits in a tab left alone. Alternative: read the title there too and show
+  Claude's star and mark, as a Claude tab does.
+- `> ` and `* ` at the start of a title are still shown in a terminal tab.
+- "Had the keyboard" is the pane that is focused in Ruche, whether or not
+  Ruche's window is in front: a build that ends in the focused tab while you
+  are in another app does not wiggle. Alternative: also wiggle when the window
+  is not active, and stop at the next key or click in the tab.
+- The wiggling `>_` keeps its gray. Alternative: the warning color, as
+  Claude's mark.
+- A Claude tab whose Claude exits while you are elsewhere wiggles too, once
+  it shows `>_` again.
+- The band has a hard edge and the theme's text color. Never seen on screen:
+  its width, speed and contrast are guesses to tune.
+- A command shorter than the daemon's one-second look may show nothing, at
+  its start or at its end.
+
+### Next steps
+
+- Read and commit `docs/BRIEF.md` and `docs/TODO.md`.
+- "Quit and Stop All Sessions", open Ruche again, then look at the three
+  icons: `sleep 5` in a terminal tab (band), the same from another tab
+  (wiggle at the end), a Claude turn that ends on a question followed by a
+  line or two (yellow wiggle).
+- `docs/BRIEF.md` still says "when the turn ends on a question" in the hooks
+  table; the README says "in the last three lines".
+
