@@ -386,11 +386,12 @@ impl Workspace {
         match message {
             ServerMessage::Sessions(sessions) => {
                 let active_index = self.active_index(cx);
-                self.sessions = sessions;
+                let before = std::mem::replace(&mut self.sessions, sessions);
                 let sessions = &self.sessions;
                 self.image_tags
                     .retain(|id, _| sessions.iter().any(|session| session.id == *id));
                 self.tab_cards.retain(&self.sessions);
+                self.fetch_details_at_work(&before, cx);
                 // The saved layout decides what goes on screen first.
                 if self.layout_received {
                     self.sync_panes(active_index, window, cx);

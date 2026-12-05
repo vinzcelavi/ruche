@@ -14,10 +14,10 @@ use gpui::{
 use super::assets;
 use super::link;
 use super::prompt_history::{CLOSE_DELAY, COPIED_DURATION};
-use super::sidebar::{LABEL_SCALE, display_title, short_path};
+use super::sidebar::{LABEL_SCALE, claude_state, display_title, short_path};
 use super::workspace::Workspace;
 use crate::git_branch;
-use crate::protocol::{SessionId, SessionInfo, SessionKind};
+use crate::protocol::{ClaudeState, Color, SessionId, SessionInfo, SessionKind};
 use crate::status_line::{self, StatusLine};
 
 const CARD_WIDTH: f32 = 300.0;
@@ -117,6 +117,14 @@ impl TabCards {
     pub(super) fn retain(&mut self, sessions: &[SessionInfo]) {
         self.details
             .retain(|id, _| sessions.iter().any(|session| session.id == *id));
+    }
+
+    /// The background of the account's badge in a tab's status line, as last
+    /// seen.
+    pub(super) fn account_color(&self, id: SessionId) -> Option<Color> {
+        let status = self.details.get(&id)?.status.as_ref()?;
+        let (_, badge) = status.account.as_ref()?.colors?;
+        Some(badge)
     }
 }
 
@@ -218,9 +226,27 @@ impl Workspace {
         let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
             return;
         };
-        let (cwd, kind) = (session.cwd.clone(), session.kind);
+        self.fetch_details(session, cx);
         self.close_tab_card();
         self.tab_cards.open = Some(id);
+        cx.notify();
+    }
+
+    /// Looks at the tabs where Claude got to work since the list was `before`:
+    /// their star takes the color of the account.
+    pub(super) fn fetch_details_at_work(&self, before: &[SessionInfo], cx: &mut Context<Self>) {
+        let works = |session: &SessionInfo| claude_state(session) == Some(ClaudeState::Working);
+        for session in self.sessions.iter().filter(|session| works(session)) {
+            let worked = |other: &SessionInfo| other.id == session.id && works(other);
+            if !before.iter().any(worked) {
+                self.fetch_details(session, cx);
+            }
+        }
+    }
+
+    /// Asks, in the background, for what the daemon's list does not tell.
+    fn fetch_details(&self, session: &SessionInfo, cx: &mut Context<Self>) {
+        let (id, cwd, kind) = (session.id, session.cwd.clone(), session.kind);
         let config = self.daemon.clone();
         let found = cx.background_executor().spawn(async move {
             let screen = (kind == SessionKind::Claude)
@@ -242,7 +268,6 @@ impl Workspace {
             });
         })
         .detach();
-        cx.notify();
     }
 
     /// The card of a tab, if it is open. A child of the tab's row, placed
@@ -532,14 +557,7 @@ mod tests {
             [workspace.sessions[0].id, workspace.sessions[1].id]
         });
         // A status line on the first tab, the Claude one, now hidden.
-        workspace.update(cx, |workspace, cx| {
-            let script = "printf '\\033[2J\\033[H'; printf '─%.0s' $(seq $(stty size | cut -d' ' -f2)); echo; printf '  \\033[48;2;255;94;58m celavi \\033[0m Opus 5.5 high ctx 42%%\\n'\r";
-            let message = crate::protocol::ClientMessage::Input {
-                id: first,
-                bytes: script.as_bytes().to_vec(),
-            };
-            workspace.send(message, cx);
-        });
+        print_status_line(&workspace, first, cx);
         let status = wait_for_status(&config, first);
         assert_eq!(status.account.unwrap().name, "celavi");
         draw(cx);
@@ -609,6 +627,37 @@ mod tests {
         cx.simulate_mouse_down(on_first, MouseButton::Right, none);
         draw(cx);
         assert_eq!(open_card(&workspace, cx), None);
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_claude_at_work_takes_the_color_of_its_account(cx: &mut TestAppContext) {
+        use crate::protocol::{ClientMessage, HookEvent};
+        let (daemon, config) = start_daemon("account-color");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let id = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        print_status_line(&workspace, id, cx);
+        wait_for_status(&config, id);
+        let coral = gpui::rgb(0xff5e3a);
+        workspace.read_with(cx, |workspace, _| {
+            assert_ne!(workspace.working_color(id), coral);
+        });
+        // Nobody hovers the tab: getting to work is enough.
+        workspace.update(cx, |workspace, cx| {
+            let hook = ClientMessage::Hook {
+                id,
+                event: HookEvent::UserPromptSubmit,
+                claude_session_id: None,
+                message: None,
+                cwd: None,
+                config_dir: None,
+            };
+            workspace.send(hook, cx);
+        });
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.working_color(id) == coral
+        });
         daemon.shutdown();
     }
 
@@ -805,6 +854,18 @@ mod tests {
         wait(CLOSE_DELAY, cx);
         assert_eq!(open_card(&workspace, cx), None);
         daemon.shutdown();
+    }
+
+    /// Has the shell of a tab draw what Claude Code shows below its prompt.
+    fn print_status_line(workspace: &Entity<Workspace>, id: SessionId, cx: &mut VisualTestContext) {
+        let script = "printf '\\033[2J\\033[H'; printf '─%.0s' $(seq $(stty size | cut -d' ' -f2)); echo; printf '  \\033[48;2;255;94;58m celavi \\033[0m Opus 5.5 high ctx 42%%\\n'\r";
+        workspace.update(cx, |workspace, cx| {
+            let message = crate::protocol::ClientMessage::Input {
+                id,
+                bytes: script.as_bytes().to_vec(),
+            };
+            workspace.send(message, cx);
+        });
     }
 
     /// What the daemon's screen of a tab says, once it says something.

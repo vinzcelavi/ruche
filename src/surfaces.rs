@@ -1,7 +1,7 @@
 //! What fills each region of the window, from the theme and the settings.
 //! Pure logic, shared by the views and their tests.
 
-use gpui::Rgba;
+use gpui::{Hsla, Rgba};
 
 use crate::theme::Theme;
 
@@ -15,6 +15,9 @@ const LIGHTER_STEP: f32 = 8.0 / 255.0;
 
 /// Under this difference with what is below, a row's color does not show.
 const VISIBLE_STEP: f32 = 0.025;
+
+/// What an icon needs to be told from its background (WCAG 2, 1.4.11).
+const ICON_CONTRAST: f32 = 3.0;
 
 /// The backgrounds of the window's regions.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -90,6 +93,40 @@ fn difference(a: Rgba, b: Rgba) -> f32 {
     [a.r - b.r, a.g - b.g, a.b - b.b]
         .into_iter()
         .fold(0.0, |largest, step| largest.max(step.abs()))
+}
+
+/// The WCAG contrast ratio of two opaque colors, from 1 to 21.
+fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let linear = |channel: f32| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = |color: Rgba| {
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    };
+    let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// `color` as it is when an icon of it shows on `background`, else the closest
+/// lighter or darker shade that does.
+pub fn visible_on(color: Rgba, background: Rgba) -> Rgba {
+    let (white, black) = (gpui::rgb(0xffffff), gpui::rgb(0x000000));
+    let step = if contrast(white, background) > contrast(black, background) {
+        0.01
+    } else {
+        -0.01
+    };
+    let mut shade = color;
+    let mut hsla = Hsla::from(color);
+    while contrast(shade, background) < ICON_CONTRAST && (0.0..=1.0).contains(&hsla.l) {
+        hsla.l += step;
+        shade = hsla.into();
+    }
+    shade
 }
 
 /// The theme's panel color with nothing showing through.
@@ -187,6 +224,33 @@ mod tests {
         assert!(!darker("Vercel Dark"));
         let ayu = Surfaces::new(&Theme::builtin("Ayu Dark").unwrap(), true, None);
         assert!(difference(ayu.sidebar, gpui::rgb(0x15181e)) < 0.002);
+    }
+
+    #[test]
+    fn a_brand_color_shows_on_every_sidebar() {
+        let (purple, coral) = (gpui::rgb(0x4801a0), gpui::rgb(0xff5e3a));
+        for theme in builtin_themes() {
+            let sidebar = Surfaces::new(&theme, true, None).sidebar;
+            for color in [purple, coral, gpui::rgb(0x000000), gpui::rgb(0xffffff)] {
+                let shade = visible_on(color, sidebar);
+                let ratio = contrast(shade, sidebar);
+                assert!(ratio >= ICON_CONTRAST, "{}: {ratio}", theme.name);
+            }
+        }
+        let sidebar = |name: &str| {
+            let theme = Theme::builtin(name).unwrap();
+            Surfaces::new(&theme, true, None).sidebar
+        };
+        // Only what does not show changes, and it keeps its hue.
+        let (dark, light) = (
+            sidebar(Theme::DEFAULT),
+            sidebar("Catppuccin Latte (Blue Blur+)"),
+        );
+        assert_eq!(visible_on(coral, dark), coral);
+        assert_eq!(visible_on(purple, light), purple);
+        let lighter = Hsla::from(visible_on(purple, dark));
+        assert!(lighter.l > Hsla::from(purple).l);
+        assert!((lighter.h - Hsla::from(purple).h).abs() < 0.01);
     }
 
     #[test]

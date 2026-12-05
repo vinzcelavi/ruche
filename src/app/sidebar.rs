@@ -16,7 +16,7 @@ use super::tab_card::CARD_GAP;
 use super::workspace::Workspace;
 use crate::groups::{Project, Section};
 use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
-use crate::surfaces::{RowColors, Surfaces};
+use crate::surfaces::{RowColors, Surfaces, visible_on};
 use crate::theme::Theme;
 
 /// Height of the strip left free above the terminals, where the system moves
@@ -260,15 +260,16 @@ fn new_tab_icon(shell: bool) -> &'static str {
     }
 }
 
-/// Claude's own orange, in every theme.
+/// Claude's own orange, for a Claude at work whose account has no color.
 const CLAUDE_COLOR: u32 = 0xd97757;
 
-/// The status color: the warning color when Claude waits for the user, its
-/// orange otherwise. The animation alone tells a Claude at work from a still one.
-fn status_color(theme: &Theme, state: Option<ClaudeState>) -> Rgba {
+/// The status color: `working`, the account's, while Claude works, the warning
+/// color when it waits for the user, gray otherwise.
+fn status_color(theme: &Theme, state: Option<ClaudeState>, working: Rgba) -> Rgba {
     match state {
+        Some(ClaudeState::Working) => working,
         Some(ClaudeState::Waiting) => theme.warning,
-        Some(ClaudeState::Working | ClaudeState::Done) | None => rgb(CLAUDE_COLOR),
+        Some(ClaudeState::Done) | None => theme.icon_muted,
     }
 }
 
@@ -308,10 +309,8 @@ fn spinner_frame(progress: f32) -> &'static str {
 }
 
 /// The icon at the left of a tab where Claude is: Claude Code's animated star
-/// while it works, Claude's mark otherwise, in the warning color when it waits
-/// for the user, and wiggling then.
-fn status_icon(theme: &Theme, id: SessionId, state: Option<ClaudeState>) -> AnyElement {
-    let color = status_color(theme, state);
+/// while it works, Claude's mark otherwise, which wiggles while it waits.
+fn status_icon(id: SessionId, state: Option<ClaudeState>, color: Rgba) -> AnyElement {
     let slot = div()
         .flex()
         .flex_none()
@@ -815,19 +814,21 @@ impl Workspace {
         let colors = self.row_colors();
         let collapsed = project.collapsed;
         let in_project = |id: SessionId| ids.contains(&id);
-        let state = project_state(
+        let tabs = || {
             self.sessions
                 .iter()
                 .filter(|session| collapsed && in_project(session.id))
-                .filter_map(claude_state),
-        );
+        };
+        let state = project_state(tabs().filter_map(claude_state));
+        // The tab it comes from: its account gives the color.
+        let shown = tabs().find(|session| state.is_some() && claude_state(session) == state);
         let holds_focus = collapsed && self.active_session(cx).is_some_and(in_project);
         let mut available = self.sidebar_width()
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
             - PROJECT_ICON_SIZE
             - CLOSE_BUTTON_SIZE
             - 2.0 * ICON_GAP;
-        if state.is_some() {
+        if shown.is_some() {
             available -= SPINNER_WIDTH + ICON_GAP;
         }
         let dragged = DraggedProject {
@@ -901,7 +902,7 @@ impl Workspace {
                     .whitespace_nowrap()
                     .child(name),
             )
-            .children(state.map(|state| status_icon(theme, ids[0], Some(state))))
+            .children(shown.map(|session| self.render_status(session)))
             .child(
                 self.small_button("new-project-tab", new_tab_icon(self.alt_held))
                     .invisible()
@@ -1089,7 +1090,7 @@ impl Workspace {
                 )
             })
             .child(if has_claude(session) {
-                status_icon(theme, id, claude_state(session))
+                self.render_status(session)
             } else {
                 self.terminal_icon()
             })
@@ -1116,6 +1117,22 @@ impl Workspace {
                     .text_color(self.theme.text_muted),
             )
             .into_any_element()
+    }
+
+    /// What Claude is doing in a tab, as an icon.
+    fn render_status(&self, session: &SessionInfo) -> AnyElement {
+        let state = claude_state(session);
+        let color = status_color(&self.theme, state, self.working_color(session.id));
+        status_icon(session.id, state, color)
+    }
+
+    /// The color of a Claude at work: that of its account in the status line,
+    /// made to show on the sidebar, or Claude's orange.
+    pub(super) fn working_color(&self, id: SessionId) -> Rgba {
+        match self.tab_cards.account_color(id) {
+            Some(color) => visible_on(self.theme.terminal.resolve(color), self.surfaces().sidebar),
+            None => rgb(CLAUDE_COLOR),
+        }
     }
 
     /// A draft's row, below the terminals: a pencil and its first line.
@@ -1862,15 +1879,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_waiting_claude_changes_color() {
+    fn a_still_claude_is_gray_unless_it_waits() {
         let theme = Theme::builtin(Theme::DEFAULT).unwrap();
-        let color = |state| status_color(&theme, state);
-        let orange = rgb(CLAUDE_COLOR);
-        assert_eq!(color(Some(ClaudeState::Working)), orange);
-        assert_eq!(color(Some(ClaudeState::Done)), orange);
-        assert_eq!(color(None), orange);
+        let working = rgb(CLAUDE_COLOR);
+        let color = |state| status_color(&theme, state, working);
+        assert_eq!(color(Some(ClaudeState::Working)), working);
         assert_eq!(color(Some(ClaudeState::Waiting)), theme.warning);
-        assert_ne!(theme.warning, orange);
+        assert_eq!(color(Some(ClaudeState::Done)), theme.icon_muted);
+        assert_eq!(color(None), theme.icon_muted);
+        assert_ne!(theme.warning, theme.icon_muted);
     }
 
     fn info(kind: SessionKind, title: &str) -> SessionInfo {
