@@ -126,6 +126,8 @@ pub struct Workspace {
     pub(super) last_terminal: Option<SessionId>,
     /// How many waiting tabs the Dock shows.
     pub(super) dock_badge: usize,
+    /// Wiggles the icon in the Dock while any tab waits.
+    pub(super) dock_wiggle: Option<Task<()>>,
     /// What the shells of the tabs run, when the daemon tells.
     pub(super) processes: Processes,
     /// Sessions asked for and not yet confirmed by the daemon. Between the
@@ -210,6 +212,7 @@ impl Workspace {
             focused: None,
             last_terminal: None,
             dock_badge: 0,
+            dock_wiggle: None,
             processes: Processes::default(),
             pending_creates: VecDeque::new(),
             pending_split: None,
