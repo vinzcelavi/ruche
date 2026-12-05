@@ -114,6 +114,11 @@ for `UNUserNotificationCenter`; until then, `osascript -e 'display
 notification ...'` is an acceptable fallback). Clicking it focuses the tab when
 feasible.
 
+Claude Code's own title glyphs (`◐` / `◑` turning while it works, `✳` at rest)
+never show in the sidebar, in any tab, a terminal tab where Claude was started
+by hand included (settled on 2026-12-05). The sidebar's icon is the only status
+a tab shows.
+
 ### Settings
 
 `~/.config/ruche/settings.json`, JSONC, created on first launch with commented
