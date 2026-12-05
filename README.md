@@ -209,7 +209,8 @@ This comes from Claude Code hooks declared in a file Ruche owns
 (`claude-settings.json` in its state directory) and passed with
 `claude --settings`. A Claude you start yourself in a tab does not have them: the
 sidebar still shows when it works, from the title it gives the terminal, but not
-when it waits. Your `~/.claude/settings.json` is never touched.
+when it waits, and its prompts are not shown over the word `history`. Your
+`~/.claude/settings.json` is never touched.
 
 The hooks also tell where Claude Code keeps its configuration (`~/.claude`, or
 `CLAUDE_CONFIG_DIR`). The prompts shown over the word `history` are read there,

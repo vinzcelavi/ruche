@@ -1243,12 +1243,16 @@ fn the_last_prompts_come_from_the_claude_that_runs_in_the_tab() {
             ServerMessage::PromptHistory {
                 id: answered,
                 prompts,
-            } => Some((answered, prompts)),
+            } => Some(Ok((answered, prompts))),
+            ServerMessage::Error { message } => Some(Err(message)),
             _ => None,
         })
     };
+    let unknown = |answer: Result<(SessionId, Vec<String>), String>| {
+        answer.is_err_and(|message| message.contains("without Ruche's hooks"))
+    };
     // No hook has fired: nothing is known of this Claude.
-    assert_eq!(ask(&mut connection), (id, vec![]));
+    assert!(unknown(ask(&mut connection)));
 
     let claude_dir = config.state_dir.join("claude config");
     std::fs::create_dir_all(&claude_dir).unwrap();
@@ -1278,11 +1282,25 @@ fn the_last_prompts_come_from_the_claude_that_runs_in_the_tab() {
         // The hook is gone before the daemon has read what it sent.
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut answer = ask(&mut connection);
-        while answer != (id, expected(conversation)) && Instant::now() < deadline {
+        while answer != Ok((id, expected(conversation))) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
             answer = ask(&mut connection);
         }
-        assert_eq!(answer, (id, expected(conversation)));
+        assert_eq!(answer, Ok((id, expected(conversation))));
+    }
+    // Claude ends; the one started by hand afterwards has a conversation of
+    // its own, which no hook tells.
+    fire_hook_from(
+        &config,
+        id,
+        "SessionEnd",
+        r#"{"session_id":"conv-2"}"#,
+        &claude_dir,
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !unknown(ask(&mut connection)) {
+        assert!(Instant::now() < deadline, "the old prompts stay");
+        std::thread::sleep(Duration::from_millis(10));
     }
     daemon.shutdown();
 }

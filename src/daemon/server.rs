@@ -522,9 +522,14 @@ impl Inner {
                     if conversation_changed {
                         session_state.claude_session_id = claude_session_id;
                     }
-                    if let Some(config_dir) = config_dir {
-                        session_state.claude_config_dir = Some(config_dir.into());
-                    }
+                    // Known while a Claude with these hooks runs: one started
+                    // by hand afterwards has another conversation, unseen.
+                    session_state.claude_config_dir = match event {
+                        HookEvent::SessionEnd => None,
+                        _ => config_dir
+                            .map(PathBuf::from)
+                            .or(session_state.claude_config_dir.take()),
+                    };
                     let next = ClaudeState::after(session_state.claude_state, event);
                     let state_change = (next != session_state.claude_state).then_some(next);
                     session_state.claude_state = next;
@@ -565,8 +570,7 @@ impl Inner {
                         prompt_history::last_prompts(&config_dir, &conversation, PROMPT_COUNT)
                             .map_err(|error| format!("cannot read the history: {error}"))?
                     }
-                    // No hook fired here yet: no prompt was sent either.
-                    _ => Vec::new(),
+                    _ => return Err(NO_HOOKS.to_string()),
                 };
                 let _ = sender.send(ServerMessage::PromptHistory { id, prompts });
             }
@@ -853,6 +857,11 @@ impl Inner {
         self.announce(&mut state);
     }
 }
+
+/// Why a tab's last prompts are out of reach: no Claude with Ruche's hooks runs
+/// there.
+const NO_HOOKS: &str = "Ruche does not know this conversation: Claude was started \
+     here without Ruche's hooks, by hand for instance.";
 
 /// What a Claude tab talks to.
 #[derive(Debug, Clone, Default)]

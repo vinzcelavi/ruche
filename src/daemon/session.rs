@@ -107,7 +107,8 @@ pub struct State {
     /// The Claude Code account the session was started with, if not the usual
     /// one.
     pub account: Option<String>,
-    /// Claude Code's configuration directory, once its hooks reported it.
+    /// Claude Code's configuration directory, while a Claude with Ruche's
+    /// hooks runs in the tab.
     pub claude_config_dir: Option<PathBuf>,
     /// Claude's working directory, as its hooks last reported it. It follows
     /// Claude's `cd`s, which its process and the shell do not; shown in the
