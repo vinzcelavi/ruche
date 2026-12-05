@@ -1362,6 +1362,26 @@ fn hooks_drive_the_status_broadcast_to_every_client() {
     );
     expect("PostToolUse", payload, Some(ClaudeState::Working), None);
     expect("Stop", payload, Some(ClaudeState::Done), None);
+    // The reminder that comes a minute later changes nothing: the next thing
+    // the observer hears is the following prompt.
+    let idle = r#"{"session_id":"conv-7","hook_event_name":"Notification","message":"Claude is waiting for your input","notification_type":"idle_prompt"}"#;
+    fire_hook(&config, id, "Notification", idle);
+    expect(
+        "UserPromptSubmit",
+        payload,
+        Some(ClaudeState::Working),
+        None,
+    );
+    // Interrupted, Claude runs no `Stop`, and the reminder changes nothing
+    // either: the app reads the title. A turn that ends on a question waits.
+    fire_hook(&config, id, "Notification", idle);
+    let question = r#"{"session_id":"conv-7","hook_event_name":"Stop","last_assistant_message":"Je rédige lequel ?"}"#;
+    expect(
+        "Stop",
+        question,
+        Some(ClaudeState::Waiting),
+        Some("Je rédige lequel ?"),
+    );
     expect("SessionEnd", payload, None, None);
 
     // Events that change nothing are not announced: the next thing the

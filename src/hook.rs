@@ -14,6 +14,9 @@ use crate::protocol::{ClientMessage, HookEvent, SessionId};
 /// More stdin than this is not a hook payload; the rest is ignored.
 const MAX_PAYLOAD: u64 = 1024 * 1024;
 
+/// A question longer than this is cut, in the notification that asks it.
+const QUESTION_LENGTH: usize = 200;
+
 /// What Ruche keeps of a hook's payload.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookPayload {
@@ -23,6 +26,22 @@ pub struct HookPayload {
     pub message: Option<String>,
     /// Claude's working directory, which follows its `cd`s.
     pub cwd: Option<String>,
+    /// The notification only says that the prompt was left idle for a minute.
+    pub idle: bool,
+    /// The question Claude's turn ends on, if it ends on one.
+    pub question: Option<String>,
+}
+
+/// The last line of a message, when it asks something. Markdown, quotes and
+/// brackets around it do not count.
+fn question(message: &str) -> Option<String> {
+    let line = message
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())?;
+    let line = line.trim_matches(|c: char| "*_`#> «»\"“”'‘’()[]".contains(c));
+    line.ends_with(['?', '？'])
+        .then(|| line.chars().take(QUESTION_LENGTH).collect())
 }
 
 /// Parses a hook's stdin. Anything unexpected (empty, not JSON, other
@@ -39,6 +58,8 @@ pub fn parse_payload(stdin: &str) -> HookPayload {
         claude_session_id: text("session_id"),
         message: text("message"),
         cwd: text("cwd"),
+        idle: json["notification_type"] == "idle_prompt",
+        question: text("last_assistant_message").and_then(|message| question(&message)),
     }
 }
 
@@ -74,11 +95,22 @@ pub fn request(
     let event = event_from_name(event)?;
     let id: SessionId = session?.parse().ok()?;
     let payload = parse_payload(stdin);
+    let (event, message) = match event {
+        // A turn that ends on a question waits on the user, as a permission
+        // does; the notification asks it.
+        HookEvent::Stop if payload.question.is_some() => {
+            (HookEvent::Notification, payload.question)
+        }
+        // An idle prompt tells nothing new, and would take that wait away.
+        // The title shows an interrupted Claude, which runs no `Stop`.
+        HookEvent::Notification if payload.idle => return None,
+        event => (event, payload.message),
+    };
     Some(ClientMessage::Hook {
         id,
         event,
         claude_session_id: payload.claude_session_id,
-        message: payload.message,
+        message,
         cwd: payload.cwd,
         config_dir: Some(config_dir),
     })
@@ -113,6 +145,7 @@ mod tests {
     const SESSION_START: &str = r#"{"session_id":"3f2c9d1e-8a47-4b6f-9a0d-5c1e7b2a9f10","transcript_path":"/Users/someone/.claude/projects/-Users-someone-code/3f2c9d1e-8a47-4b6f-9a0d-5c1e7b2a9f10.jsonl","cwd":"/Users/someone/code","hook_event_name":"SessionStart","source":"startup"}"#;
     const USER_PROMPT_SUBMIT: &str = r#"{"session_id":"3f2c9d1e-8a47-4b6f-9a0d-5c1e7b2a9f10","transcript_path":"/Users/someone/.claude/projects/x/y.jsonl","cwd":"/Users/someone/code","permission_mode":"default","hook_event_name":"UserPromptSubmit","prompt":"fix the \"flaky\" test\nplease"}"#;
     const NOTIFICATION: &str = r#"{"session_id":"3f2c9d1e-8a47-4b6f-9a0d-5c1e7b2a9f10","transcript_path":"/Users/someone/.claude/projects/x/y.jsonl","cwd":"/Users/someone/code","hook_event_name":"Notification","message":"Claude needs your permission to use Bash","notification_type":"permission_prompt"}"#;
+    const IDLE: &str = r#"{"session_id":"3f2c9d1e-8a47-4b6f-9a0d-5c1e7b2a9f10","transcript_path":"/Users/someone/.claude/projects/x/y.jsonl","cwd":"/Users/someone/code","hook_event_name":"Notification","message":"Claude is waiting for your input","notification_type":"idle_prompt"}"#;
     const STOP: &str = r#"{"session_id":"3f2c9d1e-8a47-4b6f-9a0d-5c1e7b2a9f10","transcript_path":"/Users/someone/.claude/projects/x/y.jsonl","cwd":"/Users/someone/code","permission_mode":"default","hook_event_name":"Stop","stop_hook_active":false}"#;
     const POST_TOOL_USE: &str = r#"{"session_id":"3f2c9d1e-8a47-4b6f-9a0d-5c1e7b2a9f10","transcript_path":"/Users/someone/.claude/projects/x/y.jsonl","cwd":"/Users/someone/code","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"tool_response":{"stdout":"a\nb","stderr":"","interrupted":false}}"#;
     const SESSION_END: &str = r#"{"session_id":"3f2c9d1e-8a47-4b6f-9a0d-5c1e7b2a9f10","transcript_path":"/Users/someone/.claude/projects/x/y.jsonl","cwd":"/Users/someone/code","hook_event_name":"SessionEnd","reason":"prompt_input_exit"}"#;
@@ -125,6 +158,7 @@ mod tests {
             SESSION_START,
             USER_PROMPT_SUBMIT,
             NOTIFICATION,
+            IDLE,
             STOP,
             POST_TOOL_USE,
             SESSION_END,
@@ -141,6 +175,30 @@ mod tests {
             Some("Claude needs your permission to use Bash")
         );
         assert_eq!(parse_payload(STOP).message, None);
+    }
+
+    #[test]
+    fn only_a_last_line_that_asks_is_a_question() {
+        assert_eq!(
+            question("Done.\n\nShould I push?").as_deref(),
+            Some("Should I push?")
+        );
+        assert_eq!(question("Lequel ?\n\n  ").as_deref(), Some("Lequel ?"));
+        assert_eq!(question("Is it? No.\nAll done."), None);
+        assert_eq!(
+            question("Ask: « Où ça ? »").as_deref(),
+            Some("Ask: « Où ça ?")
+        );
+        assert_eq!(
+            question("(Ready to push?)").as_deref(),
+            Some("Ready to push?")
+        );
+        assert_eq!(question("Say: « je suis curieux. »"), None);
+        assert_eq!(question(""), None);
+        assert_eq!(
+            question(&format!("{}?", "a".repeat(300))).unwrap().len(),
+            QUESTION_LENGTH
+        );
     }
 
     #[test]
@@ -192,6 +250,21 @@ mod tests {
                 config_dir: config_dir(),
             })
         );
+        // Idle for a minute: nothing new.
+        assert_eq!(request("Notification", Some("3"), IDLE), None);
+        // A turn that ends on a question waits for the answer.
+        let asks = STOP.replace(
+            r#""stop_hook_active":false"#,
+            r#""stop_hook_active":false,"last_assistant_message":"Two ways:\n- one\n- two\n\n**Je rédige lequel ?**\n""#,
+        );
+        assert!(matches!(
+            request("Stop", Some("3"), &asks),
+            Some(ClientMessage::Hook {
+                event: HookEvent::Notification,
+                message: Some(question),
+                ..
+            }) if question == "Je rédige lequel ?"
+        ));
         // The payload may be missing altogether; the event still counts.
         assert!(matches!(
             request("Stop", Some("3"), ""),
