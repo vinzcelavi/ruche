@@ -93,6 +93,7 @@ when the item says so, and are written in place like the theme
 
 ## Later
 
+- A terminal tab whose shell runs something (`foreground_process` in the daemon) shows it: a lighter band sweeps across its `>_` icon every two seconds, like the shimmer of Claude Code's loader. The daemon tells the app, which has no way to know: a new message, to clients that ask for it, so that an older app never receives one, and the app asks only a daemon whose `VERSION` says it can. Wait until the protocol changes for `ruche edit` are committed. Takes effect after one "Quit and Stop All Sessions" (settled with the user on 2026-12-05; not the title, which a renamed tab or another shell would fool)
 - Search in scrollback (`cmd-f`), clickable URLs and paths, font ligatures toggle
 - Command palette
 - Daemon as a launchd agent
