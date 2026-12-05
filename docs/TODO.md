@@ -91,9 +91,19 @@ when the item says so, and are written in place like the theme
 - Never post mouse or keyboard events: they land in the user's real windows. To show a hover or an open panel, add a temporary line of code, then check with `git diff` that it is gone
 - Never stop or restart the user's own Ruche or its daemon (the session runs in it), and do not run `scripts/bundle.sh`. Stop the isolated instance and its daemon by their pid
 
+## M10 — Status icons that call for attention
+
+Asked by the user on 2026-12-05. The user is AFK: no question can be asked. Read
+`src/app/waiting.rs` (the wiggle and the Dock badge), `status_icon` and
+`terminal_icon` in `src/app/sidebar.rs`, and `question` in `src/hook.rs` first.
+Nothing here can be checked on screen: log "not checked visually".
+
+- [ ] Claude's mark turns yellow (`ClaudeState::Waiting`, theme's warning color) and wiggles in a loop whenever Claude waits for an answer or an action. Permissions and dialogs already do (any `Notification` hook but the idle reminder). A turn that ends on a question must too, and today only counts when the *last* line asks: widen `question()` in `src/hook.rs` to any of the last three lines of text, separator lines (`---`, `***`, `___`) left out; the notification shows that line. Keep the idle reminder ignored. Test with this real end of a turn, which must count: `"…qu'il finira par oublier.\n\n**Et chez vous : ce genre de garde-fou, vous le mettez dans le code, ou vous comptez plutôt sur le prompt et les evals ?**\n\n---\n\nSi vous voulez une question moins directe : « Je serais curieux de savoir où vous placez la frontière entre ce que l'agent décide et ce que le code garantit. »"`, and with a turn whose question is four lines or more from the end, which must not. The hook runs from the app bundle, so this needs no daemon restart.
+- [ ] A terminal tab (no Claude in it, see `has_claude`) shows when its shell runs something: a lighter band sweeps across its `>_` icon every two seconds, like the shimmer of Claude Code's loader. The daemon knows (`Session::foreground_process`); the app does not. Have the daemon look every second and tell the clients that asked, on change only: a new `ClientMessage` to ask and a new `ServerMessage` with the running process per session, both added last in their enums (postcard numbers variants by position). Bump `protocol::VERSION` and have the app ask only a daemon whose version says it can (see `ACCOUNTS_VERSION` and `link::version`); an older daemon then simply shows nothing, and an older app never gets the new message. If `src/protocol.rs` has uncommitted changes that are not yours, mark this item and the next blocked: another session is changing the protocol.
+- [ ] When that process ends, the `>_` icon wiggles in a loop (reuse `waiting::wiggling`) until the tab gets the keyboard or another process starts in it. No wiggle when the tab had the keyboard as the process ended. Note in the README that these two take effect once the daemon restarts ("Quit and Stop All Sessions"); never restart the user's daemon yourself.
+
 ## Later
 
-- A terminal tab whose shell runs something (`foreground_process` in the daemon) shows it: a lighter band sweeps across its `>_` icon every two seconds, like the shimmer of Claude Code's loader. The daemon tells the app, which has no way to know: a new message, to clients that ask for it, so that an older app never receives one, and the app asks only a daemon whose `VERSION` says it can. Wait until the protocol changes for `ruche edit` are committed. Takes effect after one "Quit and Stop All Sessions" (settled with the user on 2026-12-05; not the title, which a renamed tab or another shell would fool)
 - Search in scrollback (`cmd-f`), clickable URLs and paths, font ligatures toggle
 - Command palette
 - Daemon as a launchd agent
