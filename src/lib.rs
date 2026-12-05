@@ -13,6 +13,7 @@ pub mod layout;
 pub mod mouse;
 pub mod paths;
 pub mod project_icon;
+pub mod prompt_box;
 pub mod protocol;
 pub mod screen;
 pub mod selection;

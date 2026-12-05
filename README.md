@@ -51,6 +51,7 @@ understand each other.
 | `cmd-d` / `cmd-shift-d` | Split the focused pane right / down, with a new shell |
 | `cmd-alt-arrows` | Move the keyboard to the pane on that side |
 | `cmd-c` / `cmd-v` | Copy the selection / paste. In a Claude tab, pasting an image hands it to Claude Code and shows a thumbnail for a few seconds |
+| `cmd-a` | In a Claude tab: select the text typed in the prompt. `cmd-c` copies it; deleting, typing or pasting replaces it, as in a text field (Ruche sends ctrl-c, which empties the prompt, except while Claude works) |
 | `cmd-+` / `cmd--` / `cmd-0` | Bigger / smaller text (terminal and sidebar) / back to the settings' sizes. Not saved |
 | `cmd-s` | Hide the sidebar, or show it again. A relaunch always shows it |
 | `cmd-,` | Settings panel |

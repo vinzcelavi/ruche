@@ -139,6 +139,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-c", terminal_view::Copy, terminal),
         KeyBinding::new("cmd-v", terminal_view::Paste, terminal),
         KeyBinding::new("cmd-k", terminal_view::Clear, terminal),
+        KeyBinding::new("cmd-a", terminal_view::SelectAll, terminal),
     ]);
 }
 

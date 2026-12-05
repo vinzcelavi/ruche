@@ -19,6 +19,7 @@ use super::image_tags::{ImageTags, tags_in};
 use super::prompt_history::{PromptPopup, word_at};
 use crate::keys::{encode_keystroke, encode_paste};
 use crate::mouse::{Button, MouseAction, MouseModifiers, encode_mouse, reports_mouse};
+use crate::prompt_box;
 use crate::protocol::{ClientMessage, Cursor, CursorShape, Frame, Line, SessionId};
 use crate::screen::Screen;
 use crate::selection::{CellPoint, Granularity, Selection, exposed_corners};
@@ -26,7 +27,7 @@ use crate::settings::Settings;
 use crate::spans::{TextSpan, TextStyle, layout_line};
 use crate::theme::{TerminalColors, Theme};
 
-actions!(terminal, [Copy, Paste, Clear]);
+actions!(terminal, [Copy, Paste, Clear, SelectAll]);
 
 /// The key context terminal shortcuts are bound in.
 pub const KEY_CONTEXT: &str = "Terminal";
@@ -131,6 +132,9 @@ pub struct TerminalView {
     /// Whether to keep a new size from the daemon for now.
     resize_held: bool,
     selection: Option<Selection>,
+    /// The selection `cmd-a` made of Claude's prompt, as long as it is the
+    /// current one: the next key replaces it, as in a text field.
+    prompt_selection: Option<Selection>,
     /// Where the left button went down, while a selection drag is possible.
     drag_origin: Option<CellPoint>,
     /// The left button went down for Ruche: until it is up, the program
@@ -190,6 +194,7 @@ impl TerminalView {
             sent_size: None,
             resize_held: false,
             selection: None,
+            prompt_selection: None,
             drag_origin: None,
             owns_press: false,
             held_click: None,
@@ -581,11 +586,56 @@ impl TerminalView {
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(selection) = &self.selection {
-            let text = selection.text(&self.screen.lines, self.screen.cols as usize);
+            let text = if self.prompt_is_selected() {
+                prompt_box::text(&self.screen.lines, (selection.anchor, selection.head))
+            } else {
+                selection.text(&self.screen.lines, self.screen.cols as usize)
+            };
             if !text.is_empty() {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
         }
+    }
+
+    /// `cmd-a` in a Claude tab: selects the text typed in the prompt, which
+    /// `cmd-c` copies and the next key replaces.
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.runs_claude || self.screen.display_offset != 0 {
+            return;
+        }
+        let cols = self.screen.cols as usize;
+        let Some((start, end)) = prompt_box::typed_range(&self.screen.lines, &self.rows(), cols)
+        else {
+            return;
+        };
+        let selection = Selection {
+            anchor: start,
+            head: end,
+            granularity: Granularity::Cell,
+        };
+        self.selection = Some(selection);
+        self.prompt_selection = Some(selection);
+        cx.notify();
+    }
+
+    fn prompt_is_selected(&self) -> bool {
+        self.selection.is_some() && self.selection == self.prompt_selection
+    }
+
+    /// Drops the selection of the prompt, if it is the current one. Returns
+    /// what to send first, before the key that ends it: ctrl-c, which empties
+    /// Claude Code's prompt. Nothing while Claude works, as ctrl-c would then
+    /// interrupt it: the key does what it always does.
+    fn replace_prompt(&mut self, cx: &mut Context<Self>) -> Option<Vec<u8>> {
+        let selected = self.prompt_is_selected();
+        self.prompt_selection = None;
+        if !selected {
+            return None;
+        }
+        self.selection = None;
+        cx.notify();
+        let busy = prompt_box::is_busy(&self.rows(), self.screen.cols as usize);
+        (!busy).then(|| vec![0x03])
     }
 
     /// Records where the grid is painted and tells the daemon when the number
@@ -624,6 +674,13 @@ impl TerminalView {
         }
         let encoded = encode_keystroke(&event.keystroke, &self.screen.mode, self.option_as_meta);
         if let Some(bytes) = encoded {
+            let deletes = matches!(event.keystroke.key.as_str(), "backspace" | "delete");
+            let bytes = match self.replace_prompt(cx) {
+                // The selected prompt goes, rather than one character.
+                Some(clear) if deletes => clear,
+                // Any other key keeps the prompt; only the selection goes.
+                _ => bytes,
+            };
             self.input(bytes, cx);
             cx.stop_propagation();
         }
@@ -644,7 +701,9 @@ impl TerminalView {
                 self.drop_files(&[path], cx);
                 return;
             }
-            self.input(encode_paste(&text, self.screen.mode.bracketed_paste), cx);
+            let mut bytes = self.replace_prompt(cx).unwrap_or_default();
+            bytes.extend(encode_paste(&text, self.screen.mode.bracketed_paste));
+            self.input(bytes, cx);
             return;
         }
         let image = item.into_entries().find_map(|entry| match entry {
@@ -796,7 +855,9 @@ impl EntityInputHandler for TerminalView {
     ) {
         self.marked_text = None;
         if !text.is_empty() {
-            self.input(text.as_bytes().to_vec(), cx);
+            let mut bytes = self.replace_prompt(cx).unwrap_or_default();
+            bytes.extend_from_slice(text.as_bytes());
+            self.input(bytes, cx);
         }
         cx.notify();
     }
@@ -951,6 +1012,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::clear))
+            .on_action(cx.listener(Self::select_all))
             .on_drop(cx.listener(|view, files: &ExternalPaths, _, cx| {
                 view.drop_files(files.paths(), cx);
             }))
@@ -1254,6 +1316,7 @@ mod tests {
                 gpui::KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-v", Paste, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-k", Clear, Some(KEY_CONTEXT)),
+                gpui::KeyBinding::new("cmd-a", SelectAll, Some(KEY_CONTEXT)),
             ]);
             cx.subscribe(&view, move |_, event: &TerminalEvent, _| match event {
                 TerminalEvent::Request(message) => sink.borrow_mut().push(message.clone()),
@@ -1366,6 +1429,72 @@ mod tests {
             view.selection
                 .map(|selection| selection.text(&view.screen.lines, view.screen.cols as usize))
         })
+    }
+
+    /// Claude Code's prompt box with `prompt` typed in it, and `footer` below.
+    fn show_prompt(
+        view: &gpui::Entity<TerminalView>,
+        prompt: &[&str],
+        footer: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let rule = "─".repeat(20);
+        let mut rows = vec![rule.as_str()];
+        rows.extend(prompt);
+        rows.extend([rule.as_str(), footer]);
+        let frame = Frame {
+            cols: 20,
+            rows: rows.len() as u16,
+            lines: rows
+                .iter()
+                .enumerate()
+                .map(|(row, text)| (row as u16, text_line(text)))
+                .collect(),
+            ..Frame::default()
+        };
+        view.update(cx, |view, cx| view.apply(frame, cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    #[gpui::test]
+    fn cmd_a_selects_the_prompt_and_the_next_key_replaces_it(cx: &mut TestAppContext) {
+        let (view, requests, cx) = focused_view(cx);
+        let idle = "  ? for shortcuts";
+        show_prompt(&view, &["❯\u{a0}first line", "  and second"], idle, cx);
+
+        // Only in a Claude tab.
+        cx.simulate_keystrokes("cmd-a");
+        assert_eq!(selected_text(&view, cx), None);
+        view.update(cx, |view, _| view.set_runs_claude(true));
+        requests.take();
+
+        // Copied without the prompt sign and the indent; Claude hears nothing.
+        cx.simulate_keystrokes("cmd-a cmd-c");
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(clipboard.as_deref(), Some("first line\nand second"));
+        assert!(requests.borrow().is_empty());
+
+        // Deleting empties the prompt: ctrl-c, in place of the key.
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(requests.take(), [input("\x03")]);
+        assert_eq!(selected_text(&view, cx), None);
+        // Typing or pasting replaces it.
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("x");
+        assert_eq!(requests.take(), [input("\x03x")]);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("new".to_string()));
+        cx.simulate_keystrokes("cmd-a cmd-v");
+        assert_eq!(requests.take(), [input("\x03new")]);
+
+        // Any other key keeps the prompt and ends the selection.
+        cx.simulate_keystrokes("cmd-a left backspace");
+        assert_eq!(requests.take(), [input("\x1b[D"), input("\x7f")]);
+
+        // While Claude works, ctrl-c would interrupt it: keys do what they
+        // always do.
+        show_prompt(&view, &["❯\u{a0}queued"], "  esc to interrupt", cx);
+        cx.simulate_keystrokes("cmd-a backspace");
+        assert_eq!(requests.take(), [input("\x7f")]);
     }
 
     #[gpui::test]
