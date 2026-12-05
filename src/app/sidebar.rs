@@ -293,6 +293,9 @@ const SPINNER_SIZE: f32 = 18.0;
 const CLAUDE_MARK_SIZE: f32 = 13.0;
 const PENCIL_SIZE: f32 = 12.0;
 
+/// Side of a terminal's icon, in that room too.
+const TERMINAL_ICON_SIZE: f32 = 13.0;
+
 /// The frame to show at `progress` (0 to 1) of a cycle.
 fn spinner_frame(progress: f32) -> &'static str {
     let step = ((progress.clamp(0.0, 1.0) * SPINNER_STEPS as f32) as usize).min(SPINNER_STEPS - 1);
@@ -1088,7 +1091,7 @@ impl Workspace {
             .child(if has_claude(session) {
                 status_icon(theme, id, claude_state(session))
             } else {
-                div().flex_none().w(px(SPINNER_WIDTH)).into_any_element()
+                self.terminal_icon()
             })
             .child(self.render_tab_title(session, title, renaming, indent, window))
             .children(self.render_tab_card(
@@ -1097,6 +1100,22 @@ impl Workspace {
                 cx,
             ))
             .when(!renaming, |tab| tab.child(self.close_button(id, cx)))
+    }
+
+    /// The icon of a tab where Claude is not.
+    fn terminal_icon(&self) -> AnyElement {
+        div()
+            .flex()
+            .flex_none()
+            .justify_center()
+            .w(px(SPINNER_WIDTH))
+            .child(
+                svg()
+                    .path(assets::TERMINAL)
+                    .size(px(TERMINAL_ICON_SIZE))
+                    .text_color(self.theme.text_muted),
+            )
+            .into_any_element()
     }
 
     /// A draft's row, below the terminals: a pencil and its first line.
