@@ -81,6 +81,8 @@ struct State {
     groups: Groups,
     /// What `sessions.json` holds, to skip writes that would change nothing.
     saved_json: String,
+    /// The `ruche edit`s waiting for the app, by the file they edit.
+    edits: HashMap<String, (ClientId, Sender<ServerMessage>)>,
 }
 
 impl State {
@@ -154,6 +156,8 @@ struct Inner {
     config: DaemonConfig,
     /// Ruche's settings file for Claude Code, when it could be written.
     claude_settings: Option<PathBuf>,
+    /// `ruche edit`, Claude Code's `$VISUAL` in Ruche's tabs.
+    editor: Option<String>,
     state: Mutex<State>,
     stopping: AtomicBool,
     /// The sessions hung up by `stop`, kept until their processes are gone.
@@ -196,9 +200,17 @@ impl Daemon {
             .and_then(|program| claude::write_settings(&config.state_dir, &program))
             .inspect_err(|error| log(format!("no hooks file, tabs will have no status: {error}")))
             .ok();
+        // Claude Code cuts its `$VISUAL` at spaces: a path with one cannot be
+        // in it.
+        let editor = std::env::current_exe()
+            .ok()
+            .map(|program| program.display().to_string())
+            .filter(|program| !program.contains(char::is_whitespace))
+            .map(|program| format!("{program} edit"));
         let inner = Arc::new(Inner {
             config,
             claude_settings,
+            editor,
             state: Mutex::new(State::default()),
             stopping: AtomicBool::new(false),
             stopped_sessions: Mutex::new(Vec::new()),
@@ -363,6 +375,7 @@ fn serve_client(inner: &Arc<Inner>, stream: UnixStream) -> io::Result<()> {
     };
     let mut state = inner.state.lock().unwrap();
     state.clients.remove(&id);
+    state.edits.retain(|_, (waiter, _)| *waiter != id);
     for session in &state.sessions {
         session.detach(id);
     }
@@ -556,6 +569,29 @@ impl Inner {
                     _ => Vec::new(),
                 };
                 let _ = sender.send(ServerMessage::PromptHistory { id, prompts });
+            }
+            ClientMessage::Edit { id, path } => {
+                let mut state = self.state.lock().unwrap();
+                // The app is whoever else is connected.
+                if state.clients.len() < 2 {
+                    return Err("Ruche's window is not open".to_string());
+                }
+                let wanted = ServerMessage::EditWanted {
+                    id,
+                    path: path.clone(),
+                };
+                for (other, peer) in &state.clients {
+                    if *other != client {
+                        let _ = peer.sender.send(wanted.clone());
+                    }
+                }
+                state.edits.insert(path, (client, sender.clone()));
+            }
+            ClientMessage::EditDone { path } => {
+                let waiter = self.state.lock().unwrap().edits.remove(&path);
+                if let Some((_, waiter)) = waiter {
+                    let _ = waiter.send(ServerMessage::EditDone { path });
+                }
             }
             ClientMessage::GetVersion => {
                 let _ = sender.send(ServerMessage::Version(protocol::VERSION));
@@ -753,7 +789,8 @@ impl Inner {
             .claude_settings
             .as_deref()
             .filter(|_| settings.new_tab.status_hooks);
-        let (program, args) = command_line(&settings, kind, &conversation, hooks);
+        let editor = self.editor.as_deref();
+        let (program, args) = command_line(&settings, kind, &conversation, hooks, editor);
         let options = SessionOptions {
             program,
             args,
@@ -831,14 +868,16 @@ struct Conversation {
 /// The program and arguments of a new session: a login interactive shell,
 /// which for a Claude session first runs its account's command and stays once
 /// it exits. The command resumes the conversation when there is one, and is
-/// given Ruche's `hooks` settings file when there is one. When the account is
-/// no longer in the settings, the tab says so rather than start another one: it
-/// keeps its conversation for when the account is back.
+/// given Ruche's `hooks` settings file when there is one, and `editor` as its
+/// `$VISUAL`. When the account is no longer in the settings, the tab says so
+/// rather than start another one: it keeps its conversation for when the
+/// account is back.
 fn command_line(
     settings: &Settings,
     kind: SessionKind,
     conversation: &Conversation,
     hooks: Option<&Path>,
+    editor: Option<&str>,
 ) -> (String, Vec<String>) {
     let shell = &settings.terminal.shell.program;
     let mut args = vec!["-l".to_string(), "-i".to_string()];
@@ -854,7 +893,12 @@ fn command_line(
                     command.push_str(" --settings ");
                     command.push_str(&shell_quote(&hooks.display().to_string()));
                 }
-                command
+                // For ctrl-g, which opens the prompt in it. Set for this
+                // command alone, after the shell's own startup files.
+                match editor {
+                    Some(editor) => format!("VISUAL={} {command}", shell_quote(editor)),
+                    None => command,
+                }
             }
             None => {
                 let account = conversation.account.as_deref().unwrap_or_default();
@@ -927,7 +971,7 @@ mod tests {
                 resume: resume.map(str::to_string),
                 delay: 0,
             };
-            command_line(&settings, kind, &conversation, hooks)
+            command_line(&settings, kind, &conversation, hooks, None)
         };
         assert_eq!(
             line(SessionKind::Shell, None, Some("ignored"), None),
@@ -966,12 +1010,21 @@ mod tests {
             delay: 3,
             ..Conversation::default()
         };
-        let (_, args) = command_line(&settings, SessionKind::Claude, &delayed, None);
+        let (_, args) = command_line(&settings, SessionKind::Claude, &delayed, None, None);
         assert_eq!(
             args[3],
             "/bin/sh -c 'trap \"\" INT; sleep 3'; claude; exec '/bin/zsh' -l -i"
         );
-        // A plain shell gets neither.
+        // Claude gets Ruche as its editor; a plain shell gets none of this.
+        let plain = Conversation::default();
+        let editor = Some("/Ruche.app/ruche edit");
+        let (_, args) = command_line(&settings, SessionKind::Claude, &plain, None, editor);
+        assert_eq!(
+            args[3],
+            "VISUAL='/Ruche.app/ruche edit' claude; exec '/bin/zsh' -l -i"
+        );
+        let (_, args) = command_line(&settings, SessionKind::Shell, &plain, Some(hooks), editor);
+        assert_eq!(args, ["-l", "-i"]);
         let (_, args) = line(SessionKind::Shell, None, None, Some(hooks));
         assert_eq!(args, ["-l", "-i"]);
     }

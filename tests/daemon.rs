@@ -1598,3 +1598,61 @@ fn a_tab_keeps_its_account_after_the_daemon_is_gone() {
     assert!(saved().contains("conv-w") && saved().contains(r#""account": "work""#));
     daemon.shutdown();
 }
+
+/// Starts `ruche edit <file>` as Claude Code would in tab `id`.
+fn ruche_edit(config: &DaemonConfig, id: SessionId, file: &std::path::Path) -> std::process::Child {
+    std::process::Command::new(env!("CARGO_BIN_EXE_ruche"))
+        .arg("edit")
+        .arg(file)
+        .env("RUCHE_SESSION_ID", id.to_string())
+        .env("RUCHE_STATE_DIR", &config.state_dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn ruche_edit_hands_the_file_to_the_app_and_waits_for_it() {
+    // As Claude Code reads it: from its environment. Its last word only, as
+    // the path before it may not fit on a line.
+    let (daemon, config) = start("edit", "sh -c 'echo visual=${VISUAL##* }.'; cat");
+    let file = config.state_dir.join("prompt.md");
+    std::fs::write(&file, "fix the bug").unwrap();
+
+    // Without the app, it says so at once.
+    let lonely = ruche_edit(&config, 4, &file).wait_with_output().unwrap();
+    assert_eq!(lonely.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&lonely.stderr);
+    assert!(said.contains("window is not open"), "{said}");
+
+    // Claude tabs have it as their editor.
+    let mut app = connect(&config);
+    let id = create(&mut app, SessionKind::Claude);
+    snapshot_containing(&mut app, id, "visual=edit.");
+
+    let mut edit = ruche_edit(&config, 4, &file);
+    let path = recv_until(&mut app, |message| match message {
+        ServerMessage::EditWanted { id: 4, path } => Some(path),
+        _ => None,
+    });
+    assert_eq!(std::path::Path::new(&path), file);
+    // It waits while the app has the file.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(edit.try_wait().unwrap().is_none());
+
+    std::fs::write(&file, "fix the bug, then test it").unwrap();
+    app.send(&ClientMessage::EditDone { path }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = edit.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "ruche edit never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success());
+    let shown = std::io::read_to_string(edit.stdout.take().unwrap()).unwrap();
+    assert!(shown.contains("Ruche draft"), "{shown}");
+    daemon.shutdown();
+}

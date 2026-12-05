@@ -1,7 +1,8 @@
 //! Ruche: a macOS terminal that only shows terminals.
 //!
-//! One binary, three roles: the GPUI app (`ruche`), the session server
-//! (`ruche daemon`) and the Claude Code hook forwarder (`ruche hook <event>`).
+//! One binary, four roles: the GPUI app (`ruche`), the session server
+//! (`ruche daemon`), the Claude Code hook forwarder (`ruche hook <event>`) and
+//! Claude Code's editor in Ruche's tabs (`ruche edit <file>`).
 
 use std::process::ExitCode;
 
@@ -11,9 +12,10 @@ enum Command {
     App,
     Daemon,
     Hook { event: String },
+    Edit { file: String },
 }
 
-const USAGE: &str = "usage: ruche [daemon | hook <event>]";
+const USAGE: &str = "usage: ruche [daemon | hook <event> | edit <file>]";
 
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
     let mut args = args.into_iter();
@@ -23,6 +25,10 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
         Some("hook") => match args.next() {
             Some(event) => Command::Hook { event },
             None => return Err("hook: missing <event>".to_string()),
+        },
+        Some("edit") => match args.next() {
+            Some(file) => Command::Edit { file },
+            None => return Err("edit: missing <file>".to_string()),
         },
         Some(other) => return Err(format!("unknown command: {other}")),
     };
@@ -44,6 +50,7 @@ fn main() -> ExitCode {
         Command::App => ruche::app::run(),
         Command::Daemon => return ExitCode::from(ruche::daemon::run()),
         Command::Hook { event } => ruche::hook::run(&event),
+        Command::Edit { file } => return ExitCode::from(ruche::edit::run(&file)),
     }
     ExitCode::SUCCESS
 }
@@ -62,7 +69,7 @@ mod tests {
     }
 
     #[test]
-    fn daemon_and_hook_are_recognized() {
+    fn daemon_hook_and_edit_are_recognized() {
         assert_eq!(parse(&["daemon"]), Ok(Command::Daemon));
         assert_eq!(
             parse(&["hook", "Stop"]),
@@ -70,11 +77,18 @@ mod tests {
                 event: "Stop".to_string()
             })
         );
+        assert_eq!(
+            parse(&["edit", "/tmp/prompt.md"]),
+            Ok(Command::Edit {
+                file: "/tmp/prompt.md".to_string()
+            })
+        );
     }
 
     #[test]
     fn bad_invocations_are_rejected() {
         assert!(parse(&["hook"]).is_err());
+        assert!(parse(&["edit"]).is_err());
         assert!(parse(&["nope"]).is_err());
         assert!(parse(&["daemon", "extra"]).is_err());
     }

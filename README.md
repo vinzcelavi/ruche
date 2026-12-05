@@ -52,6 +52,7 @@ understand each other.
 | `cmd-alt-arrows` | Move the keyboard to the pane on that side |
 | `cmd-c` / `cmd-v` | Copy the selection / paste. In a Claude tab, pasting an image hands it to Claude Code and shows a thumbnail for a few seconds |
 | `cmd-a` | In a Claude tab: select the text typed in the prompt. `cmd-c` copies it; deleting, typing or pasting replaces it, as in a text field (Ruche sends ctrl-c, which empties the prompt, except while Claude works) |
+| `ctrl-g` | In a Claude tab: edit the prompt in a draft (see Drafts) |
 | `cmd-+` / `cmd--` / `cmd-0` | Bigger / smaller text (terminal and sidebar) / back to the settings' sizes. Not saved |
 | `cmd-s` | Hide the sidebar, or show it again. A relaunch always shows it |
 | `cmd-,` | Settings panel |
@@ -128,6 +129,11 @@ file until you save again.
 Drafts are at the bottom of the sidebar, under **Drafts**, named after their
 first line. They cannot be pinned, filed under a project or reordered. An empty
 one is used again by `cmd-n`.
+
+In a Claude tab, `ctrl-g` opens the prompt in a draft, which takes the tab's
+place: Claude Code's "open in editor", with Ruche as the editor (Ruche starts
+`claude` with `VISUAL` set to `ruche edit`). `cmd-enter` gives the text back to
+Claude and its tab comes back; closing the draft leaves the prompt as it was.
 
 ## Settings
 

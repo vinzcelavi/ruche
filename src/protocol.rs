@@ -141,6 +141,18 @@ pub enum ClientMessage {
     },
     /// Asks for `ServerMessage::Version`.
     GetVersion,
+    /// Claude Code wants its prompt edited (sent by `ruche edit`, its
+    /// `$VISUAL`): the file at `path` holds it. Answered with `EditDone` once
+    /// the app is through with it, or with `Error` when no app is there.
+    Edit {
+        id: SessionId,
+        path: String,
+    },
+    /// The app is through with the file of an `EditWanted`, which holds what
+    /// Claude Code is to read back.
+    EditDone {
+        path: String,
+    },
 }
 
 /// What Claude is doing in a tab, as told by its hooks.
@@ -238,6 +250,17 @@ pub enum ServerMessage {
     },
     /// The daemon's `VERSION`. One too old to have any hangs up instead.
     Version(u32),
+    /// The prompt of Claude Code in the tab is to be edited: the file at
+    /// `path` holds it. Answered with `ClientMessage::EditDone`.
+    EditWanted {
+        id: SessionId,
+        path: String,
+    },
+    /// The edit of the file at `path` is over, for the `ruche edit` that
+    /// waits.
+    EditDone {
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -505,6 +528,13 @@ mod tests {
             ClientMessage::SetGroups { groups: groups() },
             ClientMessage::GetPromptHistory { id: 7 },
             ClientMessage::GetVersion,
+            ClientMessage::Edit {
+                id: 7,
+                path: "/tmp/claude-prompt.md".to_string(),
+            },
+            ClientMessage::EditDone {
+                path: "/tmp/claude-prompt.md".to_string(),
+            },
         ];
         let server = vec![
             ServerMessage::Sessions(vec![SessionInfo {
@@ -547,6 +577,13 @@ mod tests {
                 prompts: vec!["fix the \"flaky\" test\nplease".to_string()],
             },
             ServerMessage::Version(VERSION),
+            ServerMessage::EditWanted {
+                id: 2,
+                path: "/tmp/claude-prompt.md".to_string(),
+            },
+            ServerMessage::EditDone {
+                path: "/tmp/claude-prompt.md".to_string(),
+            },
         ];
 
         let mut wire = Vec::new();

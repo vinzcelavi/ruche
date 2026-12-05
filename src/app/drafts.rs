@@ -1,6 +1,8 @@
 //! Drafts: tabs of plain text, to prepare a prompt or a message. They belong
 //! to the app alone; the daemon knows terminals only. Their text is kept in
 //! the state directory until the tab is closed.
+//!
+//! ctrl-g in Claude Code opens its prompt in one too, through `ruche edit`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::draft_editor::{DraftEditor, DraftEvent};
 use super::workspace::Workspace;
 use crate::daemon::store::write_atomically;
-use crate::protocol::SessionId;
+use crate::protocol::{ClientMessage, SessionId};
 
 /// Drafts share the layout with the sessions: their ids start far above those
 /// the daemon gives.
@@ -32,6 +34,16 @@ pub(super) struct Draft {
     /// What `cmd-shift-s` last wrote to a file: closing the draft loses
     /// nothing as long as it is still the text.
     saved: Option<String>,
+    /// The prompt it holds for Claude Code, when it came from ctrl-g.
+    edit: Option<PromptEdit>,
+}
+
+/// A prompt Claude Code handed over: its tab, and the file it reads back once
+/// the draft is gone.
+#[derive(Clone)]
+struct PromptEdit {
+    session: SessionId,
+    path: String,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -124,7 +136,13 @@ impl Workspace {
             id,
             editor,
             saved: None,
+            edit: None,
         });
+    }
+
+    fn next_draft_id(&self) -> SessionId {
+        let last = self.drafts.iter().map(|draft| draft.id).max();
+        last.map_or(FIRST_DRAFT, |last| last + 1)
     }
 
     pub(super) fn draft(&self, id: SessionId) -> Option<&Draft> {
@@ -142,11 +160,38 @@ impl Workspace {
             .find(|draft| draft.editor.read(cx).text().trim().is_empty())
             .map(|draft| draft.id);
         let id = empty.unwrap_or_else(|| {
-            let last = self.drafts.iter().map(|draft| draft.id).max();
-            let id = last.map_or(FIRST_DRAFT, |last| last + 1);
+            let id = self.next_draft_id();
             self.add_draft(id, String::new(), window, cx);
             id
         });
+        self.activate(id, window, cx);
+    }
+
+    /// ctrl-g in Claude Code: its prompt, from the file at `path`, in a draft
+    /// that takes the place of its tab. `cmd-enter` gives the text back;
+    /// closing the draft leaves the prompt as it was.
+    pub(super) fn edit_in_draft(
+        &mut self,
+        session: SessionId,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("ruche: cannot read {path}: {error}");
+                self.send(ClientMessage::EditDone { path }, cx);
+                return;
+            }
+        };
+        let id = self.next_draft_id();
+        self.add_draft(id, text.clone(), window, cx);
+        if let Some(draft) = self.drafts.iter_mut().find(|draft| draft.id == id) {
+            // Claude still has that text: closing the draft loses nothing.
+            draft.saved = Some(text);
+            draft.edit = Some(PromptEdit { session, path });
+        }
         self.activate(id, window, cx);
     }
 
@@ -185,18 +230,44 @@ impl Workspace {
 
     fn delete_draft(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active_index(cx);
+        let edit = self.draft(id).and_then(|draft| draft.edit.clone());
         self.drafts.retain(|draft| draft.id != id);
         self.save_drafts(cx);
         self.sync_panes(index, window, cx);
+        // Claude Code waits for it: it reads its file again, and its tab
+        // comes back.
+        if let Some(PromptEdit { session, path }) = edit {
+            self.send(ClientMessage::EditDone { path }, cx);
+            if self.sessions.iter().any(|tab| tab.id == session) {
+                self.activate(session, window, cx);
+            }
+        }
         cx.notify();
     }
 
     /// `cmd-enter`: pastes a draft in the terminal last used, which comes on
-    /// screen with the keyboard. Sending it is left to the user.
+    /// screen with the keyboard. Sending it is left to the user. A draft from
+    /// ctrl-g gives its text back to Claude Code instead.
     fn send_draft(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = self.draft(id) else {
             return;
         };
+        // A prompt of Claude Code goes back through its file.
+        if let Some(edit) = &draft.edit {
+            let text = draft.editor.read(cx).text().to_string();
+            if let Err(error) = std::fs::write(&edit.path, text) {
+                drop(window.prompt(
+                    PromptLevel::Warning,
+                    "Cannot give the prompt back to Claude",
+                    Some(&error.to_string()),
+                    &["OK"],
+                    cx,
+                ));
+                return;
+            }
+            self.delete_draft(id, window, cx);
+            return;
+        }
         // A line end last would send it, in a program that takes a paste as
         // typed.
         let text = draft.editor.read(cx).text().trim_end().to_string();
@@ -500,6 +571,65 @@ mod tests {
         });
         assert_eq!(active(&workspace, cx), beside);
         assert!(workspace.read_with(cx, |workspace, _| workspace.is_on_screen(draft)));
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn ctrl_g_in_claude_edits_the_prompt_in_a_draft(cx: &mut TestAppContext) {
+        use crate::client::Connection;
+        use crate::protocol::ServerMessage;
+
+        let (daemon, config) = start_daemon("draft-edit");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let claude = active(&workspace, cx);
+        let file = config.state_dir.join("prompt.md");
+        std::fs::write(&file, "fix the bug").unwrap();
+        let path = file.display().to_string();
+        // What `ruche edit` does on ctrl-g, then waits for.
+        let mut editor = Connection::connect(&config.socket_path()).unwrap();
+        let timeout = Some(Duration::from_secs(5));
+        editor.stream().set_read_timeout(timeout).unwrap();
+        let edit = |editor: &mut Connection, cx: &mut VisualTestContext| {
+            let wanted = ClientMessage::Edit {
+                id: claude,
+                path: path.clone(),
+            };
+            editor.send(&wanted).unwrap();
+            wait_until(&workspace, cx, |workspace, _| workspace.drafts.len() == 1);
+            draw(cx);
+        };
+        let wait_for_done = |editor: &mut Connection| loop {
+            match editor.recv().unwrap() {
+                Some(ServerMessage::EditDone { path: done }) => return done,
+                Some(_) => {}
+                None => panic!("the daemon hung up"),
+            }
+        };
+
+        // The draft takes the place of the tab, with the prompt in it.
+        edit(&mut editor, cx);
+        assert!(is_draft(active(&workspace, cx)));
+        assert_eq!(texts(&workspace, cx), ["fix the bug"]);
+        // cmd-enter gives it back to Claude, whose tab comes back.
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("fix the bug, then test it");
+        cx.simulate_keystrokes("cmd-enter");
+        draw(cx);
+        assert_eq!(wait_for_done(&mut editor), path);
+        let given = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(given, "fix the bug, then test it");
+        assert_eq!(active(&workspace, cx), claude);
+        assert!(texts(&workspace, cx).is_empty());
+
+        // Closing it leaves the prompt as it was, without asking.
+        edit(&mut editor, cx);
+        cx.simulate_keystrokes("cmd-w");
+        draw(cx);
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(wait_for_done(&mut editor), path);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), given);
+        assert_eq!(active(&workspace, cx), claude);
         daemon.shutdown();
     }
 

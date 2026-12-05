@@ -415,6 +415,9 @@ impl Workspace {
             ServerMessage::Exited { .. } | ServerMessage::Status { .. } => {}
             // Asked for on connections of their own (see `link`).
             ServerMessage::PromptHistory { .. } | ServerMessage::Version(_) => {}
+            ServerMessage::EditWanted { id, path } => self.edit_in_draft(id, path, window, cx),
+            // For `ruche edit`.
+            ServerMessage::EditDone { .. } => {}
             ServerMessage::Error { message } => eprintln!("ruche: daemon: {message}"),
         }
     }

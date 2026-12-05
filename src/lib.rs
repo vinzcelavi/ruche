@@ -4,6 +4,7 @@ pub mod app;
 pub mod box_drawing;
 pub mod client;
 pub mod daemon;
+pub mod edit;
 pub mod fonts;
 pub mod git_branch;
 pub mod groups;
