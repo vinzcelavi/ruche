@@ -1,13 +1,12 @@
 //! What reminds the user of a Claude that waits for them: its mark wiggles as
-//! long as it waits, and so does Ruche's icon in the Dock, which tells how
-//! many are waiting.
+//! long as it waits, Ruche's icon jumps in the Dock until the user comes to
+//! Ruche, and the Dock tells how many are waiting.
 
 use std::f32::consts::TAU;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::Duration;
 
-use gpui::{
-    Animation, AnimationElement, AnimationExt, Context, Svg, Task, Transformation, radians,
-};
+use gpui::{Animation, AnimationElement, AnimationExt, Context, Svg, Transformation, radians};
 
 use super::sidebar::claude_state;
 use super::workspace::Workspace;
@@ -20,9 +19,6 @@ const WIGGLE: Duration = Duration::from_millis(600);
 /// How far the mark turns, and how many times it goes back and forth.
 const WIGGLE_ANGLE: f32 = 0.35;
 const WIGGLE_SWINGS: f32 = 3.0;
-
-/// How often the icon in the Dock is turned while it wiggles.
-const DOCK_FRAME: Duration = Duration::from_millis(33);
 
 /// The mark's angle at `progress` of a cycle: back and forth, less and less,
 /// then still.
@@ -55,89 +51,63 @@ impl Workspace {
             .count()
     }
 
-    /// Has the Dock show how many tabs wait, when that changed, and its icon
-    /// wiggle while any does.
+    /// Has the Dock show how many tabs wait, when that changed, and Ruche's
+    /// icon jump when one more does.
     pub(super) fn update_dock_badge(&mut self, cx: &mut Context<Self>) {
         let waiting = self.waiting_tabs();
         if waiting != self.dock_badge {
+            let call = dock_call(self.dock_badge, waiting);
             self.dock_badge = waiting;
             // Out of the drawing under way.
-            cx.defer(move |_| show_on_dock(waiting));
-        }
-        if (waiting > 0) != self.dock_wiggle.is_some() {
-            self.dock_wiggle = (waiting > 0).then(|| wiggle_dock(cx));
-            if waiting == 0 {
-                cx.defer(|_| tilt_dock_icon(None));
-            }
+            cx.defer(move |_| {
+                show_on_dock(waiting);
+                if let Some(call) = call {
+                    call_from_dock(call);
+                }
+            });
         }
     }
 }
 
-/// Wiggles Ruche's icon in the Dock as a waiting mark does, until dropped.
-fn wiggle_dock(cx: &mut Context<Workspace>) -> Task<()> {
-    cx.spawn(async move |_, cx| {
-        let start = Instant::now();
-        let mut shown = None;
-        loop {
-            cx.background_executor().timer(DOCK_FRAME).await;
-            let cycles = start.elapsed().div_duration_f32(WIGGLE_CYCLE);
-            let angle = wiggle_angle(cycles.fract());
-            // Still between two wiggles: the Dock is left alone.
-            if shown != Some(angle) {
-                tilt_dock_icon(Some(angle));
-                shown = Some(angle);
-            }
-        }
-    })
+/// Whether Ruche's icon should start jumping in the Dock (`true`), or stop
+/// (`false`), as the number of waiting tabs goes from `before` to `after`:
+/// one more tab that waits calls the user again, none left stops the call.
+fn dock_call(before: usize, after: usize) -> Option<bool> {
+    if after > before {
+        Some(true)
+    } else if after == 0 && before > 0 {
+        Some(false)
+    } else {
+        None
+    }
 }
 
-/// Turns Ruche's icon in the Dock by `angle` radians around its center, or
-/// gives the Dock back its own drawing of the icon (`None`).
-fn tilt_dock_icon(angle: Option<f32>) {
+/// The request that has Ruche's icon jump in the Dock; 0 for none.
+static DOCK_CALL: AtomicIsize = AtomicIsize::new(0);
+
+/// Has Ruche's icon jump in the Dock until the user comes to Ruche (`true`),
+/// or stops it (`false`). macOS has it jump only while Ruche is not the
+/// active app.
+fn call_from_dock(call: bool) {
     if cfg!(test) {
         return;
     }
     // SAFETY: plain AppKit calls on the shared application, which GPUI runs,
-    // on the main thread, where the workspace's tasks run too.
+    // on the main thread.
     unsafe {
         use objc2::rc::Retained;
         use objc2::runtime::AnyObject;
         use objc2::{class, msg_send};
-        use objc2_foundation::{NSPoint, NSRect, NSSize};
         let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-        let tile: Retained<AnyObject> = msg_send![&*app, dockTile];
-        let Some(angle) = angle else {
-            let none: Option<&AnyObject> = None;
-            let _: () = msg_send![&*tile, setContentView: none];
-            let _: () = msg_send![&*tile, display];
-            return;
-        };
-        // The tile draws a view of ours: a frame the tile's size, holding the
-        // icon, which turns inside it.
-        let frame: Option<Retained<AnyObject>> = msg_send![&*tile, contentView];
-        let frame = match frame {
-            Some(frame) => frame,
-            None => {
-                let size: NSSize = msg_send![&*tile, size];
-                let bounds = NSRect::new(NSPoint::new(0.0, 0.0), size);
-                let frame: Retained<AnyObject> = msg_send![class!(NSView), new];
-                let _: () = msg_send![&*frame, setFrame: bounds];
-                let image: Retained<AnyObject> = msg_send![&*app, applicationIconImage];
-                let icon: Retained<AnyObject> = msg_send![class!(NSImageView), new];
-                let _: () = msg_send![&*icon, setFrame: bounds];
-                let _: () = msg_send![&*icon, setImage: &*image];
-                // NSImageScaleProportionallyUpOrDown.
-                let _: () = msg_send![&*icon, setImageScaling: 3usize];
-                let _: () = msg_send![&*frame, addSubview: &*icon];
-                let _: () = msg_send![&*tile, setContentView: &*frame];
-                frame
-            }
-        };
-        let subviews: Retained<AnyObject> = msg_send![&*frame, subviews];
-        let icon: Retained<AnyObject> = msg_send![&*subviews, firstObject];
-        let degrees = f64::from(angle).to_degrees();
-        let _: () = msg_send![&*icon, setFrameCenterRotation: degrees];
-        let _: () = msg_send![&*tile, display];
+        let previous = DOCK_CALL.swap(0, Ordering::Relaxed);
+        if previous != 0 {
+            let _: () = msg_send![&*app, cancelUserAttentionRequest: previous];
+        }
+        if call {
+            // NSCriticalRequest: until Ruche is active, not a single jump.
+            let request: isize = msg_send![&*app, requestUserAttention: 0usize];
+            DOCK_CALL.store(request, Ordering::Relaxed);
+        }
     }
 }
 
@@ -189,24 +159,32 @@ mod tests {
         let (daemon, config) = start_daemon("waiting");
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
-        // The number on the icon, and whether the icon wiggles.
         let badge = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear());
-            workspace.read_with(cx, |workspace, _| {
-                (workspace.dock_badge, workspace.dock_wiggle.is_some())
-            })
+            workspace.read_with(cx, |workspace, _| workspace.dock_badge)
         };
-        assert_eq!(badge(cx), (0, false));
+        assert_eq!(badge(cx), 0);
         workspace.update(cx, |workspace, cx| {
             workspace.sessions[0].claude_state = Some(ClaudeState::Waiting);
             cx.notify();
         });
-        assert_eq!(badge(cx), (1, true));
+        assert_eq!(badge(cx), 1);
         workspace.update(cx, |workspace, cx| {
             workspace.sessions[0].claude_state = Some(ClaudeState::Working);
             cx.notify();
         });
-        assert_eq!(badge(cx), (0, false));
+        assert_eq!(badge(cx), 0);
         daemon.shutdown();
+    }
+
+    #[test]
+    fn the_dock_calls_for_each_new_waiting_tab_until_none_waits() {
+        assert_eq!(dock_call(0, 1), Some(true));
+        // Another one: called again, the user may have come and gone.
+        assert_eq!(dock_call(1, 2), Some(true));
+        // One answered, one still waits: the call goes on.
+        assert_eq!(dock_call(2, 1), None);
+        assert_eq!(dock_call(1, 0), Some(false));
+        assert_eq!(dock_call(0, 0), None);
     }
 }

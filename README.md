@@ -189,8 +189,9 @@ installation.
 Each tab where Claude is shows it: Claude Code's animated star while it works,
 Claude's mark otherwise, in the theme's warning color when it waits for you (to
 grant a permission, or to answer a question in the last three lines of its turn) and gray the
-rest of the time. A waiting mark wiggles until you answer, and so does Ruche's
-icon in the Dock, which shows how many tabs wait. An interrupted Claude rests, as its title tells. The star takes
+rest of the time. A waiting mark wiggles until you answer, and the Dock shows how
+many tabs wait. When one more starts waiting while you are in another app,
+Ruche's icon jumps in the Dock until you come back. An interrupted Claude rests, as its title tells. The star takes
 the background color of the account's badge, when your status line starts with
 one, lighter or darker if it would not show on the sidebar; it is orange
 otherwise.
