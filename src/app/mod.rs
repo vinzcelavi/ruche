@@ -180,8 +180,9 @@ pub fn run() {
                         MenuItem::action("Hide Others", HideOthers),
                         MenuItem::action("Show All", ShowAll),
                         MenuItem::separator(),
-                        MenuItem::action("Quit Ruche", Quit),
+                        // The plain quit last, where macOS puts it.
                         MenuItem::action("Quit and Stop All Sessions", workspace::QuitAndStopAll),
+                        MenuItem::action("Quit Ruche", Quit),
                     ],
                 },
                 Menu {

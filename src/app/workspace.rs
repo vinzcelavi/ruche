@@ -1046,6 +1046,30 @@ impl Workspace {
         self.send(ClientMessage::Shutdown, cx);
     }
 
+    /// "Quit and Stop All Sessions", once the user says so: it ends whatever
+    /// runs in every tab, which a slip toward the plain quit must not cost.
+    fn confirm_stop_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Quit and stop all sessions?",
+            Some(
+                "Everything running in the tabs stops, Claude included. The tabs come back at \
+                 the next launch: Claude resumes its conversations, shells start afresh.",
+            ),
+            &["Quit and Stop All", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |workspace, cx| {
+            if answer.await == Ok(0) {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.stop_all(cx);
+                    cx.quit();
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Runs an exited session's command again in the same tab.
     fn restart(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.send(ClientMessage::Restart { id }, cx);
@@ -1576,9 +1600,8 @@ impl Render for Workspace {
                     }
                 }),
             )
-            .on_action(cx.listener(|workspace, _: &QuitAndStopAll, _, cx| {
-                workspace.stop_all(cx);
-                cx.quit();
+            .on_action(cx.listener(|workspace, _: &QuitAndStopAll, window, cx| {
+                workspace.confirm_stop_all(window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &ToggleSettings, window, cx| {
                 workspace.toggle_settings(window, cx);
@@ -2190,7 +2213,18 @@ mod tests {
         let (daemon, config) = start_daemon("stop-all");
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
-        workspace.update(cx, |workspace, cx| workspace.stop_all(cx));
+        // Asked first: cancelled, nothing stops.
+        cx.dispatch_action(QuitAndStopAll);
+        cx.simulate_prompt_answer("Cancel");
+        assert!(!cx.has_pending_prompt());
+        cx.simulate_input("echo still-$((20+1))");
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, cx| {
+            screen_text(workspace, cx).contains("still-21")
+        });
+        cx.dispatch_action(QuitAndStopAll);
+        cx.simulate_prompt_answer("Quit and Stop All");
+        cx.run_until_parked();
         // The daemon stops by itself; the app notices it lost it.
         daemon.wait();
         wait_until(&workspace, cx, |workspace, _| {

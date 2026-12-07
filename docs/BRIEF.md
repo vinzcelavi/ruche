@@ -84,8 +84,9 @@ lines.
   `claude`.**
 - `cmd-w` closes the tab and kills its process group (SIGHUP). If a process
   other than the shell is running in it, ask for confirmation first.
-- `cmd-q` quits the app only. A menu item "Quit and Stop All Sessions" also
-  stops the daemon.
+- `cmd-q` quits the app only. A menu item "Quit and Stop All Sessions", just
+  above "Quit Ruche", also stops the daemon, once the user confirms it (settled
+  on 2026-12-07).
 - After a reboot the daemon is gone, but `sessions.json` (order, titles, cwd,
   kind, layout, Claude `session_id`) survives: the new daemon recreates the
   tabs, and Claude tabs relaunch with `claude --resume <session_id>`.
