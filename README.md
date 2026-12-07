@@ -226,6 +226,11 @@ Claude's mark does when it waits for you, until you come to the tab or start
 something else in it. The daemon looks once a second, so a command that short
 may go unseen.
 
+A terminal tab where you start `claude` by hand shows Claude's mark instead, and
+its spinner while it works, as long as Claude runs there; it learns that from
+the title Claude sets, as it has none of Ruche's hooks, so it never turns yellow
+when Claude waits for you.
+
 The daemon tells the app what the shells run, and only a daemon of this build or
 later can: after an update, both take effect once the daemon restarts (**Ruche →
 Quit and Stop All Sessions**, then open Ruche again). With an older daemon the

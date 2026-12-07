@@ -825,7 +825,8 @@ warnings`, `cargo test` (215 + 3 + 35 + 1 tests, all green).
   its title loses the glyph. As Claude is then what the shell runs, the icon
   shimmers for as long as Claude is there, working or not, and wiggles when it
   exits in a tab left alone. Alternative: read the title there too and show
-  Claude's star and mark, as a Claude tab does.
+  Claude's star and mark, as a Claude tab does. (The user chose the
+  alternative on 2026-12-07.)
 - `> ` and `* ` at the start of a title are still shown in a terminal tab.
 - "Had the keyboard" is the pane that is focused in Ruche, whether or not
   Ruche's window is in front: a build that ends in the focused tab while you

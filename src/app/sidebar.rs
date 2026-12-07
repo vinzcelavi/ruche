@@ -174,22 +174,30 @@ pub(super) fn display_title(session: &SessionInfo) -> &str {
 }
 
 /// Whether Claude is in a tab. It leaves a plain shell behind when it ends;
-/// only its hooks, or the title it sets, tell that it is there.
-fn has_claude(session: &SessionInfo) -> bool {
-    session.kind == SessionKind::Claude
-        && session.exited.is_none()
-        && (session.claude_state.is_some()
-            || CLAUDE_TITLE_PREFIXES
-                .iter()
-                .any(|prefix| session.title.starts_with(prefix)))
+/// only its hooks, or the title it sets, tell that it is there. In a terminal
+/// tab, where Claude may be started by hand, only its glyphs count, and only
+/// while the shell `runs` something: a title the shell never resets outlives
+/// Claude.
+fn has_claude(session: &SessionInfo, runs: bool) -> bool {
+    let titled = |prefixes: &[&str]| {
+        prefixes
+            .iter()
+            .any(|prefix| session.title.starts_with(prefix))
+    };
+    session.exited.is_none()
+        && match session.kind {
+            SessionKind::Claude => session.claude_state.is_some() || titled(&CLAUDE_TITLE_PREFIXES),
+            _ => runs && titled(&CLAUDE_TITLE_GLYPHS),
+        }
 }
 
 /// What Claude is doing in a tab: what its hooks said, unless its title shows
 /// it at work, or at rest. A Claude started by hand in the tab, or with another
 /// configuration, has no hooks of Ruche's; the title is there all the same. And
-/// no hook tells when the user interrupts Claude.
-pub(super) fn claude_state(session: &SessionInfo) -> Option<ClaudeState> {
-    let is_claude = session.kind == SessionKind::Claude;
+/// no hook tells when the user interrupts Claude. A terminal tab's title only
+/// counts while its shell `runs` something, as in `has_claude`.
+pub(super) fn claude_state(session: &SessionInfo, runs: bool) -> Option<ClaudeState> {
+    let is_claude = session.kind == SessionKind::Claude || runs;
     let works = is_claude
         && WORKING_TITLE_PREFIXES
             .iter()
@@ -885,9 +893,10 @@ impl Workspace {
                 .iter()
                 .filter(|session| collapsed && in_project(session.id))
         };
-        let state = project_state(tabs().filter_map(claude_state));
+        let state = project_state(tabs().filter_map(|session| self.tab_claude_state(session)));
         // The tab it comes from: its account gives the color.
-        let shown = tabs().find(|session| state.is_some() && claude_state(session) == state);
+        let shown =
+            tabs().find(|session| state.is_some() && self.tab_claude_state(session) == state);
         let holds_focus = collapsed && self.active_session(cx).is_some_and(in_project);
         let mut available = self.sidebar_width()
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
@@ -1147,7 +1156,7 @@ impl Workspace {
                     }),
                 )
             })
-            .child(if has_claude(session) {
+            .child(if has_claude(session, self.processes.runs(id)) {
                 self.render_status(session)
             } else {
                 self.terminal_icon(session)
@@ -1324,9 +1333,15 @@ impl Workspace {
         slot.child(icon(muted)).into_any_element()
     }
 
+    /// What Claude is doing in a tab, a terminal tab where it was started by
+    /// hand included.
+    pub(super) fn tab_claude_state(&self, session: &SessionInfo) -> Option<ClaudeState> {
+        claude_state(session, self.processes.runs(session.id))
+    }
+
     /// What Claude is doing in a tab, as an icon.
     fn render_status(&self, session: &SessionInfo) -> AnyElement {
-        let state = claude_state(session);
+        let state = self.tab_claude_state(session);
         let color = status_color(&self.theme, state, self.working_color(session.id));
         status_icon(session.id, state, color)
     }
@@ -2231,10 +2246,13 @@ mod tests {
     fn a_claude_without_hooks_is_seen_at_work_by_its_title() {
         use ClaudeState::{Done, Waiting, Working};
         let state = |title: &str, hooks: Option<ClaudeState>| {
-            claude_state(&SessionInfo {
-                claude_state: hooks,
-                ..info(SessionKind::Claude, title)
-            })
+            claude_state(
+                &SessionInfo {
+                    claude_state: hooks,
+                    ..info(SessionKind::Claude, title)
+                },
+                true,
+            )
         };
         assert_eq!(state("◐ Fix it", None), Some(Working));
         assert_eq!(state("◑ Fix it", None), Some(Working));
@@ -2247,27 +2265,55 @@ mod tests {
         assert_eq!(state("My tab", Some(Working)), Some(Working));
         // Interrupted: still at work for the hooks, at rest for the title.
         assert_eq!(state("✳ Fix it", Some(Working)), Some(Done));
-        // Another program's title means nothing.
-        assert_eq!(claude_state(&info(SessionKind::Shell, "◐ build")), None);
+        // In a terminal tab whose shell is back at its prompt, the title left
+        // there means nothing.
+        assert_eq!(
+            claude_state(&info(SessionKind::Shell, "◐ build"), false),
+            None
+        );
     }
 
     #[test]
     fn a_shell_left_by_claude_is_not_shown_as_claude() {
-        let claude = |title: &str| info(SessionKind::Claude, title);
-        assert!(has_claude(&claude("✳ Claude Code")));
-        assert!(has_claude(&claude("◐ Fix it")));
-        assert!(!has_claude(&claude("me@mac:~/code/ruche")));
-        assert!(!has_claude(&claude("ruche")));
-        assert!(!has_claude(&info(SessionKind::Shell, "✳ Claude Code")));
+        let claude = |title: &str| has_claude(&info(SessionKind::Claude, title), true);
+        assert!(claude("✳ Claude Code"));
+        assert!(claude("◐ Fix it"));
+        assert!(!claude("me@mac:~/code/ruche"));
+        assert!(!claude("ruche"));
         // Under the user's own name, the hooks still tell.
-        assert!(has_claude(&SessionInfo {
-            claude_state: Some(ClaudeState::Done),
-            ..claude("My tab")
-        }));
-        assert!(!has_claude(&SessionInfo {
-            exited: Some(None),
-            ..claude("✳ Claude Code")
-        }));
+        assert!(has_claude(
+            &SessionInfo {
+                claude_state: Some(ClaudeState::Done),
+                ..info(SessionKind::Claude, "My tab")
+            },
+            false
+        ));
+        assert!(!has_claude(
+            &SessionInfo {
+                exited: Some(None),
+                ..info(SessionKind::Claude, "✳ Claude Code")
+            },
+            true
+        ));
+    }
+
+    #[test]
+    fn a_claude_started_by_hand_in_a_terminal_tab_is_shown_as_claude() {
+        let terminal = |title: &str| info(SessionKind::Shell, title);
+        assert!(has_claude(&terminal("✳ Fix it"), true));
+        assert!(has_claude(&terminal("◐ Fix it"), true));
+        assert_eq!(
+            claude_state(&terminal("◐ Fix it"), true),
+            Some(ClaudeState::Working)
+        );
+        assert_eq!(claude_state(&terminal("✳ Fix it"), true), None);
+        // Claude is gone: the shell is back at its prompt, under the title
+        // Claude left.
+        assert!(!has_claude(&terminal("✳ Fix it"), false));
+        // What a shell may well put there itself.
+        assert!(!has_claude(&terminal("> prompt"), true));
+        assert!(!has_claude(&terminal("* notes"), true));
+        assert!(!has_claude(&terminal("cargo build"), true));
     }
 
     #[test]

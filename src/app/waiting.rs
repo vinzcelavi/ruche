@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use gpui::{Animation, AnimationElement, AnimationExt, Context, Svg, Transformation, radians};
 
-use super::sidebar::claude_state;
 use super::workspace::Workspace;
 use crate::protocol::{ClaudeState, SessionId};
 
@@ -44,7 +43,7 @@ pub(super) fn wiggling(mark: Svg, id: SessionId) -> AnimationElement<Svg> {
 impl Workspace {
     /// How many tabs wait for the user.
     pub(super) fn waiting_tabs(&self) -> usize {
-        let waits = |session| claude_state(session) == Some(ClaudeState::Waiting);
+        let waits = |session| self.tab_claude_state(session) == Some(ClaudeState::Waiting);
         self.sessions
             .iter()
             .filter(|session| waits(session))

@@ -14,7 +14,7 @@ use gpui::{
 use super::assets;
 use super::link;
 use super::prompt_history::{CLOSE_DELAY, COPIED_DURATION};
-use super::sidebar::{LABEL_SCALE, claude_state, display_title, short_path};
+use super::sidebar::{LABEL_SCALE, display_title, short_path};
 use super::workspace::Workspace;
 use crate::git_branch;
 use crate::protocol::{ClaudeState, Color, SessionId, SessionInfo, SessionKind};
@@ -235,7 +235,8 @@ impl Workspace {
     /// Looks at the tabs where Claude got to work since the list was `before`:
     /// their star takes the color of the account.
     pub(super) fn fetch_details_at_work(&self, before: &[SessionInfo], cx: &mut Context<Self>) {
-        let works = |session: &SessionInfo| claude_state(session) == Some(ClaudeState::Working);
+        let works =
+            |session: &SessionInfo| self.tab_claude_state(session) == Some(ClaudeState::Working);
         for session in self.sessions.iter().filter(|session| works(session)) {
             let worked = |other: &SessionInfo| other.id == session.id && works(other);
             if !before.iter().any(worked) {
