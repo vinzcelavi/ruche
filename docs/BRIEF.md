@@ -31,6 +31,7 @@ take the simplest reversible option and log it.
 | v1 extras | Claude status per tab + notifications, auto tab titles, tab shortcuts, splits |
 | Language | Everything in English: code, comments, commits, README, `docs/` |
 | Name | `ruche` (binary, crate, app name `Ruche`) |
+| Brand | The bee of the app icon, in its colors, and `Ruche`, centered in the sidebar's bottom bar between `+` and the gear, in the section labels' color (settled on 2026-12-07) |
 
 ## Architecture
 

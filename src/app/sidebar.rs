@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, BorderStyle, Bounds, ClickEvent, ContentMask, Context,
-    DragMoveEvent, HighlightStyle, MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString,
-    Stateful, StyledText, TextRun, Window, anchored, canvas, deferred, div, fill, font,
-    linear_color_stop, linear_gradient, point, prelude::*, px, quad, rgb, size, svg,
+    DragMoveEvent, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
+    SharedString, Stateful, StyledText, TextRun, Window, anchored, canvas, deferred, div, fill,
+    font, img, linear_color_stop, linear_gradient, point, prelude::*, px, quad, rgb, size, svg,
 };
 
 use super::assets;
@@ -64,6 +64,14 @@ const BOTTOM_FADE_HEIGHT: f32 = BOTTOM_BAR_HEIGHT + 24.0;
 /// Over the buttons, a line of the text's color, that faint at its middle and
 /// gone at its ends.
 const BOTTOM_LINE_ALPHA: f32 = 0.15;
+
+/// Between the bottom bar's buttons, the app's mark: the bee of its icon and
+/// its name, in the sections' color. The bee's side, the gap, the name's size
+/// relative to the UI font size, and how much of the whole shows.
+const BRAND_BEE_SIZE: f32 = 16.0;
+const BRAND_GAP: f32 = 6.0;
+const BRAND_SCALE: f32 = 0.8125;
+const BRAND_OPACITY: f32 = 0.85;
 
 /// Height of a section's label ("PINNED", "PROJECTS", "TABS", "DRAFTS"), and the
 /// part of it that keeps the label away from the section above.
@@ -591,6 +599,17 @@ impl Workspace {
             }));
         // Over the list: the tabs fade out above the buttons, and no click
         // reaches those hidden under them; the wheel still scrolls the list.
+        // Centered: the buttons on its sides are as wide.
+        let brand = div()
+            .flex()
+            .items_center()
+            .gap(px(BRAND_GAP))
+            .opacity(BRAND_OPACITY)
+            .text_size(px(self.settings.ui_font_size * BRAND_SCALE))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(self.label_color())
+            .child(img(assets::BEE).flex_none().size(px(BRAND_BEE_SIZE)))
+            .child("Ruche");
         let buttons = div()
             .flex()
             .items_center()
@@ -598,6 +617,7 @@ impl Workspace {
             .p(px(BOTTOM_BAR_PADDING))
             .block_mouse_except_scroll()
             .child(new_tab)
+            .child(brand)
             .child(gear);
         let fade = linear_gradient(
             180.0,
@@ -834,11 +854,16 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn section_label(&self, label: &'static str) -> gpui::Div {
-        let color = Rgba {
+    /// The color of the sections' labels, and of the app's name.
+    fn label_color(&self) -> Rgba {
+        Rgba {
             a: self.theme.text_muted.a * SECTION_ALPHA,
             ..self.theme.text_muted
-        };
+        }
+    }
+
+    fn section_label(&self, label: &'static str) -> gpui::Div {
+        let color = self.label_color();
         div()
             .flex()
             .flex_none()

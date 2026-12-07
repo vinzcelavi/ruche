@@ -1,4 +1,5 @@
-//! The icons, embedded in the binary and served to GPUI's `svg()` element.
+//! The icons, embedded in the binary and served to GPUI's `svg()` element,
+//! and the bee of the app's icon, served to `img()`.
 
 use std::borrow::Cow;
 
@@ -17,7 +18,11 @@ pub const PENCIL: &str = "icons/pencil-simple.svg";
 pub const COPY: &str = "icons/copy.svg";
 pub const CHECK: &str = "icons/check.svg";
 
-const ICONS: [(&str, &[u8]); 12] = [
+/// The bee of the app's icon, alone and in its colors: `svg()` would paint it
+/// in one. Drawn by `scripts/icon-lab.html`, without the plate and its shadow.
+pub const BEE: &str = "icon/bee.svg";
+
+const ICONS: [(&str, &[u8]); 13] = [
     (CLAUDE, include_bytes!("../../assets/icons/claude.svg")),
     (PLUS, include_bytes!("../../assets/icons/plus.svg")),
     (CLOSE, include_bytes!("../../assets/icons/close.svg")),
@@ -42,6 +47,7 @@ const ICONS: [(&str, &[u8]); 12] = [
     ),
     (COPY, include_bytes!("../../assets/icons/copy.svg")),
     (CHECK, include_bytes!("../../assets/icons/check.svg")),
+    (BEE, include_bytes!("../../assets/icon/bee.svg")),
 ];
 
 pub struct Assets;
@@ -82,6 +88,7 @@ mod tests {
             PENCIL,
             COPY,
             CHECK,
+            BEE,
         ] {
             let bytes = Assets.load(path).unwrap().expect("icon embedded");
             assert!(bytes.starts_with(b"<svg"), "{path}");
