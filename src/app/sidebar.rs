@@ -1125,21 +1125,8 @@ impl Workspace {
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| dragged.ghost.clone())
             })
-            // The dragged tab takes the place of the one it is dropped on; a
-            // line shows on which side it will land.
-            .on_drag_move(cx.listener(
-                move |workspace, event: &DragMoveEvent<DraggedTab>, _, cx| {
-                    let over = event.bounds.contains(&event.event.position);
-                    let from = event.drag(cx).index;
-                    workspace.follow_drag(DropTarget::Tab(index), from, over, cx);
-                },
-            ))
+            .child(self.tab_drop_zone(index, cx))
             .children(drop_line.map(|line| self.render_drop_line(line.after)))
-            .on_drop(cx.listener(move |workspace, dragged: &DraggedTab, _, cx| {
-                workspace.drop_line = None;
-                workspace.move_tab(dragged.id, index, cx);
-                cx.stop_propagation();
-            }))
             .on_click(
                 cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                     if event.click_count() >= 2 {
@@ -1193,6 +1180,31 @@ impl Workspace {
             text_color: self.theme.text_muted,
             background: self.row_colors().selected,
         }
+    }
+
+    /// Where a dragged tab is dropped on the tab at `index`: the row and the
+    /// gaps on both sides, so that a drop between two rows goes by the
+    /// nearest. It takes the place of that tab; a line shows on which side
+    /// it will land.
+    fn tab_drop_zone(&self, index: usize, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(-ROW_GAP))
+            .bottom(px(-ROW_GAP))
+            .on_drag_move(cx.listener(
+                move |workspace, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                    let over = event.bounds.contains(&event.event.position);
+                    let from = event.drag(cx).index;
+                    workspace.follow_drag(DropTarget::Tab(index), from, over, cx);
+                },
+            ))
+            .on_drop(cx.listener(move |workspace, dragged: &DraggedTab, _, cx| {
+                workspace.drop_line = None;
+                workspace.move_tab(dragged.id, index, cx);
+                cx.stop_propagation();
+            }))
     }
 
     /// Hears every move of a drag from `from`, for `target`: the line goes
@@ -2098,6 +2110,13 @@ mod tests {
         // Dropped in the empty space under the tabs: goes last.
         drag(tab_center(0), tab_center(6), cx);
         let expected = vec![before[1], before[2], before[0]];
+        wait_until(&workspace, cx, |workspace, _| ids(workspace) == expected);
+        // Dropped in the gap between the first two tabs: it goes by the
+        // nearest one, not to the end.
+        let height = tab_height(Settings::default().ui_font_size);
+        let gap = tab_center(0) + point(px(0.0), px((height + ROW_GAP) / 2.0));
+        drag(tab_center(2), gap, cx);
+        let expected = vec![before[1], before[0], before[2]];
         wait_until(&workspace, cx, |workspace, _| ids(workspace) == expected);
         // Reordering never changes which tab is on screen.
         assert_eq!(
