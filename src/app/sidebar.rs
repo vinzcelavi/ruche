@@ -1875,6 +1875,21 @@ mod tests {
         cx.run_until_parked();
         title_becomes("résumé", cx);
 
+        // A click in the name places the caret there: the tab neither takes
+        // it as its own nor ends the rename.
+        double_click(tab_center(0), cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+        click(tab_center(0), cx);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.renaming.is_some()));
+        cx.simulate_input("+");
+        cx.simulate_keystrokes("enter");
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.renaming.is_none() && workspace.sessions[0].title.contains('+')
+        });
+        let title = workspace.read_with(cx, |workspace, _| workspace.sessions[0].title.clone());
+        assert!(!title.starts_with('+') && !title.ends_with('+'), "{title}");
+        assert_eq!(title.replace('+', ""), "résumé");
+
         // Emptying the name brings the automatic title back.
         double_click(tab_center(0), cx);
         cx.update(|window, cx| window.draw(cx).clear());
