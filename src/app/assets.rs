@@ -22,7 +22,11 @@ pub const CHECK: &str = "icons/check.svg";
 /// in one. Drawn by `scripts/icon-lab.html`, without the plate and its shadow.
 pub const BEE: &str = "icon/bee.svg";
 
-const ICONS: [(&str, &[u8]); 13] = [
+/// The same bee, its wings outlined from the inside in a gray: white, they
+/// would not show on a light card.
+pub const BEE_OUTLINED: &str = "icon/bee-outlined.svg";
+
+const ICONS: [(&str, &[u8]); 14] = [
     (CLAUDE, include_bytes!("../../assets/icons/claude.svg")),
     (PLUS, include_bytes!("../../assets/icons/plus.svg")),
     (CLOSE, include_bytes!("../../assets/icons/close.svg")),
@@ -48,6 +52,10 @@ const ICONS: [(&str, &[u8]); 13] = [
     (COPY, include_bytes!("../../assets/icons/copy.svg")),
     (CHECK, include_bytes!("../../assets/icons/check.svg")),
     (BEE, include_bytes!("../../assets/icon/bee.svg")),
+    (
+        BEE_OUTLINED,
+        include_bytes!("../../assets/icon/bee-outlined.svg"),
+    ),
 ];
 
 pub struct Assets;
@@ -89,6 +97,7 @@ mod tests {
             COPY,
             CHECK,
             BEE,
+            BEE_OUTLINED,
         ] {
             let bytes = Assets.load(path).unwrap().expect("icon embedded");
             assert!(bytes.starts_with(b"<svg"), "{path}");

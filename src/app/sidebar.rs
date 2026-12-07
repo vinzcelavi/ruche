@@ -9,6 +9,7 @@ use gpui::{
     font, img, linear_color_stop, linear_gradient, point, prelude::*, px, quad, rgb, size, svg,
 };
 
+use super::About;
 use super::assets;
 use super::drafts::{self, Draft, is_draft};
 use super::processes::{SHIMMER_CYCLE, shimmer_strips};
@@ -18,7 +19,7 @@ use super::workspace::Workspace;
 use crate::groups::{Project, Section};
 use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
 use crate::surfaces::{RowColors, Surfaces, visible_on};
-use crate::theme::Theme;
+use crate::theme::{Appearance, Theme};
 
 /// Height of the strip left free above the terminals, where the system moves
 /// the window on a drag. Without the sidebar, the traffic lights are there.
@@ -65,13 +66,17 @@ const BOTTOM_FADE_HEIGHT: f32 = BOTTOM_BAR_HEIGHT + 24.0;
 /// gone at its ends.
 const BOTTOM_LINE_ALPHA: f32 = 0.15;
 
-/// Between the bottom bar's buttons, the app's mark: the bee of its icon and
-/// its name, in the sections' color. The bee's side, the gap, the name's size
-/// relative to the UI font size, and how much of the whole shows.
+/// Between the bottom bar's buttons, the app's mark: the bee of its icon, its
+/// wings outlined in a light theme, and its name, in the sections' color. The
+/// bee's side, the gap, the name's size relative to the UI font size, and how
+/// much of the whole shows.
 const BRAND_BEE_SIZE: f32 = 16.0;
 const BRAND_GAP: f32 = 6.0;
 const BRAND_SCALE: f32 = 0.8125;
 const BRAND_OPACITY: f32 = 0.85;
+
+/// Room left and right of the mark, for the background of its hover.
+const BRAND_PADDING_X: f32 = 8.0;
 
 /// Height of a section's label ("PINNED", "PROJECTS", "TABS", "DRAFTS"), and the
 /// part of it that keeps the label away from the section above.
@@ -597,10 +602,14 @@ impl Workspace {
             .on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.toggle_settings(window, cx);
             }));
-        // Over the list: the tabs fade out above the buttons, and no click
-        // reaches those hidden under them; the wheel still scrolls the list.
-        // Centered: the buttons on its sides are as wide.
-        let brand = div()
+        // The app's mark, centered: the buttons on its sides are as wide. A
+        // button too, that opens the About panel; the hover's background is
+        // not faded with the mark.
+        let bee = match self.theme.appearance {
+            Appearance::Light => assets::BEE_OUTLINED,
+            Appearance::Dark => assets::BEE,
+        };
+        let mark = div()
             .flex()
             .items_center()
             .gap(px(BRAND_GAP))
@@ -608,8 +617,23 @@ impl Workspace {
             .text_size(px(self.settings.ui_font_size * BRAND_SCALE))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.label_color())
-            .child(img(assets::BEE).flex_none().size(px(BRAND_BEE_SIZE)))
+            .child(img(bee).flex_none().size(px(BRAND_BEE_SIZE)))
             .child("Ruche");
+        let row_colors = self.row_colors();
+        let brand = div()
+            .id("brand")
+            .flex()
+            .items_center()
+            .h(px(ROW_HEIGHT))
+            .px(px(BRAND_PADDING_X))
+            .rounded(px(TAB_RADIUS))
+            .hover(|style| style.bg(row_colors.hover))
+            .active(|style| style.bg(row_colors.active))
+            .cursor_pointer()
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(About), cx))
+            .child(mark);
+        // Over the list: the tabs fade out above the buttons, and no click
+        // reaches those hidden under them; the wheel still scrolls the list.
         let buttons = div()
             .flex()
             .items_center()
