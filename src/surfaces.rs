@@ -16,6 +16,10 @@ const LIGHTER_STEP: f32 = 8.0 / 255.0;
 /// Under this difference with what is below, a row's color does not show.
 const VISIBLE_STEP: f32 = 0.025;
 
+/// Under this difference with what is below, the tab with the keyboard is not
+/// found at a glance.
+const SELECTED_STEP: f32 = 0.07;
+
 /// What an icon needs to be told from its background (WCAG 2, 1.4.11).
 const ICON_CONTRAST: f32 = 3.0;
 
@@ -150,24 +154,32 @@ impl RowColors {
     /// The theme's own, made for its panels. A light veil of the text's color
     /// replaces those that would not show on a floating sidebar, and all of them
     /// over a window that `lets_through`: GPUI adds the opacities of what it
-    /// paints, and the row would come out solid.
+    /// paints, and the row would come out solid. The veil also replaces a
+    /// selection too faint to be found at a glance, as Catppuccin's is.
     pub fn new(theme: &Theme, floating: bool, lets_through: bool) -> RowColors {
         let card = card(theme);
+        let veil = |alpha: f32| Rgba {
+            a: alpha,
+            ..theme.text
+        };
         let pick = |color: Rgba, alpha: f32| {
             let shows = !floating || difference(card, card.blend(color)) >= VISIBLE_STEP;
             if shows && !lets_through {
                 color
             } else {
-                Rgba {
-                    a: alpha,
-                    ..theme.text
-                }
+                veil(alpha)
             }
+        };
+        let below = if floating { card } else { opaque_panel(theme) };
+        let selected = if difference(below, below.blend(theme.element_selected)) >= SELECTED_STEP {
+            pick(theme.element_selected, 0.135)
+        } else {
+            veil(0.135)
         };
         RowColors {
             hover: pick(theme.element_hover, 0.075),
             active: pick(theme.element_active, 0.18),
-            selected: pick(theme.element_selected, 0.135),
+            selected,
         }
     }
 }
@@ -194,8 +206,35 @@ mod tests {
                 }
             );
             let rows = RowColors::new(&theme, false, false);
-            assert_eq!(rows.selected, theme.element_selected);
+            assert_eq!(rows.hover, theme.element_hover);
+            assert_eq!(rows.active, theme.element_active);
         }
+    }
+
+    #[test]
+    fn the_selected_row_stands_out_in_every_theme() {
+        for theme in builtin_themes() {
+            for floating in [false, true] {
+                let below = if floating {
+                    card(&theme)
+                } else {
+                    opaque_panel(&theme)
+                };
+                let selected = RowColors::new(&theme, floating, false).selected;
+                let step = difference(below, below.blend(selected));
+                assert!(step >= SELECTED_STEP, "{} {floating}: {step}", theme.name);
+            }
+        }
+        // A theme whose selection shows keeps it; Catppuccin's barely does.
+        let selected = |name: &str| {
+            let theme = Theme::builtin(name).unwrap();
+            let rows = RowColors::new(&theme, true, false);
+            (rows.selected, theme.element_selected)
+        };
+        let (rows, own) = selected("Ayu Dark");
+        assert_eq!(rows, own);
+        let (rows, own) = selected("Catppuccin Mocha (Blue Blur+)");
+        assert_ne!(rows, own);
     }
 
     #[test]
