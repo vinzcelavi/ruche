@@ -104,8 +104,35 @@ Nothing here can be checked on screen: log "not checked visually".
 
 - [x] Claude Code's title glyphs (`◐` `◑` `✳`) never show in the sidebar, in any tab, a terminal tab where Claude was started by hand included (asked with `/afk` on 2026-12-05; done in AFK — `display_title` drops them whatever the tab's kind; checked on screen by the user on 2026-12-05: looks right)
 
-## Later
+## M11 — Search, links, ligatures
 
-- Search in scrollback (`cmd-f`), clickable URLs and paths, font ligatures toggle
-- Command palette
-- Daemon as a launchd agent
+Asked by the user on 2026-12-07 (was under "Later"). What is marked *default*
+was chosen by Claude, not by the user: ask before building on it, or, in AFK,
+take it and log it under "To validate". New protocol messages and fields go
+last in their enums (postcard numbers variants by position): bump
+`protocol::VERSION`, add a `*_VERSION` constant as `PROCESSES_VERSION` does,
+and have the app ask only a daemon that can, with a message like
+`link::OLD_DAEMON` otherwise. Never restart the user's daemon; say in the
+README that the change needs "Quit and Stop All Sessions".
+
+- [ ] Search in the scrollback with `cmd-f`, in the focused terminal, Claude tabs included. The daemon owns the terminal and its history (`state.term` in `src/daemon/session.rs`, `terminal.scrollback_lines`, 10 000 by default); the app only gets the visible frame (`Snapshot` / `Update`) and sends `Scroll`. So the daemon searches, with `alacritty_terminal`'s own `RegexSearch` (`alacritty_terminal::term::search`), and scrolls to the match; the app draws the bar and the highlights. A bar at the top of the pane, in Zed's buffer search look: the query field, "3 of 12", previous / next buttons; `enter` next, `shift-enter` previous, `escape` closes and scrolls back to the bottom. *Default*: plain text (the query is escaped, not a regex), case-insensitive, matches redrawn as new output comes in. Highlight every visible match with the theme's `search.match_background` (add it to `src/theme.rs`, with a fallback) and the current one more strongly. Programs on the alternate screen (vim, less) have no scrollback: search covers their screen only. Test in `tests/daemon.rs`: print 200 numbered lines, find one that scrolled out of the screen
+- [ ] Clickable URLs and paths: holding `cmd` underlines the link under the pointer (theme's `link_text.hover`) and shows a pointing hand; `cmd-click` opens it, even when the program asks for mouse reports (`mouse::reports_mouse`), which a plain click keeps going to. URLs: `http(s)://…` written in the text, and OSC 8 links, which `alacritty_terminal` keeps on the cell (`Cell::hyperlink`) and the frame would have to carry. Paths: absolute, `~/…`, or relative to the tab's `cwd`, only when the file exists. *Default*: everything opens with `open` (the default app); a `:line:col` suffix is accepted and dropped. A link wrapped over two rows is one link
+- [ ] Ligatures: a `terminal.font_ligatures` setting (bool) that sets the buffer font's features (GPUI `FontFeatures`, `calt` and `liga`) where `src/app/terminal_view.rs` builds its `Font`. Check first whether Lilex already forms them today (`->`, `!=`, `=>`): the *default* is whatever the terminal shows now, so that nothing changes for the user. In `assets/settings/default.jsonc`, the README table and the settings panel (a switch)
+
+## M12 — Command palette
+
+Asked by the user on 2026-12-07 (was under "Later"). Zed's `command_palette`
+crate is GPL-3.0: reference only, no verbatim copy.
+
+- [ ] `cmd-shift-p` (check it is free in `bind_keys`, `src/app/mod.rs`) opens a palette in Zed's look: a field over a list, centered near the top of the window, about 500 px wide. It lists every action the user can run from where the focus is (`Window::available_actions`), named as in the menus ("New Claude Tab", not `workspace::NewClaudeTab`: one table of labels shared with `cx.set_menus`, rather than names made up from the identifiers), each with its shortcut. Typing filters with a fuzzy match, best first; arrows move, `enter` runs the action on the element that had the focus before the palette opened, `escape` closes. *Default*: the actions run most recently come first while the field is empty, kept in memory only. Add it to the View menu and to the README
+
+## M13 — Daemon at login
+
+Asked by the user on 2026-12-07 (was under "Later"): after the Mac restarts,
+the daemon and the tabs' processes come back on their own, without waiting
+for Ruche to be opened. Never write to the user's real `~/Library/LaunchAgents`
+nor run `launchctl` for real in tests or in AFK: take the folder from an
+environment variable, as `RUCHE_STATE_DIR` does, and test against a folder
+under `target/tmp`.
+
+- [ ] A `daemon.start_at_login` setting, off by default, with a switch in the settings panel. On: the app writes `~/Library/LaunchAgents/dev.ruche.Ruche.daemon.plist` (`ProgramArguments`: the bundle's binary and `daemon`, `RunAtLoad` true) and loads it with `launchctl bootstrap gui/<uid>`; off: `launchctl bootout`, and the file is removed. The app keeps starting a daemon itself when none answers, as today (`client::spawn_daemon`). `KeepAlive` must not bring back a daemon stopped on purpose by "Quit and Stop All Sessions": *default*, no `KeepAlive` at all. A daemon started by launchd gets launchd's bare environment (no `LANG`, a short `PATH`), unlike one started from the app: the tabs must come out the same either way (compare `env` in a tab of each). The plist points at the bundle where it was built: say in the README that moving or rebuilding `Ruche.app` elsewhere needs the switch turned off and on again. *Default*: `SMAppService` (macOS 13, needs the plist inside the bundle) is left aside for this simpler file
