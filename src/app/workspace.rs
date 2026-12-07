@@ -21,7 +21,7 @@ use super::notifications::{self, Notification};
 use super::processes::Processes;
 use super::project_icons::ProjectIcon;
 use super::settings_panel::SettingsPanel;
-use super::sidebar::{MenuTarget, display_title};
+use super::sidebar::{DropLine, MenuTarget, display_title};
 use super::tab_card::TabCards;
 use super::terminal_view::{TerminalEvent, TerminalView};
 use super::window_state::SavedWindow;
@@ -163,6 +163,9 @@ pub struct Workspace {
     pub(super) drag: Option<Drag>,
     /// The tab under the pointer: its text makes room for the close button.
     pub(super) hovered_tab: Option<SessionId>,
+    /// Where the tab or project dragged in the sidebar would land, while it
+    /// is over another one.
+    pub(super) drop_line: Option<DropLine>,
     /// The card that shows beside it.
     pub(super) tab_cards: TabCards,
     /// Whether alt was held at the last render: a plus button under the
@@ -225,6 +228,7 @@ impl Workspace {
             sidebar_hidden: false,
             drag: None,
             hovered_tab: None,
+            drop_line: None,
             alt_held: false,
             new_tab_hovered: false,
             tab_cards: TabCards::default(),

@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, BorderStyle, Bounds, ClickEvent, ContentMask, Context,
-    HighlightStyle, MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString, Stateful,
-    StyledText, TextRun, Window, anchored, canvas, deferred, div, fill, font, linear_color_stop,
-    linear_gradient, point, prelude::*, px, quad, rgb, size, svg,
+    DragMoveEvent, HighlightStyle, MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString,
+    Stateful, StyledText, TextRun, Window, anchored, canvas, deferred, div, fill, font,
+    linear_color_stop, linear_gradient, point, prelude::*, px, quad, rgb, size, svg,
 };
 
 use super::assets;
@@ -85,6 +85,14 @@ const ROW_GAP: f32 = 2.0;
 
 /// How far a project's tabs are from the left of the list.
 const PROJECT_INDENT: f32 = 12.0;
+
+/// The line that shows where a dragged tab will land: its thickness, and the
+/// side of the ring at its start.
+const DROP_LINE_WIDTH: f32 = 2.0;
+const DROP_RING_SIZE: f32 = 8.0;
+
+/// How much of a dragged row's ghost shows.
+const GHOST_OPACITY: f32 = 0.75;
 
 /// What a context menu of the sidebar is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,7 +383,7 @@ struct DraggedTab {
     id: SessionId,
     /// Where the tab was in the sidebar when the drag started.
     index: usize,
-    label: DragLabel,
+    ghost: DragGhost,
 }
 
 /// A project being dragged to another place among the projects.
@@ -383,42 +391,84 @@ struct DraggedProject {
     path: String,
     /// Its rank among the projects when the drag started.
     index: usize,
-    label: DragLabel,
+    ghost: DragGhost,
 }
 
-/// What follows the pointer during those drags.
-#[derive(Clone)]
-struct DragLabel {
-    title: SharedString,
-    text_color: Rgba,
-    background: Rgba,
-    border: Rgba,
+/// What a dragged tab or project is over: another one, by its index among
+/// the tabs of the sidebar or among the projects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropTarget {
+    Tab(usize),
+    Project(usize),
 }
 
-impl DragLabel {
-    fn new(title: SharedString, theme: &Theme) -> DragLabel {
-        DragLabel {
-            title,
-            text_color: theme.text,
-            background: theme.element_selected,
-            border: theme.border,
-        }
+/// Where a tab or a project dragged over another one will land: before or
+/// after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DropLine {
+    target: DropTarget,
+    after: bool,
+}
+
+impl DropLine {
+    /// What is dragged, from `from`, takes the place of `target`: after it
+    /// going down, before it going up. Over itself it stays.
+    fn new(from: usize, target: DropTarget) -> Option<DropLine> {
+        let (DropTarget::Tab(over) | DropTarget::Project(over)) = target;
+        (from != over).then_some(DropLine {
+            target,
+            after: from < over,
+        })
     }
 }
 
-impl Render for DragLabel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+/// What follows the pointer during those drags: a see-through copy of the
+/// row, at its size, the title where the row has it.
+#[derive(Clone)]
+struct DragGhost {
+    title: SharedString,
+    width: f32,
+    height: f32,
+    /// From the ghost's left edge to its title.
+    title_x: f32,
+    font_family: SharedString,
+    font_size: f32,
+    text_color: Rgba,
+    background: Rgba,
+}
+
+impl Render for DragGhost {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // Drawn apart from the sidebar: it inherits none of its text style.
+        let available = self.width - self.title_x - TAB_PADDING_X;
+        let title = fading_text(
+            self.title.clone(),
+            self.font_family.clone(),
+            px(self.font_size),
+            available,
+            window,
+        );
         div()
             .flex()
             .items_center()
-            .h(px(ROW_HEIGHT))
-            .px(px(8.0))
-            .rounded_md()
-            .border_1()
-            .border_color(self.border)
+            .w(px(self.width))
+            .h(px(self.height))
+            .pl(px(self.title_x))
+            .pr(px(TAB_PADDING_X))
+            .rounded(px(TAB_RADIUS))
             .bg(self.background)
+            .opacity(GHOST_OPACITY)
+            .font_family(self.font_family.clone())
+            .text_size(px(self.font_size))
+            .line_height(px(self.font_size * LINE_HEIGHT))
             .text_color(self.text_color)
-            .child(self.title.clone())
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(title),
+            )
     }
 }
 
@@ -740,34 +790,39 @@ impl Workspace {
         rows: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let accent = self.theme.text_accent;
-        let index = self.groups.as_ref().and_then(|groups| {
+        let target = self.groups.as_ref().and_then(|groups| {
             groups
                 .projects
                 .iter()
                 .position(|project| project.path == path)
+                .map(DropTarget::Project)
         });
+        let drop_line = target.and_then(|target| self.drop_line_at(target, cx));
         div()
             .id(SharedString::from(format!("project-block-{path}")))
+            .relative()
             .flex()
             .flex_col()
             .flex_none()
             .gap(px(ROW_GAP))
-            .drag_over::<DraggedProject>(move |style, dragged, _, _| {
-                let style = style.border_color(accent);
-                match Some(dragged.index).cmp(&index) {
-                    std::cmp::Ordering::Greater => style.border_t_2(),
-                    std::cmp::Ordering::Less => style.border_b_2(),
-                    std::cmp::Ordering::Equal => style,
-                }
+            .when_some(target, |block, target| {
+                block.on_drag_move(cx.listener(
+                    move |workspace, event: &DragMoveEvent<DraggedProject>, _, cx| {
+                        let over = event.bounds.contains(&event.event.position);
+                        let from = event.drag(cx).index;
+                        workspace.follow_drag(target, from, over, cx);
+                    },
+                ))
             })
             .on_drop(
                 cx.listener(move |workspace, dragged: &DraggedProject, _, cx| {
+                    workspace.drop_line = None;
                     workspace.edit_groups(|groups| groups.move_project(&dragged.path, &path), cx);
                     cx.stop_propagation();
                 }),
             )
             .children(rows)
+            .children(drop_line.map(|line| self.render_drop_line(line.after)))
             .into_any_element()
     }
 
@@ -845,7 +900,7 @@ impl Workspace {
         let dragged = DraggedProject {
             path: project.path.clone(),
             index,
-            label: DragLabel::new(label.clone().into(), theme),
+            ghost: self.drag_ghost(label.clone().into(), ROW_HEIGHT, 0.0, PROJECT_ICON_SIZE),
         };
         let name = fading_text(
             label.into(),
@@ -884,7 +939,7 @@ impl Workspace {
         div()
             .id(SharedString::from(format!("project-{}", project.path)))
             .on_drag(dragged, |dragged, _, _, cx| {
-                cx.new(|_| dragged.label.clone())
+                cx.new(|_| dragged.ghost.clone())
             })
             .flex()
             .flex_none()
@@ -1051,32 +1106,37 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
-        let theme = &self.theme;
         let id = session.id;
         let title: SharedString = display_title(session).to_string().into();
         let dragged = DraggedTab {
             id,
             index,
-            label: DragLabel::new(title.clone(), theme),
+            ghost: self.drag_ghost(
+                title.clone(),
+                tab_height(self.settings.ui_font_size),
+                indent,
+                SPINNER_WIDTH,
+            ),
         };
-        let accent = theme.text_accent;
         let renaming = matches!(&self.renaming, Some((renamed, _)) if *renamed == id);
+        let drop_line = self.drop_line_at(DropTarget::Tab(index), cx);
         self.tab_row(id, state, indent, cx)
             .debug_selector(|| format!("tab-{index}"))
             .on_drag(dragged, |dragged, _, _, cx| {
-                cx.new(|_| dragged.label.clone())
+                cx.new(|_| dragged.ghost.clone())
             })
             // The dragged tab takes the place of the one it is dropped on; a
             // line shows on which side it will land.
-            .drag_over::<DraggedTab>(move |style, dragged, _, _| {
-                let style = style.border_color(accent);
-                match dragged.index.cmp(&index) {
-                    std::cmp::Ordering::Greater => style.border_t_2(),
-                    std::cmp::Ordering::Less => style.border_b_2(),
-                    std::cmp::Ordering::Equal => style,
-                }
-            })
+            .on_drag_move(cx.listener(
+                move |workspace, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                    let over = event.bounds.contains(&event.event.position);
+                    let from = event.drag(cx).index;
+                    workspace.follow_drag(DropTarget::Tab(index), from, over, cx);
+                },
+            ))
+            .children(drop_line.map(|line| self.render_drop_line(line.after)))
             .on_drop(cx.listener(move |workspace, dragged: &DraggedTab, _, cx| {
+                workspace.drop_line = None;
                 workspace.move_tab(dragged.id, index, cx);
                 cx.stop_propagation();
             }))
@@ -1112,6 +1172,78 @@ impl Workspace {
                 cx,
             ))
             .when(!renaming, |tab| tab.child(self.close_button(id, cx)))
+    }
+
+    /// The ghost of a row `height` high and `indent` in from the list's left,
+    /// its title after an icon `icon_width` wide.
+    fn drag_ghost(
+        &self,
+        title: SharedString,
+        height: f32,
+        indent: f32,
+        icon_width: f32,
+    ) -> DragGhost {
+        DragGhost {
+            title,
+            width: self.sidebar_width() - 2.0 * LIST_PADDING_X - indent,
+            height,
+            title_x: TAB_PADDING_X + icon_width + ICON_GAP,
+            font_family: self.settings.ui_font_family.clone().into(),
+            font_size: self.settings.ui_font_size * LABEL_SCALE,
+            text_color: self.theme.text_muted,
+            background: self.row_colors().selected,
+        }
+    }
+
+    /// Hears every move of a drag from `from`, for `target`: the line goes
+    /// there while the pointer is `over` it, and away when it leaves.
+    fn follow_drag(&mut self, target: DropTarget, from: usize, over: bool, cx: &mut Context<Self>) {
+        let line = if over {
+            DropLine::new(from, target)
+        } else if self.drop_line.is_some_and(|line| line.target == target) {
+            None
+        } else {
+            return;
+        };
+        if self.drop_line != line {
+            self.drop_line = line;
+            cx.notify();
+        }
+    }
+
+    /// The line to show next to `target`, while something is dragged.
+    fn drop_line_at(&self, target: DropTarget, cx: &Context<Self>) -> Option<DropLine> {
+        self.drop_line
+            .filter(|line| line.target == target && cx.has_active_drag())
+    }
+
+    /// The line that shows a dragged tab or project will land `after` this
+    /// one, or before it: in the gap between two rows, a ring at its start.
+    /// Painted after the rows, so that the next one does not hide its ring.
+    fn render_drop_line(&self, after: bool) -> impl IntoElement {
+        let color = self.theme.text_accent;
+        // The line's middle is that of the gap.
+        let offset = px(-(ROW_GAP + DROP_RING_SIZE) / 2.0);
+        let line = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .h(px(DROP_RING_SIZE))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(DROP_RING_SIZE))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(color),
+            )
+            .child(div().flex_1().h(px(DROP_LINE_WIDTH)).bg(color));
+        deferred(match after {
+            true => line.bottom(offset),
+            false => line.top(offset),
+        })
     }
 
     /// The icon of a tab where Claude is not: it fades and a band of light
@@ -1773,9 +1905,30 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear());
         };
 
-        // Down, onto the tab of the next project: it lands after both.
+        // Held over the tab of the next project: a line after that project;
+        // over itself, none. Dropped there, it stays and the line goes.
         let first = row_center(&[Label, Project]);
-        drag(first, row_center(&[Label, Project, Project, Tab]), cx);
+        let next_tab = row_center(&[Label, Project, Project, Tab]);
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(first, MouseButton::Left, none);
+        hold_over(first + point(px(0.0), px(6.0)), &workspace, cx);
+        assert_eq!(
+            hold_over(next_tab, &workspace, cx),
+            Some(DropLine {
+                target: DropTarget::Project(1),
+                after: true,
+            })
+        );
+        assert_eq!(hold_over(first, &workspace, cx), None);
+        cx.simulate_mouse_up(first, MouseButton::Left, none);
+        check(["/a", "/b", "/c"], cx);
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.drop_line),
+            None
+        );
+
+        // Down, onto the tab of the next project: it lands after both.
+        drag(first, next_tab, cx);
         check(["/b", "/a", "/c"], cx);
         // Up from the end, onto the first row.
         drag(
@@ -1950,6 +2103,58 @@ mod tests {
         assert_eq!(
             workspace.read_with(cx, |workspace, cx| workspace.active_session(cx)),
             active
+        );
+        daemon.shutdown();
+    }
+
+    /// Moves the mouse, its button held, to `position`; tells where the drop
+    /// line is then.
+    fn hold_over(
+        position: gpui::Point<gpui::Pixels>,
+        workspace: &gpui::Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Option<DropLine> {
+        cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear());
+        workspace.read_with(cx, |workspace, _| workspace.drop_line)
+    }
+
+    #[gpui::test]
+    fn a_dragged_tab_shows_where_it_will_land(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("drop-line");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        for count in [2, 3] {
+            cx.simulate_keystrokes("cmd-alt-t");
+            wait_until(&workspace, cx, |workspace, _| {
+                workspace.sessions.len() == count
+            });
+        }
+        let none = Modifiers::none();
+        let move_to = |position, cx: &mut VisualTestContext| hold_over(position, &workspace, cx);
+        let line = |index, after| {
+            Some(DropLine {
+                target: DropTarget::Tab(index),
+                after,
+            })
+        };
+
+        // The middle tab, moved down over the last one: after it; up over the
+        // first: before it.
+        cx.simulate_mouse_down(tab_center(1), MouseButton::Left, none);
+        move_to(tab_center(1) + point(px(0.0), px(6.0)), cx);
+        assert_eq!(move_to(tab_center(2), cx), line(2, true));
+        assert_eq!(move_to(tab_center(0), cx), line(0, false));
+        // Over itself, or out of the tabs: nowhere.
+        assert_eq!(move_to(tab_center(1), cx), None);
+        move_to(tab_center(0), cx);
+        assert_eq!(move_to(tab_center(6), cx), None);
+        // Dropped: the line goes with the drag.
+        move_to(tab_center(2), cx);
+        cx.simulate_mouse_up(tab_center(2), MouseButton::Left, none);
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.drop_line),
+            None
         );
         daemon.shutdown();
     }
