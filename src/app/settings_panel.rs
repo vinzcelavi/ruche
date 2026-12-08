@@ -279,8 +279,9 @@ impl Workspace {
             .cursor_pointer()
             .text_color(theme.text_muted)
             .hover(|style| style.bg(theme.element_hover).text_color(theme.text))
-            .on_click(cx.listener(|workspace, _, _, cx| {
-                cx.open_with_system(&workspace.daemon.settings_path);
+            .on_click(cx.listener(|workspace, _, window, cx| {
+                workspace.close_settings(window, cx);
+                workspace.edit_settings_in_draft(window, cx);
             }))
             .child("Open settings.json");
 

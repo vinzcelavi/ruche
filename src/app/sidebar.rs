@@ -11,7 +11,7 @@ use gpui::{
 
 use super::About;
 use super::assets;
-use super::drafts::{self, Draft, is_draft};
+use super::drafts::{Draft, is_draft};
 use super::processes::{SHIMMER_CYCLE, shimmer_strips};
 use super::project_icons::PROJECT_ICON_SIZE;
 use super::tab_card::CARD_GAP;
@@ -1460,7 +1460,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = draft.id;
-        let title = drafts::title(draft.editor.read(cx).text());
+        let title = draft.title(cx);
         let pencil = svg()
             .path(assets::PENCIL)
             .size(px(PENCIL_SIZE))

@@ -2,18 +2,21 @@
 //! to the app alone; the daemon knows terminals only. Their text is kept in
 //! the state directory until the tab is closed.
 //!
-//! ctrl-g in Claude Code opens its prompt in one too, through `ruche edit`.
+//! ctrl-g in Claude Code opens its prompt in one too, through `ruche edit`,
+//! and the settings panel opens `settings.json` in one.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{Context, Entity, Focusable, PromptLevel, Window, prelude::*};
+use gpui::{App, Context, Entity, Focusable, PromptLevel, Window, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use super::draft_editor::{DraftEditor, DraftEvent};
 use super::workspace::Workspace;
 use crate::daemon::store::write_atomically;
+use crate::paths::home_dir;
 use crate::protocol::{ClientMessage, SessionId};
+use crate::settings::Settings;
 
 /// Drafts share the layout with the sessions: their ids start far above those
 /// the daemon gives.
@@ -34,16 +37,29 @@ pub(super) struct Draft {
     /// What `cmd-shift-s` last wrote to a file: closing the draft loses
     /// nothing as long as it is still the text.
     saved: Option<String>,
-    /// The prompt it holds for Claude Code, when it came from ctrl-g.
-    edit: Option<PromptEdit>,
+    /// The file it holds, when it came from ctrl-g or the settings panel.
+    edit: Option<FileEdit>,
 }
 
-/// A prompt Claude Code handed over: its tab, and the file it reads back once
-/// the draft is gone.
+/// A file a draft holds, and gives back with `cmd-enter`.
 #[derive(Clone)]
-struct PromptEdit {
-    session: SessionId,
-    path: String,
+enum FileEdit {
+    /// A prompt Claude Code handed over: its tab, and the file it reads back
+    /// once the draft is gone.
+    Prompt { session: SessionId, path: String },
+    /// `settings.json`: written back only when it reads as settings.
+    Settings(PathBuf),
+}
+
+impl Draft {
+    /// What the sidebar calls it: the settings by their file's name, any
+    /// other draft by its first line.
+    pub(super) fn title(&self, cx: &App) -> String {
+        match &self.edit {
+            Some(FileEdit::Settings(_)) => "settings.json".to_string(),
+            _ => title(self.editor.read(cx).text()),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -190,9 +206,78 @@ impl Workspace {
         if let Some(draft) = self.drafts.iter_mut().find(|draft| draft.id == id) {
             // Claude still has that text: closing the draft loses nothing.
             draft.saved = Some(text);
-            draft.edit = Some(PromptEdit { session, path });
+            draft.edit = Some(FileEdit::Prompt { session, path });
         }
         self.activate(id, window, cx);
+    }
+
+    /// "Open settings.json" in the settings panel: the file in a draft, the
+    /// one there is if any. `cmd-enter` writes it back and applies it;
+    /// closing the draft leaves the file as it was.
+    pub(super) fn edit_settings_in_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.drafts.iter().find_map(|draft| match draft.edit {
+            Some(FileEdit::Settings(_)) => Some(draft.id),
+            _ => None,
+        });
+        if let Some(id) = open {
+            self.activate(id, window, cx);
+            return;
+        }
+        let path = self.daemon.settings_path.clone();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                drop(window.prompt(
+                    PromptLevel::Warning,
+                    "Cannot open settings.json",
+                    Some(&error.to_string()),
+                    &["OK"],
+                    cx,
+                ));
+                return;
+            }
+        };
+        let id = self.next_draft_id();
+        self.add_draft(id, text.clone(), window, cx);
+        if let Some(draft) = self.drafts.iter_mut().find(|draft| draft.id == id) {
+            // The file has that text: closing the draft loses nothing.
+            draft.saved = Some(text);
+            draft.edit = Some(FileEdit::Settings(path));
+        }
+        self.activate(id, window, cx);
+    }
+
+    /// `cmd-enter` in the draft of the settings: writes them to their file and
+    /// applies them, unless they do not read as settings, which would put
+    /// every setting back to its default.
+    fn save_settings_draft(
+        &mut self,
+        id: SessionId,
+        path: &Path,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let error = match Settings::from_user_json(Some(&text), &home_dir()) {
+            (_, Some(error)) => Some(error),
+            // In place, as the settings panel writes it: the file may be a
+            // link into the user's dotfiles.
+            (_, None) => std::fs::write(path, &text)
+                .err()
+                .map(|error| error.to_string()),
+        };
+        if let Some(error) = error {
+            drop(window.prompt(
+                PromptLevel::Warning,
+                "Cannot save settings.json",
+                Some(&error),
+                &["OK"],
+                cx,
+            ));
+            return;
+        }
+        self.delete_draft(id, window, cx);
+        self.reload_settings(window, cx);
     }
 
     /// Closes a draft, which deletes its text: asks first when there is some
@@ -211,13 +296,22 @@ impl Workspace {
             self.delete_draft(id, window, cx);
             return;
         }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Delete “{}”?", title(text)),
-            Some("The text of this draft is not kept anywhere else."),
-            &["Delete", "Cancel"],
-            cx,
-        );
+        let answer = match draft.edit {
+            Some(FileEdit::Settings(_)) => window.prompt(
+                PromptLevel::Warning,
+                "Discard your changes to settings.json?",
+                Some("The file keeps the settings it had. cmd-enter saves them."),
+                &["Discard", "Cancel"],
+                cx,
+            ),
+            _ => window.prompt(
+                PromptLevel::Warning,
+                &format!("Delete “{}”?", title(text)),
+                Some("The text of this draft is not kept anywhere else."),
+                &["Delete", "Cancel"],
+                cx,
+            ),
+        };
         cx.spawn_in(window, async move |workspace, cx| {
             if answer.await == Ok(0) {
                 let _ = workspace.update_in(cx, |workspace, window, cx| {
@@ -236,7 +330,7 @@ impl Workspace {
         self.sync_panes(index, window, cx);
         // Claude Code waits for it: it reads its file again, and its tab
         // comes back.
-        if let Some(PromptEdit { session, path }) = edit {
+        if let Some(FileEdit::Prompt { session, path }) = edit {
             self.send(ClientMessage::EditDone { path }, cx);
             if self.sessions.iter().any(|tab| tab.id == session) {
                 self.activate(session, window, cx);
@@ -252,10 +346,15 @@ impl Workspace {
         let Some(draft) = self.draft(id) else {
             return;
         };
+        if let Some(FileEdit::Settings(path)) = &draft.edit {
+            let (path, text) = (path.clone(), draft.editor.read(cx).text().to_string());
+            self.save_settings_draft(id, &path, text, window, cx);
+            return;
+        }
         // A prompt of Claude Code goes back through its file.
-        if let Some(edit) = &draft.edit {
+        if let Some(FileEdit::Prompt { path, .. }) = &draft.edit {
             let text = draft.editor.read(cx).text().to_string();
-            if let Err(error) = std::fs::write(&edit.path, text) {
+            if let Err(error) = std::fs::write(path, text) {
                 drop(window.prompt(
                     PromptLevel::Warning,
                     "Cannot give the prompt back to Claude",
@@ -630,6 +729,59 @@ mod tests {
         assert_eq!(wait_for_done(&mut editor), path);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), given);
         assert_eq!(active(&workspace, cx), claude);
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_settings_open_in_a_draft_that_saves_them(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("draft-settings");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let open = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.edit_settings_in_draft(window, cx);
+            });
+            draw(cx);
+        };
+        let file = || std::fs::read_to_string(&config.settings_path).unwrap();
+        let before = file();
+
+        // The file as it is, in a draft named after it, once only.
+        open(cx);
+        open(cx);
+        assert!(is_draft(active(&workspace, cx)));
+        assert_eq!(texts(&workspace, cx), [before.as_str()]);
+        let title = workspace.read_with(cx, |workspace, cx| workspace.drafts[0].title(cx));
+        assert_eq!(title, "settings.json");
+
+        // What does not read as settings stays in the draft.
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("{ \"buffer_font_size\": \"big\" }");
+        cx.simulate_keystrokes("cmd-enter");
+        draw(cx);
+        cx.simulate_prompt_answer("Ok");
+        assert_eq!(file(), before);
+        assert_eq!(texts(&workspace, cx).len(), 1);
+
+        // Closing it asks, and leaves the file as it was.
+        cx.simulate_keystrokes("cmd-w");
+        draw(cx);
+        cx.simulate_prompt_answer("Discard");
+        draw(cx);
+        assert!(texts(&workspace, cx).is_empty());
+        assert_eq!(file(), before);
+
+        // cmd-enter writes them, and they apply at once.
+        open(cx);
+        let edited = "{ \"buffer_font_size\": 20 }";
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input(edited);
+        cx.simulate_keystrokes("cmd-enter");
+        draw(cx);
+        assert_eq!(file(), edited);
+        assert!(texts(&workspace, cx).is_empty());
+        let size = workspace.read_with(cx, |workspace, _| workspace.settings.buffer_font_size);
+        assert_eq!(size, 20.0);
         daemon.shutdown();
     }
 
