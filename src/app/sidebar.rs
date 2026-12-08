@@ -18,6 +18,7 @@ use super::tab_card::CARD_GAP;
 use super::workspace::Workspace;
 use crate::groups::{Project, Section};
 use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
+use crate::settings::WaitingAnimation;
 use crate::surfaces::{RowColors, Surfaces, visible_on};
 use crate::theme::{Appearance, Theme};
 
@@ -349,9 +350,13 @@ fn spinner_frame(progress: f32) -> &'static str {
 }
 
 /// The icon at the left of a tab where Claude is: Claude Code's animated star
-/// while it works, Claude's mark otherwise. While Claude waits, the mark keeps
-/// still and the whole row shakes (`waiting::shaking`).
-fn status_icon(id: SessionId, state: Option<ClaudeState>, color: Rgba) -> AnyElement {
+/// while it works, Claude's mark otherwise, which `wiggles` or keeps still.
+fn status_icon(
+    id: SessionId,
+    state: Option<ClaudeState>,
+    color: Rgba,
+    wiggles: bool,
+) -> AnyElement {
     let slot = div()
         .flex()
         .flex_none()
@@ -366,6 +371,11 @@ fn status_icon(id: SessionId, state: Option<ClaudeState>, color: Rgba) -> AnyEle
             .path(assets::CLAUDE)
             .size(px(CLAUDE_MARK_SIZE))
             .text_color(color);
+        if wiggles {
+            return slot
+                .child(super::waiting::wiggling(mark, id))
+                .into_any_element();
+        }
         return slot.child(mark).into_any_element();
     }
     slot.with_animation(
@@ -940,6 +950,10 @@ impl Workspace {
         let shown =
             tabs().find(|session| state.is_some() && self.tab_claude_state(session) == state);
         let holds_focus = collapsed && self.active_session(cx).is_some_and(in_project);
+        let waiting = (state == Some(ClaudeState::Waiting))
+            .then_some(self.settings.sidebar.waiting_animation);
+        let glows = waiting == Some(WaitingAnimation::Glow);
+        let tinted = waiting == Some(WaitingAnimation::ShakeTint);
         let mut available = self.sidebar_width()
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
             - PROJECT_ICON_SIZE
@@ -1010,6 +1024,16 @@ impl Workspace {
             .on_drop(on_drop)
             .on_click(on_click)
             .on_mouse_down(MouseButton::Right, on_right_click)
+            .when(glows, |row| {
+                let id = SharedString::from(format!("glow-project-{}", project.path));
+                row.relative()
+                    .text_color(theme.warning)
+                    .child(super::waiting::glowing(theme.warning, TAB_RADIUS, id))
+            })
+            .when(tinted, |row| {
+                row.relative()
+                    .child(super::waiting::tint(theme.warning, TAB_RADIUS))
+            })
             .child(self.render_project_icon(project))
             .child(
                 div()
@@ -1026,7 +1050,7 @@ impl Workspace {
                     .group_hover(PROJECT_GROUP, |style| style.visible())
                     .on_click(on_new_tab),
             );
-        if state == Some(ClaudeState::Waiting) {
+        if waiting.is_some() && !glows {
             let id = SharedString::from(format!("shake-project-{}", project.path));
             return super::waiting::shaking(row.relative(), id).into_any_element();
         }
@@ -1181,10 +1205,13 @@ impl Workspace {
             self.sidebar_width() - LIST_PADDING_X - indent + CARD_GAP,
             cx,
         );
+        let waiting = (claude && self.tab_claude_state(session) == Some(ClaudeState::Waiting))
+            .then_some(self.settings.sidebar.waiting_animation);
+        let glows = waiting == Some(WaitingAnimation::Glow);
+        let tinted = waiting == Some(WaitingAnimation::ShakeTint);
         // Not while its card is open: the card would shake with it.
-        let shakes = claude
-            && card.is_none()
-            && self.tab_claude_state(session) == Some(ClaudeState::Waiting);
+        let shakes = waiting.is_some() && !glows && card.is_none();
+        let warning = self.theme.warning;
         let row = self
             .tab_row(id, state, indent, cx)
             .debug_selector(|| format!("tab-{index}"))
@@ -1212,6 +1239,16 @@ impl Workspace {
                         cx.stop_propagation();
                     }),
                 )
+            })
+            .when(glows, |row| {
+                row.text_color(warning).child(super::waiting::glowing(
+                    warning,
+                    TAB_RADIUS,
+                    ("glow", id as usize),
+                ))
+            })
+            .when(tinted, |row| {
+                row.child(super::waiting::tint(warning, TAB_RADIUS))
             })
             .child(if claude {
                 self.render_status(session)
@@ -1400,7 +1437,9 @@ impl Workspace {
     fn render_status(&self, session: &SessionInfo) -> AnyElement {
         let state = self.tab_claude_state(session);
         let color = status_color(&self.theme, state, self.working_color(session.id));
-        status_icon(session.id, state, color)
+        let wiggles = state == Some(ClaudeState::Waiting)
+            && self.settings.sidebar.waiting_animation == WaitingAnimation::Glow;
+        status_icon(session.id, state, color, wiggles)
     }
 
     /// The color of a Claude at work: that of its account in the status line,

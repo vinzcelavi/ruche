@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt, Context, ElementId, IntoElement, Styled, Svg,
-    Transformation, px, radians,
+    Animation, AnimationElement, AnimationExt, Context, Div, ElementId, IntoElement, Rgba, Styled,
+    Svg, Transformation, div, px, radians,
 };
 
 use super::workspace::Workspace;
@@ -25,6 +25,9 @@ const WIGGLE_SWINGS: f32 = 3.0;
 /// How far a waiting tab moves sideways, in pixels, at most.
 const SHAKE_DISTANCE: f32 = 4.0;
 
+/// How much of the warning color a glowing tab's background takes, at most.
+const GLOW_ALPHA: f32 = 0.18;
+
 /// Where a wiggle is at `progress` of a cycle, from -1 to 1: back and forth,
 /// less and less, then still.
 fn wiggle(progress: f32) -> f32 {
@@ -38,6 +41,44 @@ fn wiggle(progress: f32) -> f32 {
 /// The mark's angle at `progress` of a cycle.
 fn wiggle_angle(progress: f32) -> f32 {
     WIGGLE_ANGLE * wiggle(progress)
+}
+
+/// How much of `GLOW_ALPHA` a glowing row shows at `progress` of a cycle:
+/// none, all, then none again, smoothly.
+fn glow(progress: f32) -> f32 {
+    (1.0 - (TAU * progress).cos()) / 2.0
+}
+
+/// `color` as the layer of a row that calls for the user shows it, at
+/// `strength` of its strongest.
+fn layer_color(color: Rgba, strength: f32) -> Rgba {
+    Rgba {
+        a: color.a * GLOW_ALPHA * strength,
+        ..color
+    }
+}
+
+/// A layer under the content of a row that calls for the user, tinted with
+/// `color` at its strongest. The row must be positioned relative, and the
+/// layer come before the row's content.
+pub(super) fn tint(color: Rgba, radius: f32) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .rounded(px(radius))
+        .bg(layer_color(color, 1.0))
+}
+
+/// The same layer, filling with `color` and fading again with the rhythm of
+/// the wiggle.
+pub(super) fn glowing(color: Rgba, radius: f32, id: impl Into<ElementId>) -> AnimationElement<Div> {
+    tint(color, radius).with_animation(
+        id,
+        Animation::new(WIGGLE_CYCLE).repeat(),
+        move |layer, progress| layer.bg(layer_color(color, glow(progress))),
+    )
 }
 
 /// A row that calls for the user: it shakes sideways, with the rhythm of the
@@ -170,6 +211,34 @@ mod tests {
         assert!(offsets.iter().all(|offset| offset.abs() <= SHAKE_DISTANCE));
         let rest = WIGGLE.div_duration_f32(WIGGLE_CYCLE);
         assert_eq!(wiggle(rest + 0.01), 0.0);
+    }
+
+    #[test]
+    fn a_glowing_tab_fills_then_fades() {
+        assert_eq!(glow(0.0), 0.0);
+        assert!((glow(0.5) - 1.0).abs() < 1e-6);
+        assert!(glow(0.999) < 0.01);
+    }
+
+    #[gpui::test]
+    fn a_waiting_tab_draws_with_either_animation(cx: &mut TestAppContext) {
+        use crate::settings::WaitingAnimation;
+        let (daemon, config) = start_daemon("waiting-animations");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        for animation in [
+            WaitingAnimation::Glow,
+            WaitingAnimation::Shake,
+            WaitingAnimation::ShakeTint,
+        ] {
+            workspace.update(cx, |workspace, cx| {
+                workspace.settings.sidebar.waiting_animation = animation;
+                workspace.sessions[0].claude_state = Some(ClaudeState::Waiting);
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+        }
+        daemon.shutdown();
     }
 
     #[test]

@@ -106,6 +106,21 @@ pub struct Sidebar {
     pub width: f32,
     /// Whether it is a card detached from the window's edges.
     pub floating: bool,
+    /// How a tab whose Claude waits calls for the user.
+    pub waiting_animation: WaitingAnimation,
+}
+
+/// How a tab whose Claude waits calls for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingAnimation {
+    /// The whole row shakes sideways.
+    Shake,
+    /// The row's background breathes in the warning color, its title takes
+    /// that color and the mark wiggles.
+    Glow,
+    /// The row shakes sideways, over a still tint of the warning color.
+    ShakeTint,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -416,6 +431,7 @@ mod tests {
         assert_eq!(settings.new_tab.cwd, "/Users/someone/code");
         assert_eq!(settings.sidebar.width, 220.0);
         assert!(settings.sidebar.floating);
+        assert_eq!(settings.sidebar.waiting_animation, WaitingAnimation::Glow);
         // The theme's business.
         assert_eq!(settings.window.opacity, None);
         assert_eq!(settings.window.blur, None);
@@ -505,6 +521,15 @@ mod tests {
 
         std::fs::write(&path, "{ \"sidebar\": { \"width\": 300 } }").unwrap();
         assert_eq!(Settings::load_from(&path).sidebar.width, 300.0);
+        std::fs::write(
+            &path,
+            "{ \"sidebar\": { \"waiting_animation\": \"shake_tint\" } }",
+        )
+        .unwrap();
+        assert_eq!(
+            Settings::load_from(&path).sidebar.waiting_animation,
+            WaitingAnimation::ShakeTint
+        );
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(Settings::load_from(&path), Settings::default());
         std::fs::remove_dir_all(&dir).unwrap();

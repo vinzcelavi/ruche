@@ -161,6 +161,7 @@ the app runs; a file that cannot be read falls back to the defaults.
 | `new_tab.accounts` | `[]` | Other accounts of Claude Code: `{ "name": "work", "command": "claude-work", "folders": ["~/work"] }`. The command is run by your shell, so a function or an alias will do. `cmd-shift-t` opens the first one, in the first of its `folders` (`new_tab.cwd` without any); the `+` of a project in one of them opens it too. A tab keeps its account when it is restored |
 | `sidebar.width` | `220` | In pixels. Also set by dragging the sidebar's right edge |
 | `sidebar.floating` | `true` | The sidebar is a rounded card detached from the window's edges. `false`: a panel that fills the window's left side |
+| `sidebar.waiting_animation` | `"glow"` | How a tab whose Claude waits for you calls for you. `"glow"`: its background breathes in yellow, its title turns yellow and Claude's mark wiggles. `"shake"`: the whole row shakes sideways. `"shake_tint"`: it shakes over a light yellow background |
 
 The gear at the bottom of the sidebar (`cmd-,`) opens a panel to pick the theme:
 click one, or go through them with the up and down arrows; the app changes at
@@ -189,7 +190,7 @@ installation.
 Each tab where Claude is shows it: Claude Code's animated star while it works,
 Claude's mark otherwise, in the theme's warning color when it waits for you (to
 grant a permission, or to answer a question in the last three lines of its turn) and gray the
-rest of the time. A tab whose Claude waits shakes until you answer, and the Dock shows how
+rest of the time. A tab whose Claude waits glows in yellow (or shakes, see `sidebar.waiting_animation`) until you answer, and the Dock shows how
 many tabs wait. When one more starts waiting while you are in another app,
 Ruche's icon jumps in the Dock until you come back. An interrupted Claude rests, as its title tells. The star takes
 the background color of the account's badge, when your status line starts with
