@@ -136,3 +136,11 @@ environment variable, as `RUCHE_STATE_DIR` does, and test against a folder
 under `target/tmp`.
 
 - [ ] A `daemon.start_at_login` setting, off by default, with a switch in the settings panel. On: the app writes `~/Library/LaunchAgents/dev.ruche.Ruche.daemon.plist` (`ProgramArguments`: the bundle's binary and `daemon`, `RunAtLoad` true) and loads it with `launchctl bootstrap gui/<uid>`; off: `launchctl bootout`, and the file is removed. The app keeps starting a daemon itself when none answers, as today (`client::spawn_daemon`). `KeepAlive` must not bring back a daemon stopped on purpose by "Quit and Stop All Sessions": *default*, no `KeepAlive` at all. A daemon started by launchd gets launchd's bare environment (no `LANG`, a short `PATH`), unlike one started from the app: the tabs must come out the same either way (compare `env` in a tab of each). The plist points at the bundle where it was built: say in the README that moving or rebuilding `Ruche.app` elsewhere needs the switch turned off and on again. *Default*: `SMAppService` (macOS 13, needs the plist inside the bundle) is left aside for this simpler file
+
+## M14 — Worktrees
+
+Asked by the user on 2026-12-08, in these words: "gérer les worktrees
+automatiquement". What "automatically" covers is still to settle with the user
+before building: do not start it in AFK.
+
+- [ ] Handle git worktrees on their own. Today Ruche only reads a worktree's branch for the tab card (`src/git_branch.rs`), and tabs are filed under a project by hand. Claude Code makes its own worktrees under `<repo>/.claude/worktrees/<name>`; one of the user's tabs runs in one. Leads to put to the user, none chosen yet: (1) a tab whose directory is a worktree of a project's repository goes under that project by itself, named after its worktree; (2) a new Claude tab in a project can start in a fresh worktree, so that several Claudes work side by side without touching the same files; (3) closing such a tab offers to remove its worktree when nothing in it is uncommitted
