@@ -542,6 +542,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_shaking_tab_whose_card_is_open_can_be_clicked(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("tab-card-shaking");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_keystrokes("cmd-alt-t");
+        wait_until(&workspace, cx, |workspace, _| workspace.sessions.len() == 2);
+        let first = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        workspace.update(cx, |workspace, cx| {
+            workspace.settings.sidebar.waiting_animation = crate::settings::WaitingAnimation::Shake;
+            workspace.sessions[0].claude_state = Some(ClaudeState::Waiting);
+            cx.notify();
+        });
+        draw(cx);
+        let on_first = cx.debug_bounds("tab-0").unwrap().center();
+
+        // Resting on it opens its card.
+        cx.simulate_mouse_move(on_first, None, Modifiers::none());
+        cx.executor().advance_clock(OPEN_DELAY);
+        cx.run_until_parked();
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.tab_cards.details.contains_key(&first)
+        });
+        draw(cx);
+        assert_eq!(open_card(&workspace, cx), Some(first));
+
+        // The press closes the card; the click still lands.
+        cx.simulate_mouse_down(on_first, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        cx.simulate_mouse_up(on_first, MouseButton::Left, Modifiers::none());
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.active_session(cx) == Some(first)
+        });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
     fn resting_on_a_tab_opens_its_card(cx: &mut TestAppContext) {
         let (daemon, config) = start_daemon("tab-card");
         std::fs::create_dir_all(config.state_dir.join(".git")).unwrap();

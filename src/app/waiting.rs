@@ -81,8 +81,8 @@ pub(super) fn glowing(color: Rgba, radius: f32, id: impl Into<ElementId>) -> Ani
     )
 }
 
-/// A row that calls for the user: it shakes sideways, with the rhythm of the
-/// wiggle. The row must be positioned relative, as its offset is its `left`.
+/// What a row that calls for the user shows: it shakes sideways, with the
+/// rhythm of the wiggle. It must be positioned, as its offset is its `left`.
 pub(super) fn shaking<E: Styled + IntoElement + 'static>(
     row: E,
     id: impl Into<ElementId>,

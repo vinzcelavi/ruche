@@ -397,6 +397,27 @@ fn project_label(projects: &[Project], project: &Project) -> String {
     project.name().to_string()
 }
 
+/// What a row shows before its buttons: its icon and its title, side by
+/// side, which shake together when the row calls for the user.
+fn row_content() -> gpui::Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(ICON_GAP))
+}
+
+/// `content`, shaking or not. Only what a row shows shakes, never the row:
+/// wrapped in an animation, the row would move in the tree of elements, and
+/// a click pressed before the move and released after would be lost.
+fn shaken(shakes: bool, id: impl Into<gpui::ElementId>, content: gpui::Div) -> AnyElement {
+    match shakes {
+        true => super::waiting::shaking(content.relative(), id).into_any_element(),
+        false => content.into_any_element(),
+    }
+}
+
 /// What a collapsed project shows of its tabs: one that waits for the user
 /// first, then one that works.
 fn project_state(states: impl Iterator<Item = ClaudeState>) -> Option<ClaudeState> {
@@ -1031,29 +1052,31 @@ impl Workspace {
                     .child(super::waiting::glowing(theme.warning, TAB_RADIUS, id))
             })
             .when(tinted, |row| {
-                row.relative()
-                    .child(super::waiting::tint(theme.warning, TAB_RADIUS))
+                let id = SharedString::from(format!("shake-tint-project-{}", project.path));
+                let tint = super::waiting::tint(theme.warning, TAB_RADIUS);
+                row.relative().child(super::waiting::shaking(tint, id))
             })
-            .child(self.render_project_icon(project))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(name),
-            )
-            .children(shown.map(|session| self.render_status(session)))
+            .child(shaken(
+                waiting.is_some() && !glows,
+                SharedString::from(format!("shake-project-{}", project.path)),
+                row_content()
+                    .child(self.render_project_icon(project))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(name),
+                    )
+                    .children(shown.map(|session| self.render_status(session))),
+            ))
             .child(
                 self.small_button("new-project-tab", new_tab_icon(self.alt_held))
                     .invisible()
                     .group_hover(PROJECT_GROUP, |style| style.visible())
                     .on_click(on_new_tab),
             );
-        if waiting.is_some() && !glows {
-            let id = SharedString::from(format!("shake-project-{}", project.path));
-            return super::waiting::shaking(row.relative(), id).into_any_element();
-        }
         row.into_any_element()
     }
 
@@ -1209,8 +1232,7 @@ impl Workspace {
             .then_some(self.settings.sidebar.waiting_animation);
         let glows = waiting == Some(WaitingAnimation::Glow);
         let tinted = waiting == Some(WaitingAnimation::ShakeTint);
-        // Not while its card is open: the card would shake with it.
-        let shakes = waiting.is_some() && !glows && card.is_none();
+        let shakes = waiting.is_some() && !glows;
         let warning = self.theme.warning;
         let row = self
             .tab_row(id, state, indent, cx)
@@ -1248,19 +1270,22 @@ impl Workspace {
                 ))
             })
             .when(tinted, |row| {
-                row.child(super::waiting::tint(warning, TAB_RADIUS))
+                let tint = super::waiting::tint(warning, TAB_RADIUS);
+                row.child(super::waiting::shaking(tint, ("shake-tint", id as usize)))
             })
-            .child(if claude {
-                self.render_status(session)
-            } else {
-                self.terminal_icon(session)
-            })
-            .child(self.render_tab_title(session, title, renaming, indent, window))
+            .child(shaken(
+                shakes,
+                ("shake", id as usize),
+                row_content()
+                    .child(if claude {
+                        self.render_status(session)
+                    } else {
+                        self.terminal_icon(session)
+                    })
+                    .child(self.render_tab_title(session, title, renaming, indent, window)),
+            ))
             .children(card)
             .when(!renaming, |tab| tab.child(self.close_button(id, cx)));
-        if shakes {
-            return super::waiting::shaking(row, ("shake", id as usize)).into_any_element();
-        }
         row.into_any_element()
     }
 
@@ -1694,6 +1719,37 @@ mod tests {
     fn right_click(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
         cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
         cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn a_waiting_tab_can_be_clicked_whatever_its_animation(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("click-waiting");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let first = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        cx.simulate_keystrokes("cmd-t");
+        wait_until(&workspace, cx, |workspace, cx| {
+            workspace.sessions.len() == 2 && workspace.active_session(cx) != Some(first)
+        });
+        let second = workspace.read_with(cx, |workspace, _| workspace.sessions[1].id);
+        for animation in [
+            WaitingAnimation::Shake,
+            WaitingAnimation::ShakeTint,
+            WaitingAnimation::Glow,
+        ] {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.activate(second, window, cx);
+                workspace.settings.sidebar.waiting_animation = animation;
+                workspace.sessions[0].claude_state = Some(ClaudeState::Waiting);
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            click(tab_center(0), cx);
+            wait_until(&workspace, cx, |workspace, cx| {
+                workspace.active_session(cx) == Some(first)
+            });
+        }
+        daemon.shutdown();
     }
 
     #[gpui::test]
