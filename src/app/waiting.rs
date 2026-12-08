@@ -1,4 +1,4 @@
-//! What reminds the user of a Claude that waits for them: its mark wiggles as
+//! What reminds the user of a Claude that waits for them: its tab shakes as
 //! long as it waits, Ruche's icon jumps in the Dock until the user comes to
 //! Ruche, and the Dock tells how many are waiting.
 
@@ -6,7 +6,10 @@ use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
-use gpui::{Animation, AnimationElement, AnimationExt, Context, Svg, Transformation, radians};
+use gpui::{
+    Animation, AnimationElement, AnimationExt, Context, ElementId, IntoElement, Styled, Svg,
+    Transformation, px, radians,
+};
 
 use super::workspace::Workspace;
 use crate::protocol::{ClaudeState, SessionId};
@@ -19,14 +22,35 @@ const WIGGLE: Duration = Duration::from_millis(600);
 const WIGGLE_ANGLE: f32 = 0.35;
 const WIGGLE_SWINGS: f32 = 3.0;
 
-/// The mark's angle at `progress` of a cycle: back and forth, less and less,
-/// then still.
-fn wiggle_angle(progress: f32) -> f32 {
+/// How far a waiting tab moves sideways, in pixels, at most.
+const SHAKE_DISTANCE: f32 = 4.0;
+
+/// Where a wiggle is at `progress` of a cycle, from -1 to 1: back and forth,
+/// less and less, then still.
+fn wiggle(progress: f32) -> f32 {
     let wiggled = progress * WIGGLE_CYCLE.div_duration_f32(WIGGLE);
     if wiggled >= 1.0 {
         return 0.0;
     }
-    WIGGLE_ANGLE * (wiggled * TAU * WIGGLE_SWINGS).sin() * (1.0 - wiggled)
+    (wiggled * TAU * WIGGLE_SWINGS).sin() * (1.0 - wiggled)
+}
+
+/// The mark's angle at `progress` of a cycle.
+fn wiggle_angle(progress: f32) -> f32 {
+    WIGGLE_ANGLE * wiggle(progress)
+}
+
+/// A row that calls for the user: it shakes sideways, with the rhythm of the
+/// wiggle. The row must be positioned relative, as its offset is its `left`.
+pub(super) fn shaking<E: Styled + IntoElement + 'static>(
+    row: E,
+    id: impl Into<ElementId>,
+) -> AnimationElement<E> {
+    row.with_animation(
+        id,
+        Animation::new(WIGGLE_CYCLE).repeat(),
+        |row, progress| row.left(px(SHAKE_DISTANCE * wiggle(progress))),
+    )
 }
 
 /// A waiting mark.
@@ -135,6 +159,18 @@ mod tests {
 
     use super::*;
     use crate::app::workspace::test_support::*;
+
+    #[test]
+    fn a_waiting_tab_shakes_a_few_pixels_both_ways_then_rests() {
+        let offsets: Vec<f32> = (0..1000)
+            .map(|step| SHAKE_DISTANCE * wiggle(step as f32 / 1000.0))
+            .collect();
+        assert!(offsets.iter().any(|offset| *offset > 2.0));
+        assert!(offsets.iter().any(|offset| *offset < -2.0));
+        assert!(offsets.iter().all(|offset| offset.abs() <= SHAKE_DISTANCE));
+        let rest = WIGGLE.div_duration_f32(WIGGLE_CYCLE);
+        assert_eq!(wiggle(rest + 0.01), 0.0);
+    }
 
     #[test]
     fn a_wiggle_goes_back_and_forth_then_rests() {

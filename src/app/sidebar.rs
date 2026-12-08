@@ -349,7 +349,8 @@ fn spinner_frame(progress: f32) -> &'static str {
 }
 
 /// The icon at the left of a tab where Claude is: Claude Code's animated star
-/// while it works, Claude's mark otherwise, which wiggles while it waits.
+/// while it works, Claude's mark otherwise. While Claude waits, the mark keeps
+/// still and the whole row shakes (`waiting::shaking`).
 fn status_icon(id: SessionId, state: Option<ClaudeState>, color: Rgba) -> AnyElement {
     let slot = div()
         .flex()
@@ -365,11 +366,6 @@ fn status_icon(id: SessionId, state: Option<ClaudeState>, color: Rgba) -> AnyEle
             .path(assets::CLAUDE)
             .size(px(CLAUDE_MARK_SIZE))
             .text_color(color);
-        if state == Some(ClaudeState::Waiting) {
-            return slot
-                .child(super::waiting::wiggling(mark, id))
-                .into_any_element();
-        }
         return slot.child(mark).into_any_element();
     }
     slot.with_animation(
@@ -806,10 +802,7 @@ impl Workspace {
                     else {
                         continue;
                     };
-                    block.push(
-                        self.render_tab(first + offset, session, state, indent, window, cx)
-                            .into_any_element(),
-                    );
+                    block.push(self.render_tab(first + offset, session, state, indent, window, cx));
                 }
             }
             // Between the pinned tabs and the first project, there even when
@@ -994,7 +987,7 @@ impl Workspace {
             workspace.new_session_in(clicked_kind(event), path.clone(), window, cx);
             cx.stop_propagation();
         });
-        div()
+        let row = div()
             .id(SharedString::from(format!("project-{}", project.path)))
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| dragged.ghost.clone())
@@ -1032,8 +1025,12 @@ impl Workspace {
                     .invisible()
                     .group_hover(PROJECT_GROUP, |style| style.visible())
                     .on_click(on_new_tab),
-            )
-            .into_any_element()
+            );
+        if state == Some(ClaudeState::Waiting) {
+            let id = SharedString::from(format!("shake-project-{}", project.path));
+            return super::waiting::shaking(row.relative(), id).into_any_element();
+        }
+        row.into_any_element()
     }
 
     /// The menu a right click on a tab or a project opens. A click anywhere
@@ -1163,7 +1160,7 @@ impl Workspace {
         indent: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<gpui::Div> {
+    ) -> AnyElement {
         let id = session.id;
         let title: SharedString = display_title(session).to_string().into();
         let dragged = DraggedTab {
@@ -1178,7 +1175,18 @@ impl Workspace {
         };
         let renaming = matches!(&self.renaming, Some((renamed, _)) if *renamed == id);
         let drop_line = self.drop_line_at(DropTarget::Tab(index), cx);
-        self.tab_row(id, state, indent, cx)
+        let claude = has_claude(session, self.processes.runs(id));
+        let card = self.render_tab_card(
+            session,
+            self.sidebar_width() - LIST_PADDING_X - indent + CARD_GAP,
+            cx,
+        );
+        // Not while its card is open: the card would shake with it.
+        let shakes = claude
+            && card.is_none()
+            && self.tab_claude_state(session) == Some(ClaudeState::Waiting);
+        let row = self
+            .tab_row(id, state, indent, cx)
             .debug_selector(|| format!("tab-{index}"))
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| dragged.ghost.clone())
@@ -1205,18 +1213,18 @@ impl Workspace {
                     }),
                 )
             })
-            .child(if has_claude(session, self.processes.runs(id)) {
+            .child(if claude {
                 self.render_status(session)
             } else {
                 self.terminal_icon(session)
             })
             .child(self.render_tab_title(session, title, renaming, indent, window))
-            .children(self.render_tab_card(
-                session,
-                self.sidebar_width() - LIST_PADDING_X - indent + CARD_GAP,
-                cx,
-            ))
-            .when(!renaming, |tab| tab.child(self.close_button(id, cx)))
+            .children(card)
+            .when(!renaming, |tab| tab.child(self.close_button(id, cx)));
+        if shakes {
+            return super::waiting::shaking(row, ("shake", id as usize)).into_any_element();
+        }
+        row.into_any_element()
     }
 
     /// The ghost of a row `height` high and `indent` in from the list's left,

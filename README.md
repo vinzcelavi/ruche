@@ -189,7 +189,7 @@ installation.
 Each tab where Claude is shows it: Claude Code's animated star while it works,
 Claude's mark otherwise, in the theme's warning color when it waits for you (to
 grant a permission, or to answer a question in the last three lines of its turn) and gray the
-rest of the time. A waiting mark wiggles until you answer, and the Dock shows how
+rest of the time. A tab whose Claude waits shakes until you answer, and the Dock shows how
 many tabs wait. When one more starts waiting while you are in another app,
 Ruche's icon jumps in the Dock until you come back. An interrupted Claude rests, as its title tells. The star takes
 the background color of the account's badge, when your status line starts with
@@ -221,10 +221,9 @@ from `history.jsonl`.
 
 A tab where Claude is not shows a `>_` icon. While its shell runs something, the
 icon fades and a band of light sweeps across it every two seconds. When that
-ends in a tab you are not typing in, the icon turns yellow and wiggles, as
-Claude's mark does when it waits for you, until you come to the tab or start
-something else in it. The daemon looks once a second, so a command that short
-may go unseen.
+ends in a tab you are not typing in, the icon turns yellow and wiggles until
+you come to the tab or start something else in it. The daemon looks once a
+second, so a command that short may go unseen.
 
 A terminal tab where you start `claude` by hand shows Claude's mark instead, and
 its spinner while it works, as long as Claude runs there; it learns that from
