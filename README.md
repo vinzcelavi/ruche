@@ -142,7 +142,8 @@ defaults. Comments and trailing commas are allowed. The file is reloaded while
 the app runs; a file that cannot be read falls back to the defaults.
 
 **Open settings.json**, at the bottom of the settings panel (`cmd-,`), opens the
-file in a draft. `cmd-enter` saves it and applies it at once, unless it does
+file in a draft, colored as Zed colors JSON with the theme's syntax colors.
+`cmd-enter` saves it and applies it at once, unless it does
 not read as settings: then it says why and the file is left as it was. Closing
 the draft without `cmd-enter` leaves the file as it was too.
 

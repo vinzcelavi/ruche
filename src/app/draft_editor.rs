@@ -1,21 +1,23 @@
 //! The editor of a draft: plain text with line numbers, wrapped to the pane,
 //! and the usual macOS keys. What is written there goes to a terminal with
 //! `cmd-enter`, to a file with `cmd-shift-s`, or out through the clipboard.
+//! `settings.json` in a draft is colored as Zed colors JSON.
 
 use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Font, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollWheelEvent, SharedString, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, canvas, div, fill, font,
-    point, prelude::*, px, size,
+    EventEmitter, FocusHandle, Focusable, Font, FontStyle, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollWheelEvent,
+    SharedString, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
+    canvas, div, fill, font, point, prelude::*, px, size,
 };
 
 use super::terminal_view::{CellMetrics, PADDING};
+use crate::highlight;
 use crate::settings::Settings;
 use crate::text_buffer::{TextBuffer, Unit};
-use crate::theme::Theme;
+use crate::theme::{SyntaxStyle, Theme};
 
 actions!(draft, [SaveAs]);
 
@@ -65,6 +67,8 @@ pub(super) struct DraftEditor {
     /// While the left button is down: what it selected, which dragging
     /// extends by the same unit.
     drag: Option<(Range<usize>, Unit)>,
+    /// Whether the text is JSON with comments, to color.
+    jsonc: bool,
 }
 
 impl EventEmitter<DraftEvent> for DraftEditor {}
@@ -148,7 +152,14 @@ impl DraftEditor {
             reveal_caret: true,
             goal_x: None,
             drag: None,
+            jsonc: false,
         }
+    }
+
+    /// Colors the text as JSON with comments, from now on.
+    pub(super) fn color_as_jsonc(&mut self, cx: &mut Context<Self>) {
+        self.jsonc = true;
+        cx.notify();
     }
 
     pub(super) fn apply_settings(
@@ -180,23 +191,7 @@ impl DraftEditor {
         let width = (bounds.size.width - gutter - px(PADDING)).max(metrics.width);
 
         let marked = self.buffer.marked().unwrap_or(text.len()..text.len());
-        let run = |range: Range<usize>, underlined: bool| TextRun {
-            len: range.len(),
-            font: self.font.clone(),
-            color: self.theme.terminal.foreground.into(),
-            background_color: None,
-            underline: underlined.then_some(UnderlineStyle {
-                thickness: px(1.0),
-                color: None,
-                wavy: false,
-            }),
-            strikethrough: None,
-        };
-        let runs = [
-            run(0..marked.start, false),
-            run(marked.clone(), true),
-            run(marked.end..text.len(), false),
-        ];
+        let runs = self.runs(text, marked);
         let lines = window
             .text_system()
             .shape_text(
@@ -593,6 +588,64 @@ impl DraftEditor {
     }
 
     /// A line that is not part of the text.
+    /// The runs of the whole text: its colors, and what is being composed
+    /// (`marked`) underlined.
+    fn runs(&self, text: &str, marked: Range<usize>) -> Vec<TextRun> {
+        let tokens = match self.jsonc {
+            true => highlight::jsonc(text),
+            false => Vec::new(),
+        };
+        let mut cuts = vec![0, text.len(), marked.start, marked.end];
+        cuts.extend(
+            tokens
+                .iter()
+                .flat_map(|(range, _)| [range.start, range.end]),
+        );
+        cuts.sort_unstable();
+        cuts.dedup();
+        let run = |range: Range<usize>, style: Option<SyntaxStyle>| TextRun {
+            len: range.len(),
+            font: match style {
+                Some(style) if style.italic => Font {
+                    style: FontStyle::Italic,
+                    ..self.font.clone()
+                },
+                _ => self.font.clone(),
+            },
+            color: style
+                .map_or(self.theme.terminal.foreground, |style| style.color)
+                .into(),
+            background_color: None,
+            underline: marked.contains(&range.start).then_some(UnderlineStyle {
+                thickness: px(1.0),
+                color: None,
+                wavy: false,
+            }),
+            strikethrough: None,
+        };
+        let mut tokens = tokens.into_iter().peekable();
+        let mut runs: Vec<TextRun> = cuts
+            .windows(2)
+            .map(|cut| {
+                let range = cut[0]..cut[1];
+                while tokens
+                    .next_if(|(token, _)| token.end <= range.start)
+                    .is_some()
+                {}
+                let style = tokens
+                    .peek()
+                    .filter(|(token, _)| token.start <= range.start)
+                    .and_then(|(_, kind)| self.theme.syntax_style(kind.capture()));
+                run(range, style)
+            })
+            .collect();
+        // An empty text still has its font.
+        if runs.is_empty() {
+            runs.push(run(0..0, None));
+        }
+        runs
+    }
+
     fn shape(&self, text: &str, color: Rgba, window: &Window) -> gpui::ShapedLine {
         let run = TextRun {
             len: text.len(),
@@ -823,6 +876,32 @@ mod tests {
                     + layout.metrics.height * (row as f32 + 0.5),
             )
         })
+    }
+
+    #[gpui::test]
+    fn json_is_colored_only_when_asked(cx: &mut TestAppContext) {
+        let text = "{ \"size\": 12 } // big";
+        let (editor, _, cx) = open(text, cx);
+        let colors = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                let runs = editor.runs(text, text.len()..text.len());
+                assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+                runs.iter()
+                    .map(|run| (run.len, run.color, run.font.style))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let plain = colors(cx);
+        assert_eq!(plain.len(), 1);
+
+        editor.update(cx, |editor, cx| editor.color_as_jsonc(cx));
+        let theme = Theme::builtin(Theme::DEFAULT).unwrap();
+        let style = |capture: &str| theme.syntax_style(capture).unwrap();
+        let colored = colors(cx);
+        // `"size"` is a key, `12` a number, and the comment is in italics.
+        assert!(colored.contains(&(6, style("property").color.into(), FontStyle::Normal)));
+        assert!(colored.contains(&(2, style("number").color.into(), FontStyle::Normal)));
+        assert!(colored.contains(&(6, style("comment").color.into(), FontStyle::Italic)));
     }
 
     #[gpui::test]

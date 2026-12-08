@@ -8,6 +8,7 @@ pub mod edit;
 pub mod fonts;
 pub mod git_branch;
 pub mod groups;
+pub mod highlight;
 pub mod hook;
 pub mod keys;
 pub mod layout;

@@ -2,8 +2,9 @@
 //!
 //! The file format is Zed's (`https://zed.dev/schema/themes/v0.2.0.json`): a
 //! family holding several themes, each with a flat `style` map. Only the keys
-//! Ruche uses are read; everything else (syntax, players, editor) is ignored.
+//! Ruche uses are read; everything else (players, editor) is ignored.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use gpui::Rgba;
@@ -134,6 +135,16 @@ pub struct Theme {
     pub error: Rgba,
     pub success: Rgba,
     pub terminal: TerminalColors,
+    /// The colors of code, by the name of what they color, such as `string`
+    /// or `punctuation.bracket`.
+    pub syntax: BTreeMap<String, SyntaxStyle>,
+}
+
+/// How the theme draws one kind of token.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SyntaxStyle {
+    pub color: Rgba,
+    pub italic: bool,
 }
 
 const ANSI_NAMES: [&str; 8] = [
@@ -143,6 +154,19 @@ const ANSI_NAMES: [&str; 8] = [
 impl Theme {
     /// The theme used when the settings name one that does not exist.
     pub const DEFAULT: &str = "Catppuccin Mocha (Blue Blur+)";
+
+    /// How the theme draws a kind of token: its own style for `capture`, or
+    /// for the most precise name it has above it, as Zed looks it up
+    /// (`punctuation.bracket`, then `punctuation`).
+    pub fn syntax_style(&self, capture: &str) -> Option<SyntaxStyle> {
+        let mut name = capture;
+        loop {
+            if let Some(style) = self.syntax.get(name) {
+                return Some(*style);
+            }
+            name = &name[..name.rfind('.')?];
+        }
+    }
 
     /// For text more discreet than `text_muted`: the same color, closer to
     /// what it is drawn on, be it light or dark.
@@ -297,6 +321,18 @@ impl Theme {
                 color(&format!("terminal.ansi.dim_{ansi_name}"))?.unwrap_or(faded(base, 0.7));
         }
         let player = &style["players"][0];
+        // A kind of token whose color cannot be read is left plain, rather
+        // than the whole theme refused.
+        let syntax = style["syntax"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| {
+                let color = value["color"].as_str().and_then(parse_hex)?;
+                let italic = value["font_style"] == "italic";
+                Some((key.clone(), SyntaxStyle { color, italic }))
+            })
+            .collect();
 
         Ok(Theme {
             name: name.to_string(),
@@ -340,6 +376,7 @@ impl Theme {
                 selection: optional(&player["selection"], "players[0].selection")?
                     .unwrap_or(faded(text_accent, 0.3)),
             },
+            syntax,
         })
     }
 }
@@ -417,6 +454,18 @@ mod tests {
         assert_eq!(theme.background, gpui::rgba(0x1e1e2edd));
         assert_eq!(theme.terminal.ansi[1], gpui::rgb(0xf38ba8));
         assert_eq!(theme.terminal.ansi[15], gpui::rgb(0xa6adc8));
+    }
+
+    #[test]
+    fn code_takes_the_syntax_colors_as_zed_looks_them_up() {
+        let theme = Theme::builtin("Catppuccin Mocha (Blue Blur+)").unwrap();
+        let style = |capture: &str| theme.syntax_style(capture).unwrap();
+        assert_eq!(style("string").color, gpui::rgb(0xa6e3a1));
+        assert!(style("comment").italic);
+        assert!(!style("string").italic);
+        // Through the names above it, down to none.
+        assert_eq!(style("property.json_key").color, style("property").color);
+        assert_eq!(theme.syntax_style("nothing.like.it"), None);
     }
 
     #[test]

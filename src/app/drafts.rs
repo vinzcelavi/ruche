@@ -243,6 +243,9 @@ impl Workspace {
             // The file has that text: closing the draft loses nothing.
             draft.saved = Some(text);
             draft.edit = Some(FileEdit::Settings(path));
+            draft
+                .editor
+                .update(cx, |editor, cx| editor.color_as_jsonc(cx));
         }
         self.activate(id, window, cx);
     }
