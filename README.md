@@ -219,9 +219,9 @@ the background color of the account's badge, when your status line starts with
 one, lighter or darker if it would not show on the sidebar; it is orange
 otherwise.
 
-A tab whose Claude finished while you were elsewhere gets a blue dot at the
-end of its title, until you come to it; a collapsed project shows the dot of
-its tabs.
+A tab whose Claude finished while you were elsewhere gets a dot at the end of
+its title, in the honey of Ruche's bee, until you come to it; a collapsed
+project shows the dot of its tabs.
 
 When Claude finishes or starts waiting in a tab you are not looking at, Ruche
 posts a notification: the tab's title, its folder, and what Claude wants. The

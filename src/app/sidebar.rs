@@ -183,8 +183,10 @@ const BRANCH_GAP: f32 = 1.0;
 const BRANCH_ICON_SIZE: f32 = 12.0;
 const BRANCH_ICON_GAP: f32 = 5.0;
 
-/// The dot of a tab whose Claude finished while the user was elsewhere, and
-/// the room it takes at the end of the title.
+/// The dot of a tab whose Claude finished while the user was elsewhere, in
+/// the honey of Ruche's bee (`assets/icon/bee.svg`), and the room it takes at
+/// the end of the title.
+const UNREAD_COLOR: u32 = 0xf09a39;
 const UNREAD_DOT_SIZE: f32 = 7.0;
 const UNREAD_ROOM: f32 = UNREAD_DOT_SIZE + ICON_GAP;
 
@@ -1118,7 +1120,7 @@ impl Workspace {
                             .whitespace_nowrap()
                             .child(name),
                     )
-                    .children(unread.then(|| unread_dot(theme.text_accent)))
+                    .children(unread.then(|| unread_dot(rgb(UNREAD_COLOR))))
                     .children(shown.map(|session| self.render_status(session))),
             ))
             .child(
@@ -1369,7 +1371,7 @@ impl Workspace {
                                         // The close button takes its place
                                         // on the same hover that shows it.
                                         .children(self.unread.contains(&id).then(|| {
-                                            unread_dot(self.theme.text_accent)
+                                            unread_dot(rgb(UNREAD_COLOR))
                                                 .group_hover(TAB_GROUP, |style| style.invisible())
                                         })),
                                 )
