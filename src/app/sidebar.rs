@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, BorderStyle, Bounds, ClickEvent, ContentMask, Context,
-    DragMoveEvent, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
-    SharedString, Stateful, StyledText, TextRun, Window, anchored, canvas, deferred, div, fill,
-    font, img, linear_color_stop, linear_gradient, point, prelude::*, px, quad, rgb, size, svg,
+    DragMoveEvent, FontWeight, HighlightStyle, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    Rgba, SharedString, Stateful, StyledText, TextRun, Window, anchored, canvas, deferred, div,
+    fill, font, img, linear_color_stop, linear_gradient, point, prelude::*, px, quad, rgb, size,
+    svg,
 };
 
 use super::About;
@@ -195,9 +196,10 @@ fn unread_dot(color: Rgba) -> gpui::Div {
         .bg(color)
 }
 
-/// Side of the picture of the last commit's author, in place of the branch's
-/// icon.
-const AUTHOR_SIZE: f32 = 14.0;
+/// The picture of the last commit's author, as a badge on the tab's icon: its
+/// side, and the ring of the row's color that sets it off the icon.
+const AUTHOR_SIZE: f32 = 11.0;
+const AUTHOR_RING: f32 = 1.5;
 
 /// Height of a tab row that shows its branch under its title.
 pub(super) fn tall_tab_height(ui_font_size: f32) -> f32 {
@@ -1273,6 +1275,7 @@ impl Workspace {
         let shakes = waiting.is_some() && !glows;
         let warning = self.theme.warning;
         let git = self.git.get(&id).cloned();
+        let author = git.as_ref().and_then(|git| git.author.clone());
         let ui_font_size = self.settings.ui_font_size;
         let row =
             self.tab_row(id, state, indent, cx)
@@ -1324,6 +1327,7 @@ impl Workspace {
                         // On the title's line.
                         .child(
                             div()
+                                .relative()
                                 .flex()
                                 .flex_none()
                                 .items_center()
@@ -1332,7 +1336,8 @@ impl Workspace {
                                     self.render_status(session)
                                 } else {
                                     self.terminal_icon(session)
-                                }),
+                                })
+                                .children(author.map(|author| self.author_badge(&author, state))),
                         )
                         .child(
                             div()
@@ -1711,10 +1716,8 @@ impl Workspace {
         }
     }
 
-    /// A tab's branch under its title: the branch icon, or the picture of
-    /// whoever made its last commit when it is neither the user nor Claude,
-    /// then its name in the terminal's font and the accent color, fading out
-    /// when it is too long.
+    /// A tab's branch under its title: the branch icon, then its name in the
+    /// terminal's font and the accent color, fading out when it is too long.
     fn branch_line(
         &self,
         id: SessionId,
@@ -1724,22 +1727,8 @@ impl Workspace {
     ) -> gpui::Div {
         let size = self.settings.ui_font_size * BRANCH_SCALE;
         let family: SharedString = self.settings.buffer_font_family.clone().into();
-        let lead = match git.author {
-            Some(_) => AUTHOR_SIZE,
-            None => BRANCH_ICON_SIZE,
-        };
-        let room = self.title_room(id, indent) - lead - BRANCH_ICON_GAP;
+        let room = self.title_room(id, indent) - BRANCH_ICON_SIZE - BRANCH_ICON_GAP;
         let accent = self.theme.text_accent;
-        // Who made the last commit, when someone else, else the branch icon.
-        let lead = match git.author {
-            Some(author) => self.author_picture(&author),
-            None => svg()
-                .flex_none()
-                .path(assets::GIT_BRANCH)
-                .size(px(BRANCH_ICON_SIZE))
-                .text_color(accent)
-                .into_any_element(),
-        };
         div()
             .flex()
             .items_center()
@@ -1750,7 +1739,13 @@ impl Workspace {
             .text_size(px(size))
             .line_height(px(size * LINE_HEIGHT))
             .text_color(accent)
-            .child(lead)
+            .child(
+                svg()
+                    .flex_none()
+                    .path(assets::GIT_BRANCH)
+                    .size(px(BRANCH_ICON_SIZE))
+                    .text_color(accent),
+            )
             .child(div().min_w_0().overflow_hidden().child(fading_text(
                 git.branch.into(),
                 family,
@@ -1760,35 +1755,51 @@ impl Workspace {
             )))
     }
 
-    /// The picture of a commit's author, or their initials on a color of
-    /// their own when GitHub has none to give.
-    fn author_picture(&self, author: &Author) -> AnyElement {
+    /// Who made the last commit of a tab's branch, when neither the user nor
+    /// Claude, as a badge at the bottom right of the tab's icon: their
+    /// picture, or their initials on a color of their own when GitHub has
+    /// none to give, in a ring of the row's color.
+    fn author_badge(&self, author: &Author, state: TabState) -> gpui::Div {
+        let sidebar = Rgba {
+            a: 1.0,
+            ..self.surfaces().sidebar
+        };
+        let ring = match state {
+            TabState::Focused => {
+                Rgba::from(Hsla::from(sidebar).blend(Hsla::from(self.row_colors().selected)))
+            }
+            _ => sidebar,
+        };
+        let badge = div()
+            .absolute()
+            .right(px(-AUTHOR_RING - 4.0))
+            .bottom(px(-AUTHOR_RING))
+            .size(px(AUTHOR_SIZE + 2.0 * AUTHOR_RING))
+            .p(px(AUTHOR_RING))
+            .rounded_full()
+            .bg(ring);
         if let Some(picture) = &author.picture {
-            return img(picture.clone())
-                .flex_none()
-                .size(px(AUTHOR_SIZE))
-                .rounded_full()
-                .into_any_element();
+            return badge.child(img(picture.clone()).size_full().rounded_full());
         }
         let mut hasher = DefaultHasher::new();
         author.name.hash(&mut hasher);
         // Among the six colors of the terminal's palette, black and white
         // left out.
         let color = self.theme.terminal.ansi[1 + (hasher.finish() % 6) as usize];
-        div()
-            .flex_none()
-            .size(px(AUTHOR_SIZE))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(color)
-            .text_color(self.theme.terminal.background)
-            .font_family(self.settings.ui_font_family.clone())
-            .text_size(px(AUTHOR_SIZE * 0.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(author.initials.clone())
-            .into_any_element()
+        badge.child(
+            div()
+                .size_full()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(color)
+                .text_color(self.theme.terminal.background)
+                .font_family(self.settings.ui_font_family.clone())
+                .text_size(px(AUTHOR_SIZE * 0.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(author.initials.clone()),
+        )
     }
 
     /// A tab's title, or its editor while it is renamed.

@@ -200,9 +200,9 @@ small, terminal tabs included. Ruche reads it again every two seconds, so a
 checkout or a `cd` in the tab shows on its own.
 
 When the last commit of that branch is neither yours (git's `user.email` there)
-nor Claude's, its author's picture comes before the branch, in place of its
-icon: from GitHub, through `gh`, when the repository is there, and kept in
-`pictures/` in the state directory; their initials otherwise. Ruche looks at
+nor Claude's, its author's picture sits as a badge at the bottom right of the
+tab's icon: from GitHub, through `gh`, when the repository is there, and kept
+in `pictures/` in the state directory; their initials otherwise. Ruche looks at
 the author once a minute.
 
 ## Claude status
