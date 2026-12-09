@@ -1760,7 +1760,7 @@ impl Workspace {
             )))
     }
 
-    /// Who made the last commit of a tab's branch, when neither the user nor
+    /// Who made the last commit of a tab's branch, the user included, unless
     /// Claude, as a badge at the bottom right of the tab's icon: their
     /// picture, or their initials on a color of their own when GitHub has
     /// none to give, in a ring of the row's color.
@@ -1905,9 +1905,15 @@ mod tests {
     #[gpui::test]
     fn a_tab_in_a_repository_shows_its_branch_under_its_title(cx: &mut TestAppContext) {
         let (daemon, config) = start_daemon("branch-line");
-        let git = config.state_dir.join(".git");
-        std::fs::create_dir_all(&git).unwrap();
-        std::fs::write(git.join("HEAD"), "ref: refs/heads/feat/lines\n").unwrap();
+        // A repository of its own, without a commit: git must not climb into
+        // Ruche's, whose last commit's author would be looked for on GitHub.
+        let init = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(&config.state_dir)
+            .status();
+        assert!(init.unwrap().success());
+        let head = config.state_dir.join(".git/HEAD");
+        std::fs::write(head, "ref: refs/heads/feat/lines\n").unwrap();
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
         let id = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
@@ -1922,8 +1928,8 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(height(cx), px(tall_tab_height(ui_font_size)));
 
-        // Someone else made the last commit: their initials follow the
-        // branch, GitHub having no picture to give here.
+        // Someone made the last commit: their initials sit on the icon,
+        // GitHub having no picture to give here.
         workspace.update(cx, |workspace, cx| {
             let git = workspace.git.get_mut(&id).unwrap();
             assert_eq!(git.author, None);

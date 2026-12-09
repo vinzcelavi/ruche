@@ -201,9 +201,9 @@ A tab whose folder is in a git repository shows its branch under its title, in
 small, terminal tabs included. Ruche reads it again every two seconds, so a
 checkout or a `cd` in the tab shows on its own.
 
-When the last commit of that branch is neither yours (git's `user.email` there)
-nor Claude's, its author's picture sits as a badge at the bottom right of the
-tab's icon: from GitHub, through `gh`, when the repository is there, and kept
+The picture of whoever made the last commit of that branch, you included,
+sits as a badge at the bottom right of the tab's icon, unless it is Claude
+(git's `noreply@anthropic.com`), whose mark is there already: from GitHub, through `gh`, when the repository is there, and kept
 in `pictures/` in the state directory; their initials otherwise. Ruche looks at
 the author once a minute.
 

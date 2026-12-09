@@ -1,5 +1,5 @@
-//! Who made the last commit of a folder's branch, when it is neither the user
-//! nor Claude, and where their picture is on GitHub.
+//! Who made the last commit of a folder's branch, unless Claude, and where
+//! their picture is on GitHub.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,14 +19,13 @@ pub struct Author {
     pub sha: String,
 }
 
-/// The author of the last commit in `folder`, unless it is the user, as git's
-/// `user.email` there says, or Claude.
-pub fn last_other_author(folder: &Path) -> Option<Author> {
+/// The author of the last commit in `folder`, the user included, unless it
+/// is Claude: its mark is there already.
+pub fn last_author(folder: &Path) -> Option<Author> {
     let log = git(folder, &["log", "-1", "--format=%H%x00%an%x00%ae"])?;
     let mut fields = log.split('\0');
     let (sha, name, email) = (fields.next()?, fields.next()?, fields.next()?);
-    let me = git(folder, &["config", "user.email"]).unwrap_or_default();
-    if email.eq_ignore_ascii_case(&me) || email.eq_ignore_ascii_case(CLAUDE_EMAIL) {
+    if email.eq_ignore_ascii_case(CLAUDE_EMAIL) {
         return None;
     }
     Some(Author {
@@ -181,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn the_last_commit_counts_only_when_it_is_someone_else_s() {
+    fn the_last_commit_counts_unless_it_is_claude_s() {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp"))
             .join(format!("git-author-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -211,11 +210,11 @@ mod tests {
         };
 
         commit("Me <me@example.com>");
-        assert_eq!(last_other_author(&dir), None);
+        assert_eq!(last_author(&dir).unwrap().name, "Me");
         commit("Claude <noreply@anthropic.com>");
-        assert_eq!(last_other_author(&dir), None);
+        assert_eq!(last_author(&dir), None);
         commit("Ada Lovelace <ada@example.com>");
-        let author = last_other_author(&dir).unwrap();
+        let author = last_author(&dir).unwrap();
         assert_eq!(author.name, "Ada Lovelace");
         assert_eq!(author.email, "ada@example.com");
         assert_eq!(author.sha.len(), 40);

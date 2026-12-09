@@ -1,5 +1,5 @@
 //! What git says of each tab's folder, shown under its title: the branch, and
-//! who made its last commit when it is neither the user nor Claude. The branch
+//! who made its last commit, unless Claude. The branch
 //! is read again every two seconds, as a checkout or a `cd` in a tab changes
 //! it without a word to Ruche; the author every minute, as it takes running
 //! git.
@@ -28,7 +28,7 @@ pub(super) struct TabGit {
     pub author: Option<Author>,
 }
 
-/// Who made the last commit, when it is neither the user nor Claude.
+/// Who made the last commit, the user included, unless Claude.
 #[derive(Debug, Clone)]
 pub(super) struct Author {
     pub name: String,
@@ -86,7 +86,7 @@ fn read(
 }
 
 fn author(folder: &Path, known: &mut Known, pictures: &Path) -> Option<Author> {
-    let author = git_author::last_other_author(folder)?;
+    let author = git_author::last_author(folder)?;
     let picture = known
         .pictures
         .entry(author.email.clone())
