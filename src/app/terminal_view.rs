@@ -588,6 +588,8 @@ impl TerminalView {
         if let Some(selection) = &self.selection {
             let text = if self.prompt_is_selected() {
                 prompt_box::text(&self.screen.lines, (selection.anchor, selection.head))
+            } else if self.runs_claude {
+                selection.claude_text(&self.screen.lines, self.screen.cols as usize)
             } else {
                 selection.text(&self.screen.lines, self.screen.cols as usize)
             };
@@ -1561,6 +1563,41 @@ mod tests {
 
         cx.simulate_event(click(3, cell_center(&view, 2, 1, cx)));
         assert_eq!(selected_text(&view, cx).as_deref(), Some("third row"));
+    }
+
+    #[gpui::test]
+    fn copying_in_a_claude_tab_joins_the_rows_claude_code_broke(cx: &mut TestAppContext) {
+        let (view, _, cx) = focused_view(cx);
+        let frame = Frame {
+            cols: 24,
+            rows: 2,
+            lines: vec![
+                (0, text_line("⏺ Claude Code breaks its")),
+                (1, text_line("  rows itself.")),
+            ],
+            ..Frame::default()
+        };
+        let copy = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |view, _| {
+                view.selection = Some(Selection {
+                    anchor: CellPoint { row: 0, column: 2 },
+                    head: CellPoint { row: 1, column: 20 },
+                    granularity: Granularity::Cell,
+                });
+            });
+            cx.simulate_keystrokes("cmd-c");
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+        view.update(cx, |view, cx| view.apply(frame, cx));
+        assert_eq!(
+            copy(cx).as_deref(),
+            Some("Claude Code breaks its\n  rows itself.")
+        );
+        view.update(cx, |view, _| view.set_runs_claude(true));
+        assert_eq!(
+            copy(cx).as_deref(),
+            Some("Claude Code breaks its rows itself.")
+        );
     }
 
     #[gpui::test]

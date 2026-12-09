@@ -17,6 +17,7 @@ pub mod paths;
 pub mod project_icon;
 pub mod prompt_box;
 pub mod protocol;
+pub mod reflow;
 pub mod screen;
 pub mod selection;
 pub mod settings;

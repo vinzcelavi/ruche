@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use crate::protocol::{Cell, Line, flags};
+use crate::reflow;
 
 /// Characters that end a word on double-click, besides whitespace.
 const WORD_SEPARATORS: &str = ",│`|:\"'()[]{}<>";
@@ -103,8 +104,29 @@ impl Selection {
     /// The selected text. Rows end with a line break unless the terminal
     /// wrapped them; trailing blanks of a row are dropped.
     pub fn text(&self, lines: &[Line], cols: usize) -> String {
+        self.text_joined(lines, cols, |_| None)
+    }
+
+    /// The selected text in a Claude tab: like `text`, but the rows Claude
+    /// Code broke itself to fit the window join again, and the margin the
+    /// lines share is dropped. See `reflow`.
+    pub fn claude_text(&self, lines: &[Line], cols: usize) -> String {
+        let (start, _) = self.range(lines, cols);
+        let text = self.text_joined(lines, cols, |row| reflow::joint(lines, row, cols));
+        reflow::dedent(&text, start.column > 0)
+    }
+
+    /// `joint(row)` gives what joins a row the terminal did not wrap to the
+    /// next one, which then loses its indent; `None` for a line break.
+    fn text_joined(
+        &self,
+        lines: &[Line],
+        cols: usize,
+        joint: impl Fn(usize) -> Option<&'static str>,
+    ) -> String {
         let (start, end) = self.range(lines, cols);
         let mut text = String::new();
+        let mut pending_joint = None;
         for row in start.row..=end.row.min(lines.len().saturating_sub(1)) {
             let Some(columns) = self.columns_on_row(row, lines, cols) else {
                 continue;
@@ -121,12 +143,25 @@ impl Selection {
                     None => row_text.push(' '),
                 }
             }
-            if line.wrapped && row != end.row {
-                text.push_str(&row_text);
+            let row_text = match pending_joint.take() {
+                Some(joint) => {
+                    let rest = row_text.trim_start();
+                    if !rest.is_empty() {
+                        text.push_str(joint);
+                    }
+                    rest
+                }
+                None => &row_text,
+            };
+            if row == end.row {
+                text.push_str(row_text.trim_end());
+            } else if line.wrapped {
+                text.push_str(row_text);
             } else {
                 text.push_str(row_text.trim_end());
-                if row != end.row {
-                    text.push('\n');
+                match joint(row) {
+                    Some(joint) => pending_joint = Some(joint),
+                    None => text.push('\n'),
                 }
             }
         }
@@ -308,6 +343,37 @@ mod tests {
         );
         // The spacer belongs to the word of its wide character.
         assert_eq!(word_at(&wide, 1), (0, 2));
+    }
+
+    #[test]
+    fn claude_text_joins_the_rows_claude_code_broke() {
+        let lines = vec![
+            line("⏺ The terminal wraps long rows itself,"),
+            line("  but Claude Code breaks them on its own"),
+            line("  and indents the next row."),
+            line(""),
+            line("  - First item, long enough to be cut"),
+            line("    across two rows."),
+            line("  - Second item."),
+        ];
+        let all = select(point(0, 2), point(6, 39), Granularity::Cell);
+        assert_eq!(
+            all.claude_text(&lines, 40),
+            "The terminal wraps long rows itself, but Claude Code breaks them on its own \
+             and indents the next row.\n\n- First item, long enough to be cut across two \
+             rows.\n- Second item."
+        );
+        // Elsewhere, the rows stay as they are.
+        assert!(
+            all.text(&lines, 40)
+                .starts_with("The terminal wraps long rows itself,\n  but")
+        );
+        // Ending in the indent of the next row adds no space.
+        let first_row = select(point(0, 2), point(1, 0), Granularity::Cell);
+        assert_eq!(
+            first_row.claude_text(&lines, 40),
+            "The terminal wraps long rows itself,"
+        );
     }
 
     #[test]
