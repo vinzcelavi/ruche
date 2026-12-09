@@ -175,11 +175,11 @@ pub(super) fn tab_height(ui_font_size: f32) -> f32 {
     (ui_font_size * LABEL_SCALE * LINE_HEIGHT + 2.0 * TAB_PADDING_Y).round()
 }
 
-/// The branch under a tab's title, as on its card: its size against the UI
-/// font, the room above it, and its icon.
-const BRANCH_SCALE: f32 = 0.75;
+/// The branch under a tab's title: its size against the UI font, the room
+/// above it, and its icon.
+const BRANCH_SCALE: f32 = 0.6875;
 const BRANCH_GAP: f32 = 1.0;
-const BRANCH_ICON_SIZE: f32 = 13.0;
+const BRANCH_ICON_SIZE: f32 = 12.0;
 const BRANCH_ICON_GAP: f32 = 5.0;
 
 /// The dot of a tab whose Claude finished while the user was elsewhere, and
@@ -195,8 +195,9 @@ fn unread_dot(color: Rgba) -> gpui::Div {
         .bg(color)
 }
 
-/// Side of the picture of the last commit's author, after the branch.
-const AUTHOR_SIZE: f32 = 15.0;
+/// Side of the picture of the last commit's author, in place of the branch's
+/// icon.
+const AUTHOR_SIZE: f32 = 14.0;
 
 /// Height of a tab row that shows its branch under its title.
 pub(super) fn tall_tab_height(ui_font_size: f32) -> f32 {
@@ -1348,10 +1349,12 @@ impl Workspace {
                                         .child(self.render_tab_title(
                                             session, title, renaming, indent, window,
                                         ))
-                                        .children(
-                                            self.shows_unread(id)
-                                                .then(|| unread_dot(self.theme.text_accent)),
-                                        ),
+                                        // The close button takes its place
+                                        // on the same hover that shows it.
+                                        .children(self.unread.contains(&id).then(|| {
+                                            unread_dot(self.theme.text_accent)
+                                                .group_hover(TAB_GROUP, |style| style.invisible())
+                                        })),
                                 )
                                 .children(git.map(|git| self.branch_line(id, git, indent, window))),
                         ),
@@ -1708,10 +1711,10 @@ impl Workspace {
         }
     }
 
-    /// A tab's branch under its title, as on its card: the branch icon, then
-    /// its name in the terminal's font and the accent color, fading out when
-    /// it is too long, then who made its last commit when it is neither the
-    /// user nor Claude.
+    /// A tab's branch under its title: the branch icon, or the picture of
+    /// whoever made its last commit when it is neither the user nor Claude,
+    /// then its name in the terminal's font and the accent color, fading out
+    /// when it is too long.
     fn branch_line(
         &self,
         id: SessionId,
@@ -1721,11 +1724,22 @@ impl Workspace {
     ) -> gpui::Div {
         let size = self.settings.ui_font_size * BRANCH_SCALE;
         let family: SharedString = self.settings.buffer_font_family.clone().into();
-        let mut room = self.title_room(id, indent) - BRANCH_ICON_SIZE - BRANCH_ICON_GAP;
-        if git.author.is_some() {
-            room -= AUTHOR_SIZE + BRANCH_ICON_GAP;
-        }
+        let lead = match git.author {
+            Some(_) => AUTHOR_SIZE,
+            None => BRANCH_ICON_SIZE,
+        };
+        let room = self.title_room(id, indent) - lead - BRANCH_ICON_GAP;
         let accent = self.theme.text_accent;
+        // Who made the last commit, when someone else, else the branch icon.
+        let lead = match git.author {
+            Some(author) => self.author_picture(&author),
+            None => svg()
+                .flex_none()
+                .path(assets::GIT_BRANCH)
+                .size(px(BRANCH_ICON_SIZE))
+                .text_color(accent)
+                .into_any_element(),
+        };
         div()
             .flex()
             .items_center()
@@ -1736,13 +1750,7 @@ impl Workspace {
             .text_size(px(size))
             .line_height(px(size * LINE_HEIGHT))
             .text_color(accent)
-            .child(
-                svg()
-                    .flex_none()
-                    .path(assets::GIT_BRANCH)
-                    .size(px(BRANCH_ICON_SIZE))
-                    .text_color(accent),
-            )
+            .child(lead)
             .child(div().min_w_0().overflow_hidden().child(fading_text(
                 git.branch.into(),
                 family,
@@ -1750,7 +1758,6 @@ impl Workspace {
                 room,
                 window,
             )))
-            .children(git.author.map(|author| self.author_picture(&author)))
     }
 
     /// The picture of a commit's author, or their initials on a color of

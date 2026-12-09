@@ -141,6 +141,7 @@ impl Workspace {
                 // Back from its card.
                 Some(open) if open == id => {
                     cards.opening = None;
+                    cx.notify();
                     return;
                 }
                 Some(_) => SWITCH_DELAY,
