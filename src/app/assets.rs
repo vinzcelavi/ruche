@@ -13,7 +13,8 @@ pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
 pub const GIT_BRANCH: &str = "icons/git-branch.svg";
 pub const CLAUDE: &str = "icons/claude.svg";
 pub const TERMINAL: &str = "icons/terminal.svg";
-pub const TERMINAL_BOLD: &str = "icons/terminal-bold.svg";
+/// A rounded square, the plate of a terminal tab's icon.
+pub const TILE: &str = "icons/tile.svg";
 pub const PENCIL: &str = "icons/pencil-simple.svg";
 pub const COPY: &str = "icons/copy.svg";
 pub const CHECK: &str = "icons/check.svg";
@@ -41,10 +42,7 @@ const ICONS: [(&str, &[u8]); 14] = [
         include_bytes!("../../assets/icons/git-branch.svg"),
     ),
     (TERMINAL, include_bytes!("../../assets/icons/terminal.svg")),
-    (
-        TERMINAL_BOLD,
-        include_bytes!("../../assets/icons/terminal-bold.svg"),
-    ),
+    (TILE, include_bytes!("../../assets/icons/tile.svg")),
     (
         PENCIL,
         include_bytes!("../../assets/icons/pencil-simple.svg"),
@@ -92,7 +90,7 @@ mod tests {
             GIT_BRANCH,
             CLAUDE,
             TERMINAL,
-            TERMINAL_BOLD,
+            TILE,
             PENCIL,
             COPY,
             CHECK,

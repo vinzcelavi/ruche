@@ -369,12 +369,19 @@ const SPINNER_SIZE: f32 = 18.0;
 const CLAUDE_MARK_SIZE: f32 = 13.0;
 const PENCIL_SIZE: f32 = 12.0;
 
-/// Side of a terminal's icon, in that room too.
-const TERMINAL_ICON_SIZE: f32 = 13.0;
+/// A terminal's icon, in that room too: a tile, like a favicon, and the
+/// `>_` on it.
+const TILE_SIZE: f32 = 16.0;
+const TERMINAL_ICON_SIZE: f32 = 11.0;
 
-/// How much of the text color a terminal's icon keeps while its shell runs
-/// something: faded, for the band of light that crosses it to show.
-const RUNNING_ICON_ALPHA: f32 = 0.35;
+/// How much of a color the tile takes: of the text's at rest, of the
+/// warning's once what the shell ran is over.
+const TILE_ALPHA: f32 = 0.13;
+const FINISHED_TILE_ALPHA: f32 = 0.3;
+
+/// The white light that sweeps the tile, softer on a dark theme.
+const SHINE_ALPHA_DARK: f32 = 0.5;
+const SHINE_ALPHA_LIGHT: f32 = 0.95;
 
 /// The frame to show at `progress` (0 to 1) of a cycle.
 fn spinner_frame(progress: f32) -> &'static str {
@@ -411,7 +418,7 @@ fn status_icon(
             .text_color(color);
         if wiggles {
             return slot
-                .child(super::waiting::wiggling(mark, id))
+                .child(super::waiting::wiggling(mark, ("wiggle", id as usize)))
                 .into_any_element();
         }
         return slot.child(mark).into_any_element();
@@ -1471,70 +1478,93 @@ impl Workspace {
         })
     }
 
-    /// The icon of a tab where Claude is not: it fades and a band of light
-    /// sweeps across it while the shell runs something, and it wiggles in the
-    /// warning color, as a waiting Claude's mark, once that is over, until the
-    /// user comes to the tab.
+    /// The icon of a tab where Claude is not: `>_` on a tile, like a favicon.
+    /// While the shell runs something, a band of light sweeps the tile; once
+    /// that is over, the tile turns to the warning color and wiggles whole,
+    /// as a waiting Claude's mark, until the user comes to the tab.
     fn terminal_icon(&self, session: &SessionInfo) -> AnyElement {
         let id = session.id;
-        let icon = |color: Rgba| {
+        let faded = |color: Rgba, alpha: f32| Rgba {
+            a: color.a * alpha,
+            ..color
+        };
+        // The tile is drawn as a shape, not as a box: GPUI turns shapes, and
+        // cuts a box's content square, past the tile's round corners.
+        let tile = |color: Rgba| {
             svg()
-                .flex_none()
-                .path(assets::TERMINAL_BOLD)
+                .absolute()
+                .top_0()
+                .left_0()
+                .path(assets::TILE)
+                .size(px(TILE_SIZE))
+                .text_color(color)
+        };
+        let glyph = |color: Rgba| {
+            svg()
+                .absolute()
+                .top(px((TILE_SIZE - TERMINAL_ICON_SIZE) / 2.0))
+                .left(px((TILE_SIZE - TERMINAL_ICON_SIZE) / 2.0))
+                .path(assets::TERMINAL)
                 .size(px(TERMINAL_ICON_SIZE))
                 .text_color(color)
         };
+        let icon = div().relative().flex_none().size(px(TILE_SIZE));
         let slot = div()
             .flex()
             .flex_none()
             .justify_center()
             .w(px(SPINNER_WIDTH));
-        let (muted, light) = (self.theme.text_muted, self.theme.text);
+        let (muted, text, warning) = (self.theme.text_muted, self.theme.text, self.theme.warning);
         let alive = session.exited.is_none();
-        if alive && self.processes.runs(id) {
-            // One strip a point wide: GPUI has no gradient mask, so the band's
-            // gradient is drawn strip by strip.
-            let strips = TERMINAL_ICON_SIZE as usize;
-            let strip = TERMINAL_ICON_SIZE / strips as f32;
-            let faded = Rgba {
-                a: light.a * RUNNING_ICON_ALPHA,
-                ..light
-            };
-            let shimmering = div()
-                .relative()
-                .size(px(TERMINAL_ICON_SIZE))
-                .with_animation(
-                    ("shimmer", id as usize),
-                    Animation::new(SHIMMER_CYCLE).repeat(),
-                    move |frame, progress| {
-                        // Over the faded icon, the lit one, seen through each
-                        // strip of the band and more opaque toward its middle.
-                        let band = shimmer_strips(progress, strips).map(|(start, lit)| {
-                            let left = start * TERMINAL_ICON_SIZE;
-                            let color = Rgba {
-                                a: light.a * lit,
-                                ..light
-                            };
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left(px(left))
-                                .w(px(strip))
-                                .h_full()
-                                .overflow_hidden()
-                                .child(icon(color).absolute().top_0().left(px(-left)))
-                        });
-                        frame.child(icon(faded)).children(band)
-                    },
-                );
-            return slot.child(shimmering).into_any_element();
-        }
         if alive && self.processes.finished(id) {
-            return slot
-                .child(super::waiting::wiggling(icon(self.theme.warning), id))
-                .into_any_element();
+            // The tile and the glyph turn together, about the same middle.
+            let tile = super::waiting::wiggling(
+                tile(faded(warning, FINISHED_TILE_ALPHA)),
+                ("wiggle-tile", id as usize),
+            );
+            let glyph = super::waiting::wiggling(glyph(warning), ("wiggle", id as usize));
+            return slot.child(icon.child(tile).child(glyph)).into_any_element();
         }
-        slot.child(icon(muted)).into_any_element()
+        let icon = icon.child(tile(faded(text, TILE_ALPHA)));
+        if !(alive && self.processes.runs(id)) {
+            return slot.child(icon.child(glyph(muted))).into_any_element();
+        }
+        // The band's gradient, strip by strip, a point wide each: GPUI has no
+        // gradient mask. Each strip shows the tile in the light, more opaque
+        // toward the band's middle, under the glyph.
+        let shine = faded(
+            gpui::white().into(),
+            match self.theme.appearance {
+                Appearance::Light => SHINE_ALPHA_LIGHT,
+                _ => SHINE_ALPHA_DARK,
+            },
+        );
+        let strips = TILE_SIZE as usize;
+        let strip = TILE_SIZE / strips as f32;
+        let band = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .with_animation(
+                ("shimmer", id as usize),
+                Animation::new(SHIMMER_CYCLE).repeat(),
+                move |band, progress| {
+                    band.children(shimmer_strips(progress, strips).map(|(start, lit)| {
+                        let left = start * TILE_SIZE;
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(left))
+                            .w(px(strip))
+                            .h_full()
+                            .overflow_hidden()
+                            .child(tile(faded(shine, lit)).left(px(-left)))
+                    }))
+                },
+            );
+        slot.child(icon.child(band).child(glyph(muted)))
+            .into_any_element()
     }
 
     /// What Claude is doing in a tab, a terminal tab where it was started by

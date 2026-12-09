@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::workspace::Workspace;
-use crate::protocol::{ClaudeState, SessionId};
+use crate::protocol::ClaudeState;
 
 /// A wiggle, then a rest, over and over: how long both last, and the wiggle.
 const WIGGLE_CYCLE: Duration = Duration::from_millis(1600);
@@ -94,10 +94,11 @@ pub(super) fn shaking<E: Styled + IntoElement + 'static>(
     )
 }
 
-/// A waiting mark.
-pub(super) fn wiggling(mark: Svg, id: SessionId) -> AnimationElement<Svg> {
+/// A waiting mark. Marks drawn one over the other wiggle as one when they
+/// start together, each with its own `id`.
+pub(super) fn wiggling(mark: Svg, id: impl Into<ElementId>) -> AnimationElement<Svg> {
     mark.with_animation(
-        ("wiggle", id as usize),
+        id,
         Animation::new(WIGGLE_CYCLE).repeat(),
         |mark, progress| {
             mark.with_transformation(Transformation::rotate(radians(wiggle_angle(progress))))

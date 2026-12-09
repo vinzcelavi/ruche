@@ -1,7 +1,6 @@
 Icons from Phosphor Icons (https://phosphoricons.com), regular weight, MIT
-license. Embedded in the binary; see `src/app/assets.rs`. `terminal-bold.svg`
-is the bold weight: the icon of a terminal tab in the sidebar, whose band of
-light did not show on the thin stroke.
+license. Embedded in the binary; see `src/app/assets.rs`. `tile.svg`, the
+rounded square behind a terminal tab's `>_` in the sidebar, is Ruche's own.
 
 `claude.svg` is Claude's mark, from Simple Icons 15.22.0
 (https://simpleicons.org), CC0. The mark itself is Anthropic's trademark: fine to
