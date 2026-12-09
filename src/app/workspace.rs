@@ -1,7 +1,7 @@
 //! The window's root view: sidebar on the left, terminal area on the right.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -122,13 +122,15 @@ pub struct Workspace {
     /// Saves them in a moment.
     pub(super) drafts_task: Task<()>,
     /// The pane that holds the keyboard, or held it last.
-    focused: Option<SessionId>,
+    pub(super) focused: Option<SessionId>,
     /// The terminal that held it last: where a draft goes.
     pub(super) last_terminal: Option<SessionId>,
     /// How many waiting tabs the Dock shows.
     pub(super) dock_badge: usize,
     /// What the shells of the tabs run, when the daemon tells.
     pub(super) processes: Processes,
+    /// The tabs whose Claude finished while the user was elsewhere.
+    pub(super) unread: HashSet<SessionId>,
     /// Sessions asked for and not yet confirmed by the daemon. Between the
     /// daemon's new list and its confirmation, the new tab is listed but not
     /// on screen yet. Each with the project it goes in, if any.
@@ -218,6 +220,7 @@ impl Workspace {
             last_terminal: None,
             dock_badge: 0,
             processes: Processes::default(),
+            unread: HashSet::new(),
             pending_creates: VecDeque::new(),
             pending_split: None,
             dragged_divider: None,
@@ -431,6 +434,7 @@ impl Workspace {
                 self.processes
                     .retain(|id| sessions.iter().any(|session| session.id == id));
                 self.fetch_details_at_work(&before, cx);
+                self.note_finished_runs(&before);
                 // The saved layout decides what goes on screen first.
                 if self.layout_received {
                     self.sync_panes(active_index, window, cx);
@@ -623,6 +627,7 @@ impl Workspace {
     fn set_focused(&mut self, id: SessionId) {
         self.focused = Some(id);
         self.processes.seen(id);
+        self.unread.remove(&id);
         if !is_draft(id) {
             self.last_terminal = Some(id);
         }

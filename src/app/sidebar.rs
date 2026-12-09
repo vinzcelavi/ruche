@@ -180,6 +180,19 @@ const BRANCH_GAP: f32 = 1.0;
 const BRANCH_ICON_SIZE: f32 = 13.0;
 const BRANCH_ICON_GAP: f32 = 5.0;
 
+/// The dot of a tab whose Claude finished while the user was elsewhere, and
+/// the room it takes at the end of the title.
+const UNREAD_DOT_SIZE: f32 = 7.0;
+const UNREAD_ROOM: f32 = UNREAD_DOT_SIZE + ICON_GAP;
+
+fn unread_dot(color: Rgba) -> gpui::Div {
+    div()
+        .flex_none()
+        .size(px(UNREAD_DOT_SIZE))
+        .rounded_full()
+        .bg(color)
+}
+
 /// Height of a tab row that shows its branch under its title.
 pub(super) fn tall_tab_height(ui_font_size: f32) -> f32 {
     let title = ui_font_size * LABEL_SCALE * LINE_HEIGHT;
@@ -997,6 +1010,10 @@ impl Workspace {
         if shown.is_some() {
             available -= SPINNER_WIDTH + ICON_GAP;
         }
+        let unread = tabs().any(|session| self.unread.contains(&session.id));
+        if unread {
+            available -= UNREAD_ROOM;
+        }
         let dragged = DraggedProject {
             path: project.path.clone(),
             index,
@@ -1083,6 +1100,7 @@ impl Workspace {
                             .whitespace_nowrap()
                             .child(name),
                     )
+                    .children(unread.then(|| unread_dot(theme.text_accent)))
                     .children(shown.map(|session| self.render_status(session))),
             ))
             .child(
@@ -1250,81 +1268,94 @@ impl Workspace {
         let warning = self.theme.warning;
         let branch = self.git.get(&id).map(|git| git.branch.clone());
         let ui_font_size = self.settings.ui_font_size;
-        let row = self
-            .tab_row(id, state, indent, cx)
-            .when(branch.is_some(), |row| {
-                row.h(px(tall_tab_height(ui_font_size)))
-            })
-            .debug_selector(|| format!("tab-{index}"))
-            .on_drag(dragged, |dragged, _, _, cx| {
-                cx.new(|_| dragged.ghost.clone())
-            })
-            .child(self.tab_drop_zone(index, cx))
-            .children(drop_line.map(|line| self.render_drop_line(line.after)))
-            .on_click(
-                cx.listener(move |workspace, event: &ClickEvent, window, cx| {
-                    if event.click_count() >= 2 {
-                        workspace.start_rename(id, window, cx);
-                    } else {
-                        workspace.activate(id, window, cx);
-                    }
-                }),
-            )
-            .when(self.groups.is_some() || self.can_add_folder(id), |tab| {
-                tab.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
-                        workspace.menu = Some((MenuTarget::Tab(id), event.position));
-                        workspace.close_tab_card();
-                        cx.notify();
-                        cx.stop_propagation();
+        let row =
+            self.tab_row(id, state, indent, cx)
+                .when(branch.is_some(), |row| {
+                    row.h(px(tall_tab_height(ui_font_size)))
+                })
+                .debug_selector(|| format!("tab-{index}"))
+                .on_drag(dragged, |dragged, _, _, cx| {
+                    cx.new(|_| dragged.ghost.clone())
+                })
+                .child(self.tab_drop_zone(index, cx))
+                .children(drop_line.map(|line| self.render_drop_line(line.after)))
+                .on_click(
+                    cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                        if event.click_count() >= 2 {
+                            workspace.start_rename(id, window, cx);
+                        } else {
+                            workspace.activate(id, window, cx);
+                        }
                     }),
                 )
-            })
-            .when(glows, |row| {
-                row.text_color(warning).child(super::waiting::glowing(
-                    warning,
-                    TAB_RADIUS,
-                    ("glow", id as usize),
-                ))
-            })
-            .when(tinted, |row| {
-                let tint = super::waiting::tint(warning, TAB_RADIUS);
-                row.child(super::waiting::shaking(tint, ("shake-tint", id as usize)))
-            })
-            .child(shaken(
-                shakes,
-                ("shake", id as usize),
-                row_content()
-                    .when(branch.is_some(), |content| content.items_start())
-                    // On the title's line.
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .h(px(ui_font_size * LABEL_SCALE * LINE_HEIGHT))
-                            .child(if claude {
-                                self.render_status(session)
-                            } else {
-                                self.terminal_icon(session)
-                            }),
+                .when(self.groups.is_some() || self.can_add_folder(id), |tab| {
+                    tab.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
+                            workspace.menu = Some((MenuTarget::Tab(id), event.position));
+                            workspace.close_tab_card();
+                            cx.notify();
+                            cx.stop_propagation();
+                        }),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(BRANCH_GAP))
-                            .child(self.render_tab_title(session, title, renaming, indent, window))
-                            .children(
-                                branch.map(|branch| self.branch_line(id, branch, indent, window)),
-                            ),
-                    ),
-            ))
-            .children(card)
-            .when(!renaming, |tab| tab.child(self.close_button(id, cx)));
+                })
+                .when(glows, |row| {
+                    row.text_color(warning).child(super::waiting::glowing(
+                        warning,
+                        TAB_RADIUS,
+                        ("glow", id as usize),
+                    ))
+                })
+                .when(tinted, |row| {
+                    let tint = super::waiting::tint(warning, TAB_RADIUS);
+                    row.child(super::waiting::shaking(tint, ("shake-tint", id as usize)))
+                })
+                .child(shaken(
+                    shakes,
+                    ("shake", id as usize),
+                    row_content()
+                        .when(branch.is_some(), |content| content.items_start())
+                        // On the title's line.
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .h(px(ui_font_size * LABEL_SCALE * LINE_HEIGHT))
+                                .child(if claude {
+                                    self.render_status(session)
+                                } else {
+                                    self.terminal_icon(session)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(BRANCH_GAP))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(ICON_GAP))
+                                        .child(self.render_tab_title(
+                                            session, title, renaming, indent, window,
+                                        ))
+                                        .children(
+                                            self.shows_unread(id)
+                                                .then(|| unread_dot(self.theme.text_accent)),
+                                        ),
+                                )
+                                .children(
+                                    branch
+                                        .map(|branch| self.branch_line(id, branch, indent, window)),
+                                ),
+                        ),
+                ))
+                .children(card)
+                .when(!renaming, |tab| tab.child(self.close_button(id, cx)));
         row.into_any_element()
     }
 
@@ -1654,7 +1685,11 @@ impl Workspace {
     ) -> StyledText {
         let family = self.settings.ui_font_family.clone().into();
         let size = px(self.settings.ui_font_size * LABEL_SCALE);
-        fading_text(title, family, size, self.title_room(id, indent), window)
+        let room = match self.shows_unread(id) {
+            true => self.title_room(id, indent) - UNREAD_ROOM,
+            false => self.title_room(id, indent),
+        };
+        fading_text(title, family, size, room, window)
     }
 
     /// The width a tab's title has, after its icon and, while the tab is

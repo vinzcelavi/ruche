@@ -21,6 +21,7 @@ mod sidebar_edge;
 mod tab_card;
 mod tab_git;
 mod terminal_view;
+mod unread;
 mod waiting;
 mod window_state;
 mod workspace;
