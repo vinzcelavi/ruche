@@ -143,4 +143,7 @@ Asked by the user on 2026-12-08, in these words: "gérer les worktrees
 automatiquement". What "automatically" covers is still to settle with the user
 before building: do not start it in AFK.
 
-- [ ] Handle git worktrees on their own. Today Ruche only reads a worktree's branch for the tab card (`src/git_branch.rs`), and tabs are filed under a project by hand. Claude Code makes its own worktrees under `<repo>/.claude/worktrees/<name>`; one of the user's tabs runs in one. Leads to put to the user, none chosen yet: (1) a tab whose directory is a worktree of a project's repository goes under that project by itself, named after its worktree; (2) a new Claude tab in a project can start in a fresh worktree, so that several Claudes work side by side without touching the same files; (3) closing such a tab offers to remove its worktree when nothing in it is uncommitted
+- [ ] Handle git worktrees on their own. Today Ruche only reads a worktree's branch for the tab card (`src/git_branch.rs`), and tabs are filed under a project by hand. Claude Code makes its own worktrees under `<repo>/.claude/worktrees/<name>`; one of the user's tabs runs in one. Three leads, to go through with the user, none chosen yet:
+  - File on its own: a tab whose directory is a worktree of a project's repository goes under that project by itself, named after its worktree
+  - Create: a new Claude tab in a project can start in a fresh worktree, so that several Claudes work side by side without touching the same files
+  - Clean up: closing such a tab offers to remove its worktree when nothing in it is uncommitted
