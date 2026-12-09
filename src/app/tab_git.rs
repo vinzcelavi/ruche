@@ -21,6 +21,10 @@ use crate::protocol::SessionId;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const AUTHOR_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How long a picture not found waits before it is looked for again: the
+/// author's first commits may not be on GitHub yet.
+const PICTURE_RETRY: Duration = Duration::from_secs(10 * 60);
+
 /// What git says of a tab's folder, when it is in a repository.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct TabGit {
@@ -52,8 +56,8 @@ impl PartialEq for Author {
 struct Known {
     /// By folder: when its author was read, on which branch, and who it was.
     authors: HashMap<String, (Instant, String, Option<Author>)>,
-    /// By address: the picture, or none found, looked for once a launch.
-    pictures: HashMap<String, Option<Arc<RenderImage>>>,
+    /// By address: the picture, or none found and when it was looked for.
+    pictures: HashMap<String, (Instant, Option<Arc<RenderImage>>)>,
 }
 
 /// What git says of each folder, by tab; tabs outside a repository are left
@@ -87,11 +91,15 @@ fn read(
 
 fn author(folder: &Path, known: &mut Known, pictures: &Path) -> Option<Author> {
     let author = git_author::last_author(folder)?;
-    let picture = known
-        .pictures
-        .entry(author.email.clone())
-        .or_insert_with(|| picture(folder, &author, pictures))
-        .clone();
+    let picture = match known.pictures.get(&author.email) {
+        Some((at, picture)) if picture.is_some() || at.elapsed() < PICTURE_RETRY => picture.clone(),
+        _ => {
+            let picture = picture(folder, &author, pictures);
+            let entry = (Instant::now(), picture.clone());
+            known.pictures.insert(author.email.clone(), entry);
+            picture
+        }
+    };
     Some(Author {
         initials: git_author::initials(&author.name),
         name: author.name,

@@ -15,23 +15,19 @@ const PICTURE_SIZE: u32 = 64;
 pub struct Author {
     pub name: String,
     pub email: String,
-    /// The commit, for GitHub to tell who made it.
-    pub sha: String,
 }
 
 /// The author of the last commit in `folder`, the user included, unless it
 /// is Claude: its mark is there already.
 pub fn last_author(folder: &Path) -> Option<Author> {
-    let log = git(folder, &["log", "-1", "--format=%H%x00%an%x00%ae"])?;
-    let mut fields = log.split('\0');
-    let (sha, name, email) = (fields.next()?, fields.next()?, fields.next()?);
+    let log = git(folder, &["log", "-1", "--format=%an%x00%ae"])?;
+    let (name, email) = log.split_once('\0')?;
     if email.eq_ignore_ascii_case(CLAUDE_EMAIL) {
         return None;
     }
     Some(Author {
         name: name.to_string(),
         email: email.to_string(),
-        sha: sha.to_string(),
     })
 }
 
@@ -52,20 +48,31 @@ pub fn initials(name: &str) -> String {
 }
 
 /// Where the author's picture is on GitHub: from a GitHub no-reply address
-/// alone, else from the commit as GitHub knows it, through `gh`. `None` when
-/// the repository is not on GitHub, or `gh` is missing or not signed in.
+/// alone, else, through `gh`, from the account GitHub ties to their commits
+/// in the repository, by their address. Not from the last commit itself,
+/// which is often not pushed yet. `None` when the repository is not on
+/// GitHub, the address is tied to no account, or `gh` is missing or not
+/// signed in.
 pub fn picture_url(folder: &Path, author: &Author) -> Option<String> {
     if let Some(url) = noreply_picture(&author.email) {
         return Some(url);
     }
     let remote = git(folder, &["remote", "get-url", "origin"])?;
     let (owner, repository) = github_repository(&remote)?;
-    let commit = format!("repos/{owner}/{repository}/commits/{}", author.sha);
+    let commits = format!("repos/{owner}/{repository}/commits");
+    let address = format!("author={}", author.email);
+    // `-f` on a GET goes in the query, encoded.
     let url = run(Command::new(find_program("gh")?).args([
         "api",
-        &commit,
+        "--method",
+        "GET",
+        &commits,
+        "-f",
+        &address,
+        "-f",
+        "per_page=1",
         "--jq",
-        ".author.avatar_url",
+        ".[0].author.avatar_url",
     ]))?;
     if !url.starts_with("https://") {
         return None;
@@ -217,7 +224,6 @@ mod tests {
         let author = last_author(&dir).unwrap();
         assert_eq!(author.name, "Ada Lovelace");
         assert_eq!(author.email, "ada@example.com");
-        assert_eq!(author.sha.len(), 40);
         // Not on GitHub: no picture to ask for.
         assert_eq!(picture_url(&dir, &author), None);
         std::fs::remove_dir_all(&dir).unwrap();
