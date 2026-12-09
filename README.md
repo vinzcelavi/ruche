@@ -193,6 +193,12 @@ its license (all MIT).
 Lilex and IBM Plex Sans are embedded in the binary. Nothing is read from a Zed
 installation.
 
+## Branches
+
+A tab whose folder is in a git repository shows its branch under its title, in
+small, as its card does, terminal tabs included. Ruche reads it again every two
+seconds, so a checkout or a `cd` in the tab shows on its own.
+
 ## Claude status
 
 Each tab where Claude is shows it: Claude Code's animated star while it works,

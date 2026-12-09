@@ -173,6 +173,20 @@ pub(super) fn tab_height(ui_font_size: f32) -> f32 {
     (ui_font_size * LABEL_SCALE * LINE_HEIGHT + 2.0 * TAB_PADDING_Y).round()
 }
 
+/// The branch under a tab's title, as on its card: its size against the UI
+/// font, the room above it, and its icon.
+const BRANCH_SCALE: f32 = 0.75;
+const BRANCH_GAP: f32 = 1.0;
+const BRANCH_ICON_SIZE: f32 = 13.0;
+const BRANCH_ICON_GAP: f32 = 5.0;
+
+/// Height of a tab row that shows its branch under its title.
+pub(super) fn tall_tab_height(ui_font_size: f32) -> f32 {
+    let title = ui_font_size * LABEL_SCALE * LINE_HEIGHT;
+    let branch = ui_font_size * BRANCH_SCALE * LINE_HEIGHT;
+    (title + BRANCH_GAP + branch + 2.0 * TAB_PADDING_Y).round()
+}
+
 /// The title to show, without what Claude Code prefixes it with: its glyphs
 /// in any tab, as Claude may be started by hand in a terminal tab, and its
 /// other prefixes in a Claude tab.
@@ -1234,8 +1248,13 @@ impl Workspace {
         let tinted = waiting == Some(WaitingAnimation::ShakeTint);
         let shakes = waiting.is_some() && !glows;
         let warning = self.theme.warning;
+        let branch = self.git.get(&id).map(|git| git.branch.clone());
+        let ui_font_size = self.settings.ui_font_size;
         let row = self
             .tab_row(id, state, indent, cx)
+            .when(branch.is_some(), |row| {
+                row.h(px(tall_tab_height(ui_font_size)))
+            })
             .debug_selector(|| format!("tab-{index}"))
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| dragged.ghost.clone())
@@ -1277,12 +1296,32 @@ impl Workspace {
                 shakes,
                 ("shake", id as usize),
                 row_content()
-                    .child(if claude {
-                        self.render_status(session)
-                    } else {
-                        self.terminal_icon(session)
-                    })
-                    .child(self.render_tab_title(session, title, renaming, indent, window)),
+                    .when(branch.is_some(), |content| content.items_start())
+                    // On the title's line.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(px(ui_font_size * LABEL_SCALE * LINE_HEIGHT))
+                            .child(if claude {
+                                self.render_status(session)
+                            } else {
+                                self.terminal_icon(session)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(BRANCH_GAP))
+                            .child(self.render_tab_title(session, title, renaming, indent, window))
+                            .children(
+                                branch.map(|branch| self.branch_line(id, branch, indent, window)),
+                            ),
+                    ),
             ))
             .children(card)
             .when(!renaming, |tab| tab.child(self.close_button(id, cx)));
@@ -1613,17 +1652,57 @@ impl Workspace {
         indent: f32,
         window: &mut Window,
     ) -> StyledText {
-        let mut available = self.sidebar_width()
+        let family = self.settings.ui_font_family.clone().into();
+        let size = px(self.settings.ui_font_size * LABEL_SCALE);
+        fading_text(title, family, size, self.title_room(id, indent), window)
+    }
+
+    /// The width a tab's title has, after its icon and, while the tab is
+    /// hovered, before its close button.
+    fn title_room(&self, id: SessionId, indent: f32) -> f32 {
+        let room = self.sidebar_width()
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
             - SPINNER_WIDTH
             - ICON_GAP
             - indent;
-        if self.hovered_tab == Some(id) {
-            available -= CLOSE_ROOM;
+        match self.hovered_tab == Some(id) {
+            true => room - CLOSE_ROOM,
+            false => room,
         }
-        let family = self.settings.ui_font_family.clone().into();
-        let size = px(self.settings.ui_font_size * LABEL_SCALE);
-        fading_text(title, family, size, available, window)
+    }
+
+    /// A tab's branch under its title, as on its card: the branch icon, then
+    /// its name in the terminal's font and the accent color, fading out when
+    /// it is too long.
+    fn branch_line(
+        &self,
+        id: SessionId,
+        branch: String,
+        indent: f32,
+        window: &mut Window,
+    ) -> gpui::Div {
+        let size = self.settings.ui_font_size * BRANCH_SCALE;
+        let family: SharedString = self.settings.buffer_font_family.clone().into();
+        let room = self.title_room(id, indent) - BRANCH_ICON_SIZE - BRANCH_ICON_GAP;
+        let accent = self.theme.text_accent;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(BRANCH_ICON_GAP))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .font_family(family.clone())
+            .text_size(px(size))
+            .line_height(px(size * LINE_HEIGHT))
+            .text_color(accent)
+            .child(
+                svg()
+                    .flex_none()
+                    .path(assets::GIT_BRANCH)
+                    .size(px(BRANCH_ICON_SIZE))
+                    .text_color(accent),
+            )
+            .child(fading_text(branch.into(), family, px(size), room, window))
     }
 
     /// A tab's title, or its editor while it is renamed.
@@ -1719,6 +1798,28 @@ mod tests {
     fn right_click(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
         cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
         cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn a_tab_in_a_repository_shows_its_branch_under_its_title(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("branch-line");
+        let git = config.state_dir.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/feat/lines\n").unwrap();
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let id = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        let ui_font_size = Settings::default().ui_font_size;
+        let height = |cx: &mut VisualTestContext| cx.debug_bounds("tab-0").unwrap().size.height;
+        assert_eq!(height(cx), px(tab_height(ui_font_size)));
+
+        workspace.update(cx, |workspace, cx| workspace.watch_git(cx));
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.git.get(&id).map(|git| git.branch.as_str()) == Some("feat/lines")
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(height(cx), px(tall_tab_height(ui_font_size)));
+        daemon.shutdown();
     }
 
     #[gpui::test]

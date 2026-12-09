@@ -19,6 +19,7 @@ mod settings_panel;
 mod sidebar;
 mod sidebar_edge;
 mod tab_card;
+mod tab_git;
 mod terminal_view;
 mod waiting;
 mod window_state;

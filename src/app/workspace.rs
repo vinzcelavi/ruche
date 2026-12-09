@@ -23,6 +23,7 @@ use super::project_icons::ProjectIcon;
 use super::settings_panel::SettingsPanel;
 use super::sidebar::{DropLine, MenuTarget, display_title};
 use super::tab_card::TabCards;
+use super::tab_git::TabGit;
 use super::terminal_view::{TerminalEvent, TerminalView};
 use super::window_state::SavedWindow;
 use crate::client::ConnectionWriter;
@@ -168,6 +169,9 @@ pub struct Workspace {
     pub(super) drop_line: Option<DropLine>,
     /// The card that shows beside it.
     pub(super) tab_cards: TabCards,
+    /// What git says of each tab's folder, and what keeps reading it.
+    pub(super) git: HashMap<SessionId, TabGit>,
+    pub(super) git_task: Task<()>,
     /// Whether alt was held at the last render: a plus button under the
     /// pointer then shows that it opens a shell.
     pub(super) alt_held: bool,
@@ -232,6 +236,8 @@ impl Workspace {
             alt_held: false,
             new_tab_hovered: false,
             tab_cards: TabCards::default(),
+            git: HashMap::new(),
+            git_task: Task::ready(()),
             image_tags: HashMap::new(),
             notifier: if cfg!(test) {
                 Box::new(|_| {})
@@ -246,6 +252,9 @@ impl Workspace {
         workspace.watch_window(window, cx);
         workspace.restore_drafts(window, cx);
         workspace.watch_notification_clicks(window, cx);
+        if !cfg!(test) {
+            workspace.watch_git(cx);
+        }
         workspace.connect(window, cx);
         workspace
     }
