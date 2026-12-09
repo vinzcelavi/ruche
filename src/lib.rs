@@ -6,6 +6,7 @@ pub mod client;
 pub mod daemon;
 pub mod edit;
 pub mod fonts;
+pub mod git_author;
 pub mod git_branch;
 pub mod groups;
 pub mod highlight;

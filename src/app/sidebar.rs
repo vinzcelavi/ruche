@@ -1,5 +1,6 @@
 //! The left panel: one row per session, and the button that opens a new one.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
 use gpui::{
@@ -15,6 +16,7 @@ use super::drafts::{Draft, is_draft};
 use super::processes::{SHIMMER_CYCLE, shimmer_strips};
 use super::project_icons::PROJECT_ICON_SIZE;
 use super::tab_card::CARD_GAP;
+use super::tab_git::{Author, TabGit};
 use super::workspace::Workspace;
 use crate::groups::{Project, Section};
 use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
@@ -192,6 +194,9 @@ fn unread_dot(color: Rgba) -> gpui::Div {
         .rounded_full()
         .bg(color)
 }
+
+/// Side of the picture of the last commit's author, after the branch.
+const AUTHOR_SIZE: f32 = 15.0;
 
 /// Height of a tab row that shows its branch under its title.
 pub(super) fn tall_tab_height(ui_font_size: f32) -> f32 {
@@ -1266,11 +1271,11 @@ impl Workspace {
         let tinted = waiting == Some(WaitingAnimation::ShakeTint);
         let shakes = waiting.is_some() && !glows;
         let warning = self.theme.warning;
-        let branch = self.git.get(&id).map(|git| git.branch.clone());
+        let git = self.git.get(&id).cloned();
         let ui_font_size = self.settings.ui_font_size;
         let row =
             self.tab_row(id, state, indent, cx)
-                .when(branch.is_some(), |row| {
+                .when(git.is_some(), |row| {
                     row.h(px(tall_tab_height(ui_font_size)))
                 })
                 .debug_selector(|| format!("tab-{index}"))
@@ -1314,7 +1319,7 @@ impl Workspace {
                     shakes,
                     ("shake", id as usize),
                     row_content()
-                        .when(branch.is_some(), |content| content.items_start())
+                        .when(git.is_some(), |content| content.items_start())
                         // On the title's line.
                         .child(
                             div()
@@ -1348,10 +1353,7 @@ impl Workspace {
                                                 .then(|| unread_dot(self.theme.text_accent)),
                                         ),
                                 )
-                                .children(
-                                    branch
-                                        .map(|branch| self.branch_line(id, branch, indent, window)),
-                                ),
+                                .children(git.map(|git| self.branch_line(id, git, indent, window))),
                         ),
                 ))
                 .children(card)
@@ -1708,17 +1710,21 @@ impl Workspace {
 
     /// A tab's branch under its title, as on its card: the branch icon, then
     /// its name in the terminal's font and the accent color, fading out when
-    /// it is too long.
+    /// it is too long, then who made its last commit when it is neither the
+    /// user nor Claude.
     fn branch_line(
         &self,
         id: SessionId,
-        branch: String,
+        git: TabGit,
         indent: f32,
         window: &mut Window,
     ) -> gpui::Div {
         let size = self.settings.ui_font_size * BRANCH_SCALE;
         let family: SharedString = self.settings.buffer_font_family.clone().into();
-        let room = self.title_room(id, indent) - BRANCH_ICON_SIZE - BRANCH_ICON_GAP;
+        let mut room = self.title_room(id, indent) - BRANCH_ICON_SIZE - BRANCH_ICON_GAP;
+        if git.author.is_some() {
+            room -= AUTHOR_SIZE + BRANCH_ICON_GAP;
+        }
         let accent = self.theme.text_accent;
         div()
             .flex()
@@ -1737,7 +1743,45 @@ impl Workspace {
                     .size(px(BRANCH_ICON_SIZE))
                     .text_color(accent),
             )
-            .child(fading_text(branch.into(), family, px(size), room, window))
+            .child(div().min_w_0().overflow_hidden().child(fading_text(
+                git.branch.into(),
+                family,
+                px(size),
+                room,
+                window,
+            )))
+            .children(git.author.map(|author| self.author_picture(&author)))
+    }
+
+    /// The picture of a commit's author, or their initials on a color of
+    /// their own when GitHub has none to give.
+    fn author_picture(&self, author: &Author) -> AnyElement {
+        if let Some(picture) = &author.picture {
+            return img(picture.clone())
+                .flex_none()
+                .size(px(AUTHOR_SIZE))
+                .rounded_full()
+                .into_any_element();
+        }
+        let mut hasher = DefaultHasher::new();
+        author.name.hash(&mut hasher);
+        // Among the six colors of the terminal's palette, black and white
+        // left out.
+        let color = self.theme.terminal.ansi[1 + (hasher.finish() % 6) as usize];
+        div()
+            .flex_none()
+            .size(px(AUTHOR_SIZE))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(color)
+            .text_color(self.theme.terminal.background)
+            .font_family(self.settings.ui_font_family.clone())
+            .text_size(px(AUTHOR_SIZE * 0.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(author.initials.clone())
+            .into_any_element()
     }
 
     /// A tab's title, or its editor while it is renamed.
@@ -1851,6 +1895,21 @@ mod tests {
         workspace.update(cx, |workspace, cx| workspace.watch_git(cx));
         wait_until(&workspace, cx, |workspace, _| {
             workspace.git.get(&id).map(|git| git.branch.as_str()) == Some("feat/lines")
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(height(cx), px(tall_tab_height(ui_font_size)));
+
+        // Someone else made the last commit: their initials follow the
+        // branch, GitHub having no picture to give here.
+        workspace.update(cx, |workspace, cx| {
+            let git = workspace.git.get_mut(&id).unwrap();
+            assert_eq!(git.author, None);
+            git.author = Some(Author {
+                name: "Ada Lovelace".to_string(),
+                initials: "AL".to_string(),
+                picture: None,
+            });
+            cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(height(cx), px(tall_tab_height(ui_font_size)));

@@ -199,6 +199,11 @@ A tab whose folder is in a git repository shows its branch under its title, in
 small, as its card does, terminal tabs included. Ruche reads it again every two
 seconds, so a checkout or a `cd` in the tab shows on its own.
 
+When the last commit of that branch is neither yours (git's `user.email` there)
+nor Claude's, its author's picture follows the branch: from GitHub, through
+`gh`, when the repository is there, and kept in `pictures/` in the state
+directory; their initials otherwise. Ruche looks at the author once a minute.
+
 ## Claude status
 
 Each tab where Claude is shows it: Claude Code's animated star while it works,
