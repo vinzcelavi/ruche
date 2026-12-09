@@ -1309,7 +1309,7 @@ fn the_last_prompts_come_from_the_claude_that_runs_in_the_tab() {
     }
     std::fs::write(claude_dir.join("history.jsonl"), history).unwrap();
     let expected = |conversation: &str| -> Vec<String> {
-        (4..12)
+        (0..12)
             .map(|index| format!("{conversation} prompt {index}"))
             .collect()
     };

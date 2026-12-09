@@ -1,12 +1,12 @@
-//! The popup over the word `history` of Claude Code's status line: the last
+//! The popup over the word `history` of Claude Code's status line: the
 //! prompts of the conversation, each a click away from the clipboard.
 
 use std::time::Duration;
 
 use gpui::{
-    ClipboardItem, Context, Corner, Deferred, DispatchPhase, Font, LineFragment, MouseExitEvent,
-    Pixels, Point, ScrollHandle, SharedString, Task, Window, anchored, canvas, deferred, div,
-    point, prelude::*, px,
+    Bounds, ClipboardItem, Context, Corner, Deferred, DispatchPhase, Font, LineFragment,
+    MouseExitEvent, Pixels, Point, Rgba, ScrollHandle, SharedString, Task, Window, anchored,
+    canvas, deferred, div, fill, point, prelude::*, px, size,
 };
 
 use super::terminal_view::{LINE_HEIGHT, TerminalView};
@@ -17,13 +17,15 @@ use crate::theme::Theme;
 const WORD: &str = "history";
 
 /// The popup, inside its border, and what is left at the sides of a prompt.
+/// Past its height, the prompts scroll.
 const POPUP_WIDTH: f32 = 440.0;
+pub(super) const POPUP_MAX_HEIGHT: f32 = 480.0;
 const PANEL_PADDING: f32 = 4.0;
 const ROW_PADDING: f32 = 8.0;
 
 /// Between the word and the popup, and between the popup and the window's
 /// edges.
-const GAP: f32 = 4.0;
+pub(super) const GAP: f32 = 4.0;
 const WINDOW_MARGIN: f32 = 8.0;
 
 /// How long the popup waits for the pointer, on its way from the word. A tab's
@@ -32,6 +34,11 @@ pub(super) const CLOSE_DELAY: Duration = Duration::from_millis(250);
 
 /// How long a prompt says that it was copied.
 pub(super) const COPIED_DURATION: Duration = Duration::from_millis(1500);
+
+/// The scrollbar's thumb, inside the popup's padding: clear of the text.
+const THUMB_WIDTH: f32 = 4.0;
+const THUMB_INSET: f32 = 3.0;
+const THUMB_MIN_HEIGHT: f32 = 24.0;
 
 /// More than two lines hold, whatever the font.
 const PREVIEW_LENGTH: usize = 300;
@@ -101,6 +108,25 @@ fn two_lines(
         first.trim_end().to_string().into(),
         wrapper.truncate_line(rest, width, "…", &mut Vec::new()),
     ]
+}
+
+/// Where the scrollbar's thumb goes along the right edge of `panel`, scrolled
+/// `offset` down out of `max_offset`. `None` when nothing is hidden.
+fn thumb(panel: Bounds<Pixels>, offset: Pixels, max_offset: Pixels) -> Option<Bounds<Pixels>> {
+    if max_offset <= px(0.0) {
+        return None;
+    }
+    let track = panel.size.height - px(2.0 * THUMB_INSET);
+    let shown = panel.size.height / (panel.size.height + max_offset);
+    let height = (track * shown).max(px(THUMB_MIN_HEIGHT)).min(track);
+    let progress = (offset / max_offset).clamp(0.0, 1.0);
+    Some(Bounds::new(
+        point(
+            panel.right() - px(THUMB_INSET + THUMB_WIDTH),
+            panel.top() + px(THUMB_INSET) + (track - height) * progress,
+        ),
+        size(px(THUMB_WIDTH), height),
+    ))
 }
 
 /// The popup while it is open.
@@ -317,7 +343,11 @@ impl PromptPopup {
             .flex()
             .flex_col()
             .w(width)
-            .max_h((origin.y - px(GAP + WINDOW_MARGIN)).max(px(0.0)))
+            .max_h(
+                (origin.y - px(GAP + WINDOW_MARGIN))
+                    .min(px(POPUP_MAX_HEIGHT))
+                    .max(px(0.0)),
+            )
             .overflow_y_scroll()
             .track_scroll(&open.scroll)
             .p(px(PANEL_PADDING))
@@ -331,6 +361,22 @@ impl PromptPopup {
             .text_size(font_size)
             .line_height((font_size * LINE_HEIGHT).round())
             .children(rows);
+        // Drawn over the panel once it is laid out, so that it follows the
+        // scrolling; it takes no clicks.
+        let scroll = open.scroll.clone();
+        let thumb_color = Rgba {
+            a: theme.text_muted.a * 0.4,
+            ..theme.text_muted
+        };
+        let scrollbar = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                let offset = -scroll.offset().y;
+                if let Some(thumb) = thumb(bounds, offset, scroll.max_offset().height) {
+                    window.paint_quad(fill(thumb, thumb_color).corner_radii(px(THUMB_WIDTH / 2.0)));
+                }
+            },
+        );
         // Leaving the window is leaving the popup, or the word.
         let view = cx.entity();
         let window_exit = canvas(
@@ -356,7 +402,12 @@ impl PromptPopup {
                 view.prompt_popup.set_has_pointer(*hovered, cx);
             }))
             .child(window_exit.absolute().size_0())
-            .child(panel);
+            .child(
+                div()
+                    .relative()
+                    .child(panel)
+                    .child(scrollbar.absolute().inset_0()),
+            );
         Some(
             deferred(
                 anchored()
@@ -409,6 +460,22 @@ mod tests {
         assert_eq!(at(&["───", "history"], 1, 2), None);
         assert_eq!(at(&["history"], 0, 2), None);
         assert_eq!(at(&rows, 40, 2), None);
+    }
+
+    #[test]
+    fn the_thumb_shows_what_part_is_in_view() {
+        let panel = Bounds::new(point(px(100.0), px(50.0)), size(px(440.0), px(206.0)));
+        // All in view: no thumb.
+        assert_eq!(thumb(panel, px(0.0), px(0.0)), None);
+        // Half of it in view, at the top, then at the bottom.
+        let top = thumb(panel, px(0.0), px(206.0)).unwrap();
+        assert_eq!(top.origin, point(px(533.0), px(53.0)));
+        assert_eq!(top.size, size(px(4.0), px(100.0)));
+        let bottom = thumb(panel, px(206.0), px(206.0)).unwrap();
+        assert_eq!(bottom.bottom(), px(253.0));
+        // Long lists keep a thumb big enough to see.
+        let long = thumb(panel, px(1000.0), px(100_000.0)).unwrap();
+        assert_eq!(long.size.height, px(THUMB_MIN_HEIGHT));
     }
 
     #[test]

@@ -1289,7 +1289,7 @@ impl Grid {
 mod tests {
     use gpui::TestAppContext;
 
-    use super::super::prompt_history::CLOSE_DELAY;
+    use super::super::prompt_history::{CLOSE_DELAY, GAP, POPUP_MAX_HEIGHT};
     use super::*;
     use crate::protocol::{Cell, Color, flags};
 
@@ -2159,6 +2159,33 @@ mod tests {
         view.update(cx, |view, _| view.set_runs_claude(false));
         hover(cell_center(&view, 18, 13, cx), cx);
         assert!(!is_open(cx));
+    }
+
+    #[gpui::test]
+    fn a_long_history_scrolls_in_a_popup_of_bounded_height(cx: &mut TestAppContext) {
+        let (view, _, cx) = focused_view(cx);
+        view.update(cx, |view, cx| {
+            view.set_runs_claude(true);
+            view.apply(claude_screen(40), cx);
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear());
+        };
+        draw(cx);
+        cx.simulate_mouse_move(cell_center(&view, 38, 13, cx), None, Modifiers::none());
+        draw(cx);
+        let prompts: Vec<String> = (0..40).map(|index| format!("prompt {index}")).collect();
+        view.update(cx, |view, cx| {
+            view.prompt_popup.set_prompts(Ok(prompts), cx)
+        });
+        draw(cx);
+        draw(cx);
+        let popup = cx.debug_bounds("prompt-history").unwrap();
+        assert!(popup.size.height <= px(POPUP_MAX_HEIGHT + GAP));
+        // Open on the latest, the first ones further up.
+        let last = cx.debug_bounds("prompt-39").unwrap();
+        assert!(last.bottom() <= popup.bottom() && last.top() > popup.top());
+        assert!(cx.debug_bounds("prompt-0").unwrap().bottom() < popup.top());
     }
 
     #[gpui::test]

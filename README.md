@@ -74,9 +74,10 @@ share. Drop files
 from the Finder to paste their paths (Claude Code turns an image's path into
 the image). In a Claude tab, hover an `[Image #N]` to see the picture, when it
 was pasted or dropped in Ruche; hover the word `history` in Claude Code's status
-line (see `docs/STATUS-LINE-HISTORY.md`) to see the last 8 prompts of the
-conversation, and click one to copy it; `cmd`-click a link, such as the pull
-request below that line, to open it (Claude Code does, in fullscreen mode). In the
+line (see `docs/STATUS-LINE-HISTORY.md`) to see all the prompts of the
+conversation, the latest at the bottom, and click one to copy it; `cmd`-click
+a link, such as the pull request below that line, to open it (Claude Code does,
+in fullscreen mode). In the
 sidebar: click a tab to show it, double click to rename it, drag to reorder,
 `+` for a new Claude tab (a plain shell with `alt` held), the cross that appears
 on a hovered tab to close it,

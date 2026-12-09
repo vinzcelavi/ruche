@@ -1,4 +1,4 @@
-//! The last prompts of a Claude conversation, from `history.jsonl` in Claude
+//! The prompts of a Claude conversation, from `history.jsonl` in Claude
 //! Code's configuration directory: one JSON object per prompt, every
 //! conversation together, the latest at the end.
 
@@ -8,8 +8,9 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-/// How many prompts are worth showing.
-pub const PROMPT_COUNT: usize = 8;
+/// The popup shows the whole conversation; this only bounds one answer, far
+/// above what a conversation holds.
+pub const PROMPT_COUNT: usize = 1000;
 
 /// The file is read from its end by pieces of this size.
 const CHUNK: u64 = 64 * 1024;
