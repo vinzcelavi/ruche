@@ -106,6 +106,8 @@ pub struct Sidebar {
     pub width: f32,
     /// Whether it is a card detached from the window's edges.
     pub floating: bool,
+    /// Whether its tabs keep to one line, without their branch.
+    pub compact: bool,
     /// How a tab whose Claude waits calls for the user.
     pub waiting_animation: WaitingAnimation,
 }
@@ -431,6 +433,7 @@ mod tests {
         assert_eq!(settings.new_tab.cwd, "/Users/someone/code");
         assert_eq!(settings.sidebar.width, 220.0);
         assert!(settings.sidebar.floating);
+        assert!(!settings.sidebar.compact);
         assert_eq!(settings.sidebar.waiting_animation, WaitingAnimation::Glow);
         // The theme's business.
         assert_eq!(settings.window.opacity, None);

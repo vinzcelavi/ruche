@@ -1276,6 +1276,8 @@ impl Workspace {
         let warning = self.theme.warning;
         let git = self.git.get(&id).cloned();
         let author = git.as_ref().and_then(|git| git.author.clone());
+        // Compact, the branch stays out; the author's badge costs no room.
+        let git = git.filter(|_| !self.settings.sidebar.compact);
         let ui_font_size = self.settings.ui_font_size;
         let row =
             self.tab_row(id, state, indent, cx)
@@ -1931,6 +1933,14 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(height(cx), px(tall_tab_height(ui_font_size)));
+
+        // Compact, each tab keeps to one line.
+        workspace.update(cx, |workspace, cx| {
+            workspace.settings.sidebar.compact = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(height(cx), px(tab_height(ui_font_size)));
         daemon.shutdown();
     }
 

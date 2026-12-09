@@ -49,6 +49,9 @@
     // true: a card detached from the window's edges. false: a panel that
     // fills the window's left side.
     "floating": true,
+    // true: each tab on one line. false: the branch of a tab in a git
+    // repository shows under its title.
+    "compact": false,
     // How a tab whose Claude waits for you calls for you. "glow": its
     // background breathes in yellow, its title turns yellow and Claude's mark
     // wiggles. "shake": the whole row shakes sideways. "shake_tint": it shakes

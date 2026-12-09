@@ -27,10 +27,11 @@ const PANEL_MARGIN: f32 = 8.0;
 const LIST_HEIGHT: f32 = 400.0;
 const PANEL_CHROME: f32 = 120.0 + OPTIONS_HEIGHT;
 
-/// The options under the themes: a row each, with some room around.
+/// The options under the themes: a row each (floating, compact, opacity,
+/// blur), with some room around.
 const OPTION_ROW_HEIGHT: f32 = 32.0;
 const OPTIONS_PADDING: f32 = 6.0;
-const OPTIONS_HEIGHT: f32 = 3.0 * OPTION_ROW_HEIGHT + 2.0 * OPTIONS_PADDING;
+const OPTIONS_HEIGHT: f32 = 4.0 * OPTION_ROW_HEIGHT + 2.0 * OPTIONS_PADDING;
 
 /// A switch, and the knob that slides in it.
 const SWITCH_WIDTH: f32 = 34.0;
@@ -261,6 +262,12 @@ impl Workspace {
                 "Floating sidebar",
                 ("sidebar", "floating"),
                 self.settings.sidebar.floating,
+                cx,
+            ))
+            .child(self.switch_row(
+                "Compact sidebar",
+                ("sidebar", "compact"),
+                self.settings.sidebar.compact,
                 cx,
             ))
             .child(

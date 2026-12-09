@@ -169,6 +169,7 @@ the draft without `cmd-enter` leaves the file as it was too.
 | `new_tab.accounts` | `[]` | Other accounts of Claude Code: `{ "name": "work", "command": "claude-work", "folders": ["~/work"] }`. The command is run by your shell, so a function or an alias will do. `cmd-shift-t` opens the first one, in the first of its `folders` (`new_tab.cwd` without any); the `+` of a project in one of them opens it too. A tab keeps its account when it is restored |
 | `sidebar.width` | `220` | In pixels. Also set by dragging the sidebar's right edge |
 | `sidebar.floating` | `true` | The sidebar is a rounded card detached from the window's edges. `false`: a panel that fills the window's left side |
+| `sidebar.compact` | `false` | Each tab on one line, without its branch. Also a switch in the settings panel |
 | `sidebar.waiting_animation` | `"glow"` | How a tab whose Claude waits for you calls for you. `"glow"`: its background breathes in yellow, its title turns yellow and Claude's mark wiggles. `"shake"`: the whole row shakes sideways. `"shake_tint"`: it shakes over a light yellow background |
 
 The gear at the bottom of the sidebar (`cmd-,`) opens a panel to pick the theme:
