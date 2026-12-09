@@ -252,9 +252,12 @@ you come to the tab or start something else in it. The daemon looks once a
 second, so a command that short may go unseen.
 
 A terminal tab where you start `claude` by hand shows Claude's mark instead, and
-its spinner while it works, as long as Claude runs there; it learns that from
+its spinner while it works, as long as Claude runs there. It learns that from
 the title Claude sets, as it has none of Ruche's hooks, so it never turns yellow
-when Claude waits for you.
+when Claude waits for you. Under a name you gave the tab, which hides that
+title, Claude is told by its program, `claude` or a binary of its native
+installer named after its version (`2.1.337`): the mark shows, but not the
+spinner.
 
 The daemon tells the app what the shells run, and only a daemon of this build or
 later can: after an update, both take effect once the daemon restarts (**Ruche →

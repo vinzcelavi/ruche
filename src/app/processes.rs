@@ -38,6 +38,15 @@ pub(super) fn shimmer_strips(progress: f32, strips: usize) -> impl Iterator<Item
     })
 }
 
+/// Whether a process is Claude Code: `claude`, or a binary of its native
+/// installer, named after its version, such as `2.1.337`.
+pub(super) fn is_claude(process: &str) -> bool {
+    let mut parts = process.split('.');
+    process == "claude"
+        || process.contains('.')
+            && parts.all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// What runs in the tabs, and which tabs finished something the user has not
 /// looked at since.
 #[derive(Default)]
@@ -79,6 +88,11 @@ impl Processes {
     /// The shell of the tab runs something.
     pub(super) fn runs(&self, id: SessionId) -> bool {
         self.running.contains_key(&id)
+    }
+
+    /// The name of what the shell of the tab runs.
+    pub(super) fn running(&self, id: SessionId) -> Option<&str> {
+        self.running.get(&id).map(String::as_str)
     }
 
     /// What the shell of the tab ran is over, and the user has not been

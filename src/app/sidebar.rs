@@ -224,10 +224,11 @@ pub(super) fn display_title(session: &SessionInfo) -> &str {
 
 /// Whether Claude is in a tab. It leaves a plain shell behind when it ends;
 /// only its hooks, or the title it sets, tell that it is there. In a terminal
-/// tab, where Claude may be started by hand, only its glyphs count, and only
-/// while the shell `runs` something: a title the shell never resets outlives
-/// Claude.
-fn has_claude(session: &SessionInfo, runs: bool) -> bool {
+/// tab, where Claude may be started by hand, it is there while the shell's
+/// `process` is Claude Code's, or anything under a title with its glyphs:
+/// the name the user gave the tab hides the title, and a title the shell
+/// never resets outlives Claude.
+fn has_claude(session: &SessionInfo, process: Option<&str>) -> bool {
     let titled = |prefixes: &[&str]| {
         prefixes
             .iter()
@@ -236,7 +237,9 @@ fn has_claude(session: &SessionInfo, runs: bool) -> bool {
     session.exited.is_none()
         && match session.kind {
             SessionKind::Claude => session.claude_state.is_some() || titled(&CLAUDE_TITLE_PREFIXES),
-            _ => runs && titled(&CLAUDE_TITLE_GLYPHS),
+            _ => process.is_some_and(|process| {
+                super::processes::is_claude(process) || titled(&CLAUDE_TITLE_GLYPHS)
+            }),
         }
 }
 
@@ -1262,7 +1265,7 @@ impl Workspace {
         };
         let renaming = matches!(&self.renaming, Some((renamed, _)) if *renamed == id);
         let drop_line = self.drop_line_at(DropTarget::Tab(index), cx);
-        let claude = has_claude(session, self.processes.runs(id));
+        let claude = has_claude(session, self.processes.running(id));
         let card = self.render_tab_card(
             session,
             self.sidebar_width() - LIST_PADDING_X - indent + CARD_GAP,
@@ -2650,7 +2653,7 @@ mod tests {
 
     #[test]
     fn a_shell_left_by_claude_is_not_shown_as_claude() {
-        let claude = |title: &str| has_claude(&info(SessionKind::Claude, title), true);
+        let claude = |title: &str| has_claude(&info(SessionKind::Claude, title), Some("make"));
         assert!(claude("✳ Claude Code"));
         assert!(claude("◐ Fix it"));
         assert!(!claude("me@mac:~/code/ruche"));
@@ -2661,22 +2664,23 @@ mod tests {
                 claude_state: Some(ClaudeState::Done),
                 ..info(SessionKind::Claude, "My tab")
             },
-            false
+            None
         ));
         assert!(!has_claude(
             &SessionInfo {
                 exited: Some(None),
                 ..info(SessionKind::Claude, "✳ Claude Code")
             },
-            true
+            Some("2.1.337")
         ));
     }
 
     #[test]
     fn a_claude_started_by_hand_in_a_terminal_tab_is_shown_as_claude() {
         let terminal = |title: &str| info(SessionKind::Shell, title);
-        assert!(has_claude(&terminal("✳ Fix it"), true));
-        assert!(has_claude(&terminal("◐ Fix it"), true));
+        let runs = Some("make");
+        assert!(has_claude(&terminal("✳ Fix it"), runs));
+        assert!(has_claude(&terminal("◐ Fix it"), runs));
         assert_eq!(
             claude_state(&terminal("◐ Fix it"), true),
             Some(ClaudeState::Working)
@@ -2684,11 +2688,35 @@ mod tests {
         assert_eq!(claude_state(&terminal("✳ Fix it"), true), None);
         // Claude is gone: the shell is back at its prompt, under the title
         // Claude left.
-        assert!(!has_claude(&terminal("✳ Fix it"), false));
+        assert!(!has_claude(&terminal("✳ Fix it"), None));
         // What a shell may well put there itself.
-        assert!(!has_claude(&terminal("> prompt"), true));
-        assert!(!has_claude(&terminal("* notes"), true));
-        assert!(!has_claude(&terminal("cargo build"), true));
+        assert!(!has_claude(&terminal("> prompt"), runs));
+        assert!(!has_claude(&terminal("* notes"), runs));
+        assert!(!has_claude(&terminal("cargo build"), runs));
+        // Under the name the user gave the tab, Claude is told by its process.
+        assert!(has_claude(&terminal("Explos"), Some("2.1.337")));
+        assert!(has_claude(&terminal("Explos"), Some("claude")));
+        assert!(!has_claude(&terminal("Explos"), Some("vim")));
+    }
+
+    #[test]
+    fn claude_code_is_told_by_its_process_name() {
+        use super::super::processes::is_claude;
+        assert!(is_claude("claude"));
+        assert!(is_claude("2.1.337"));
+        assert!(is_claude("2.2"));
+        for other in [
+            "node",
+            "zsh",
+            "2",
+            "2.",
+            ".1",
+            "v2.1.0",
+            "2.1.0-beta",
+            "python3.12",
+        ] {
+            assert!(!is_claude(other), "{other}");
+        }
     }
 
     #[test]
