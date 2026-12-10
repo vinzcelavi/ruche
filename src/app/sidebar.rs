@@ -395,9 +395,10 @@ const PENCIL_SIZE: f32 = 12.0;
 const FLASH_DARK: f32 = 0.85;
 const FLASH_LIGHT: f32 = 0.45;
 
-/// A terminal's icon, in that room too: `>_` in pixels as big as a
-/// sphere's, row by row from the top, `#` lit.
-const PROMPT: [&str; 5] = ["#.....", ".#....", "..#...", ".#....", "#..###"];
+/// A terminal's icon, in that room too: `>_` in pixels on the grid of a
+/// sphere, 5 by 5, so that it is no bigger and its pixels line up with those
+/// of the spheres above and below. Row by row from the top, `#` lit.
+const PROMPT: [&str; 5] = ["#....", ".#...", "..#..", ".#...", "#.###"];
 
 /// `color` as a sphere's pixels take it, `white` of the way to white, its
 /// alpha left out.
@@ -2191,6 +2192,14 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(height(cx), px(tab_height(ui_font_size)));
         daemon.shutdown();
+    }
+
+    #[test]
+    fn a_terminals_prompt_takes_the_room_of_a_sphere() {
+        // As wide and tall: centered in the same room, its pixels fall on
+        // the columns and rows of the spheres above and below.
+        assert_eq!(prompt_size(), (SPHERE_SIZE, SPHERE_SIZE));
+        assert!(PROMPT.iter().all(|row| row.len() == PROMPT.len()));
     }
 
     #[test]
