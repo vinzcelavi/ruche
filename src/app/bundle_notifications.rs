@@ -3,7 +3,7 @@
 //! brings its tab back.
 //!
 //! The system asks the user for permission the first time a notification is
-//! posted, not at launch.
+//! posted or the Dock shows a badge, not at launch.
 
 use std::sync::Mutex;
 
@@ -105,6 +105,20 @@ pub fn clicks() -> UnboundedReceiver<SessionId> {
     receiver
 }
 
+/// What Ruche asks permission for: alerts with a sound, and the badge on its
+/// icon in the Dock, which macOS hides without it.
+fn permissions() -> UNAuthorizationOptions {
+    UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge
+}
+
+/// Asks for the permission without posting anything, for the Dock's badge.
+/// The system asks the user only the first time.
+pub fn ask_permission() {
+    let ignore = RcBlock::new(|_: Bool, _: *mut NSError| {});
+    UNUserNotificationCenter::currentNotificationCenter()
+        .requestAuthorizationWithOptions_completionHandler(permissions(), &ignore);
+}
+
 /// Posts a notification. The first call makes the system ask the user for
 /// permission; a refusal makes this a no-op.
 pub fn post(notification: Notification) {
@@ -128,10 +142,7 @@ pub fn post(notification: Notification) {
         UNUserNotificationCenter::currentNotificationCenter()
             .addNotificationRequest_withCompletionHandler(&request, None);
     });
-    center.requestAuthorizationWithOptions_completionHandler(
-        UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
-        &on_answer,
-    );
+    center.requestAuthorizationWithOptions_completionHandler(permissions(), &on_answer);
 }
 
 #[cfg(test)]
