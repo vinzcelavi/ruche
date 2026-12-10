@@ -21,6 +21,36 @@ pub fn current(folder: &Path) -> Option<String> {
     }
 }
 
+/// A worktree of a repository, other than the one it was cloned into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    pub name: String,
+    /// Its own top folder, and that of the repository it belongs to.
+    pub root: PathBuf,
+    pub repository: PathBuf,
+}
+
+/// The worktree `folder` is in, when it is one added to a repository, as
+/// Claude Code adds them under `.claude/worktrees`: its `.git` is a file that
+/// names `<repository>/.git/worktrees/<name>`. A submodule's names
+/// `.git/modules` instead.
+pub fn worktree(folder: &Path) -> Option<Worktree> {
+    let root = folder
+        .ancestors()
+        .find(|ancestor| ancestor.join(".git").exists())?;
+    let content = std::fs::read_to_string(root.join(".git")).ok()?;
+    let git_dir = root.join(content.trim().strip_prefix("gitdir: ")?);
+    let worktrees = git_dir.parent()?;
+    if worktrees.file_name()? != "worktrees" {
+        return None;
+    }
+    Some(Worktree {
+        name: git_dir.file_name()?.to_string_lossy().into_owned(),
+        root: root.to_path_buf(),
+        repository: worktrees.parent()?.parent()?.to_path_buf(),
+    })
+}
+
 /// Where a repository keeps its files: `.git` itself, or, in a worktree or a
 /// submodule, the folder that file names.
 fn git_dir(dot_git: &Path) -> Option<PathBuf> {
@@ -55,16 +85,23 @@ mod tests {
             "feat/new-thing"
         );
 
-        let worktree = root.join("repo/.git/worktrees/fix");
+        let worktree_dir = root.join("repo/.git/worktrees/fix");
         write("repo/.git/worktrees/fix/HEAD", "ref: refs/heads/fix\n");
-        write("fix/.git", &format!("gitdir: {}\n", worktree.display()));
+        write("fix/.git", &format!("gitdir: {}\n", worktree_dir.display()));
         assert_eq!(current(&root.join("fix")).unwrap(), "fix");
+        write("fix/src/file", "");
+        let found = worktree(&root.join("fix/src")).unwrap();
+        assert_eq!(found.name, "fix");
+        assert_eq!(found.root, root.join("fix"));
+        assert_eq!(found.repository, root.join("repo"));
+        assert_eq!(worktree(&root.join("repo/src/deep")), None);
         write("repo/sub/.git", "gitdir: ../.git/modules/sub\n");
         write(
             "repo/.git/modules/sub/HEAD",
             "90a7928c1f6e0000000000000000000000000000\n",
         );
         assert_eq!(current(&root.join("repo/sub")).unwrap(), "90a7928");
+        assert_eq!(worktree(&root.join("repo/sub")), None);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(current(Path::new("/nowhere/at/all")), None);
     }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, ClipboardItem, Context, Deferred, FontWeight, Rgba, SharedString,
-    Stateful, Task, anchored, deferred, div, ease_in_out, font, prelude::*, px, relative, svg,
+    Stateful, Task, anchored, deferred, div, ease_in_out, font, prelude::*, px, relative, rgb, svg,
 };
 
 use super::assets;
@@ -21,6 +21,10 @@ use crate::protocol::{ClaudeState, Color, SessionId, SessionInfo, SessionKind};
 use crate::status_line::{self, StatusLine};
 
 const CARD_WIDTH: f32 = 300.0;
+
+/// Claude's darker orange, for the worktree a tab is in: Claude Code makes
+/// them.
+const WORKTREE_COLOR: u32 = 0xc15f3c;
 const CARD_PADDING: f32 = 12.0;
 const CARD_BORDER: f32 = 1.0;
 
@@ -69,6 +73,7 @@ const CONTEXT_ERROR: u8 = 85;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct TabDetails {
     branch: Option<String>,
+    worktree: Option<git_branch::Worktree>,
     /// As last seen: Claude hides it behind its dialogs.
     status: Option<StatusLine>,
 }
@@ -256,6 +261,7 @@ impl Workspace {
                 .flatten();
             TabDetails {
                 branch: git_branch::current(Path::new(&cwd)),
+                worktree: git_branch::worktree(Path::new(&cwd)),
                 status: screen
                     .and_then(|screen| status_line::read(&screen.lines, screen.cols as usize)),
             }
@@ -387,6 +393,12 @@ impl Workspace {
                     .child(folder(path))
                     .child(self.copy_button(Copied::Folder, session.cwd.clone(), cx)),
             )
+            .children(
+                details
+                    .worktree
+                    .as_ref()
+                    .map(|worktree| self.worktree_line(worktree, &home, detail(), room)),
+            )
             .children(branch)
             .children(exited.map(|exited| detail().child(SharedString::from(exited))))
             .children(chips);
@@ -396,6 +408,40 @@ impl Workspace {
                 .child(card),
         )
         .with_priority(1)
+    }
+
+    /// The worktree a tab is in, in Claude's darker orange: its name, then,
+    /// fainter, where it sits: in its repository, as Claude Code puts them,
+    /// or elsewhere.
+    fn worktree_line(
+        &self,
+        worktree: &git_branch::Worktree,
+        home: &str,
+        line: gpui::Div,
+        room: f32,
+    ) -> gpui::Div {
+        let orange = rgb(WORKTREE_COLOR);
+        let holder = worktree.root.parent().unwrap_or(&worktree.root);
+        let place = match holder.strip_prefix(&worktree.repository) {
+            Ok(inside) if !inside.as_os_str().is_empty() => inside.display().to_string(),
+            _ => short_path(&holder.display().to_string(), home),
+        };
+        line.flex_wrap()
+            .max_w(px(room))
+            .text_color(orange)
+            .child(
+                svg()
+                    .flex_none()
+                    .path(assets::FOLDER)
+                    .size(px(BRANCH_ICON_SIZE))
+                    .text_color(orange),
+            )
+            .child(SharedString::from(worktree.name.clone()))
+            .child(
+                div()
+                    .text_color(Rgba { a: 0.7, ..orange })
+                    .child(SharedString::from(place)),
+            )
     }
 
     /// A branch, always on one line. One too long for the `room` there is loses

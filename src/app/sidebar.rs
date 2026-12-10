@@ -1287,9 +1287,13 @@ impl Workspace {
         let shakes = waiting.is_some() && !glows;
         let warning = self.theme.warning;
         let git = self.git.get(&id).cloned();
-        let author = git.as_ref().and_then(|git| git.author.clone());
-        // Compact, the branch stays out; the author's badge costs no room.
-        let git = git.filter(|_| !self.settings.sidebar.compact);
+        // Compact, the branch and the author's badge stay out.
+        let compact = self.settings.sidebar.compact;
+        let author = git
+            .as_ref()
+            .and_then(|git| git.author.clone())
+            .filter(|_| !compact);
+        let git = git.filter(|_| !compact);
         let ui_font_size = self.settings.ui_font_size;
         let row =
             self.tab_row(id, state, indent, cx)
