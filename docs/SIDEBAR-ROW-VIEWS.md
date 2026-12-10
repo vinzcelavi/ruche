@@ -15,11 +15,19 @@ Claude at work and about twenty tabs (`top -l 11 -s 2`, then `sample <pid> 5`):
 | Animations at each frame of the screen, Dock icon redrawn from its file | ~74 % | ~1 % | 462 | ~530 |
 | Dock icon from a kept bitmap (`22a3cfd`), animations at 20 fps (`944d788`) | ~28 % | 24 % | 462 | 530 |
 | Terminals as cached views (`9d30370`) | ~26 % | 47 % | 168 | 518 |
-| Animations at 10 fps (`0e88c6f`) | not measured | | | |
+| Animations at 10 fps (`0e88c6f`) | ~26 % (18 to 38) | 48 % | 302 | 436 |
+
+Halving the animations' rate changed nothing measurable: the window was still
+being drawn 45 % of the time. Most frames come from elsewhere: the terminal on
+screen (here a Claude at work, redrawing its spinner several times a second)
+notifies its view, GPUI marks every ancestor dirty, and the `Workspace`
+renders again and lays the whole sidebar out, at each update of that
+terminal. The terminal itself is drawn from the cache unless it changed.
 
 What is left is the layout and prepaint of the whole sidebar at every frame,
-for the few rows that move. The goal: a frame for an animation lays out and
-paints the rows that move, and reuses every other row as it was.
+whatever asked for the frame: a tick of the animations or an update of the
+terminal on screen. The goal: such a frame lays out and paints only the rows
+that changed, and reuses every other row as it was.
 
 ## Where things are
 
