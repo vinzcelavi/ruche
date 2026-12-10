@@ -1519,7 +1519,9 @@ fn the_layout_is_kept_across_clients_and_daemons() {
 
 #[test]
 fn a_claude_tab_shows_the_directory_its_hooks_report() {
-    let (daemon, config) = start("claude-cwd", "cat");
+    // In place of the shell: nothing in the foreground for the daemon to
+    // follow, only the hooks.
+    let (daemon, config) = start("claude-cwd", "exec cat");
     let mut connection = connect(&config);
     let id = create(&mut connection, SessionKind::Claude);
     let launch = config.state_dir.display().to_string();
@@ -1570,6 +1572,60 @@ fn a_claude_tab_shows_the_directory_its_hooks_report() {
         HookEvent::SessionEnd,
         Some("/tmp/elsewhere"),
     );
+    shown_cwd_is(&mut connection, &launch);
+    daemon.shutdown();
+}
+
+#[test]
+fn a_claude_tab_follows_claude_into_a_worktree() {
+    // The stand-in for Claude moves on its own once told, as Claude does into
+    // a worktree; its hooks keep telling where it started.
+    let (daemon, config) = start(
+        "claude-worktree",
+        "sh -c 'read line; cd /usr/share && exec cat'",
+    );
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+    let launch = config.state_dir.display().to_string();
+    let hook = |connection: &mut Connection, event: HookEvent| {
+        connection
+            .send(&ClientMessage::Hook {
+                id,
+                event,
+                claude_session_id: Some("abc".to_string()),
+                message: None,
+                cwd: Some(launch.clone()),
+                config_dir: None,
+            })
+            .unwrap();
+    };
+    let shown_cwd_is = |connection: &mut Connection, expected: &str| {
+        recv_until(connection, |message| match message {
+            ServerMessage::Sessions(sessions) if sessions[0].cwd == expected => Some(()),
+            _ => None,
+        })
+    };
+
+    hook(&mut connection, HookEvent::SessionStart);
+    shown_cwd_is(&mut connection, &launch);
+    connection
+        .send(&ClientMessage::Input {
+            id,
+            bytes: b"go\n".to_vec(),
+        })
+        .unwrap();
+    shown_cwd_is(&mut connection, "/usr/share");
+    // The hooks telling the start again do not take the tab back.
+    hook(&mut connection, HookEvent::Stop);
+    recv_until(&mut connection, |message| match message {
+        ServerMessage::Sessions(sessions) => {
+            assert_eq!(sessions[0].cwd, "/usr/share");
+            Some(())
+        }
+        _ => None,
+    });
+    // Claude is gone: back to the shell's directory.
+    hook(&mut connection, HookEvent::SessionEnd);
     shown_cwd_is(&mut connection, &launch);
     daemon.shutdown();
 }

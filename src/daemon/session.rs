@@ -110,10 +110,16 @@ pub struct State {
     /// Claude Code's configuration directory, while a Claude with Ruche's
     /// hooks runs in the tab.
     pub claude_config_dir: Option<PathBuf>,
-    /// Claude's working directory, as its hooks last reported it. It follows
-    /// Claude's `cd`s, which its process and the shell do not; shown in the
+    /// Claude's working directory, as last known: from its hooks, which
+    /// follow Claude's `cd`s, or from its process, which follows Claude into a
+    /// worktree when its hooks do not tell; whichever moved last. Shown in the
     /// tab, while `cwd` stays the directory to resume the conversation from.
     pub claude_cwd: Option<PathBuf>,
+    /// The directory Claude's hooks last reported: told again, it is no news.
+    hook_cwd: Option<PathBuf>,
+    /// The directory of the terminal's foreground process, Claude, at the last
+    /// look.
+    foreground_cwd: Option<PathBuf>,
     /// What Claude is doing here, as told by its hooks.
     pub claude_state: Option<ClaudeState>,
     pub size: WindowSize,
@@ -142,6 +148,27 @@ impl State {
             text.push('\n');
         }
         text
+    }
+
+    /// A hook reported where Claude is. Returns whether the tab's directory
+    /// moved.
+    pub fn report_claude_cwd(&mut self, cwd: Option<PathBuf>) -> bool {
+        // Once Claude went into a worktree, its hooks keep telling where it
+        // started.
+        if cwd.is_none() || cwd == self.hook_cwd {
+            return false;
+        }
+        self.hook_cwd = cwd.clone();
+        let moved = self.claude_cwd != cwd;
+        self.claude_cwd = cwd;
+        moved
+    }
+
+    /// Claude is gone: the tab shows the shell's directory again.
+    pub fn forget_claude_cwd(&mut self) {
+        self.claude_cwd = None;
+        self.hook_cwd = None;
+        self.foreground_cwd = None;
     }
 }
 
@@ -219,6 +246,8 @@ impl Session {
                 account: None,
                 claude_config_dir: None,
                 claude_cwd: None,
+                hook_cwd: None,
+                foreground_cwd: None,
                 claude_state: None,
                 size,
                 exited: None,
@@ -258,20 +287,31 @@ impl Session {
         self.kind
     }
 
-    /// Asks the system for the shell's current working directory and
-    /// records it. Returns whether it changed.
+    /// Asks the system for the shell's current working directory and, while
+    /// a Claude with Ruche's hooks runs, for Claude's own: it goes into a
+    /// worktree without its hooks telling. Returns whether either changed.
     pub fn refresh_cwd(&self) -> bool {
+        let foreground = self.foreground_group();
         let mut state = self.state();
         if state.exited.is_some() {
             return false;
         }
-        match process_cwd(self.pid()) {
-            Some(cwd) if cwd != state.cwd => {
-                state.cwd = cwd;
-                true
-            }
-            _ => false,
+        let mut changed = false;
+        if let Some(cwd) = process_cwd(self.pid())
+            && cwd != state.cwd
+        {
+            state.cwd = cwd;
+            changed = true;
         }
+        if state.claude_cwd.is_some() {
+            let seen = foreground.and_then(|group| process_cwd(group as u32));
+            if seen.is_some() && seen != state.foreground_cwd {
+                state.foreground_cwd = seen.clone();
+                changed |= state.claude_cwd != seen;
+                state.claude_cwd = seen;
+            }
+        }
+        changed
     }
 
     pub fn state(&self) -> MutexGuard<'_, State> {
@@ -341,11 +381,7 @@ impl Session {
         if self.state().exited.is_some() {
             return None;
         }
-        // SAFETY: tcgetpgrp only reads from a descriptor we own.
-        let group = unsafe { libc::tcgetpgrp(self.writer.as_raw_fd()) };
-        if group <= 0 || group as u32 == self.pid() {
-            return None;
-        }
+        let group = self.foreground_group()?;
         let mut name = [0u8; 256];
         // SAFETY: proc_name writes at most `name.len()` bytes.
         let len = unsafe { libc::proc_name(group, name.as_mut_ptr().cast(), name.len() as u32) };
@@ -355,6 +391,14 @@ impl Session {
         } else {
             name
         })
+    }
+
+    /// The process group in the foreground of the terminal, when it is not
+    /// the session's own shell.
+    fn foreground_group(&self) -> Option<libc::pid_t> {
+        // SAFETY: tcgetpgrp only reads from a descriptor we own.
+        let group = unsafe { libc::tcgetpgrp(self.writer.as_raw_fd()) };
+        (group > 0 && group as u32 != self.pid()).then_some(group)
     }
 
     /// Hangs up the session's process group; whatever survives the grace
@@ -520,7 +564,7 @@ fn read_loop(shared: &Shared, listener: &Listener, mut reader: File, mut writer:
     let mut state = shared.state.lock().unwrap();
     state.exited = Some(status);
     state.claude_state = None;
-    state.claude_cwd = None;
+    state.forget_claude_cwd();
     state.generation += 1;
     drop(state);
     shared.changed.notify_all();
@@ -884,6 +928,55 @@ mod tests {
         assert_eq!(session.state().cwd, PathBuf::from("/usr/share"));
         // Nothing moved since.
         assert!(!session.refresh_cwd());
+    }
+
+    #[test]
+    fn claude_is_followed_into_a_worktree_its_hooks_do_not_tell() {
+        // An interactive shell: what it runs gets the terminal's foreground,
+        // as Claude does in its tab.
+        let options = SessionOptions {
+            program: "/bin/sh".to_string(),
+            args: vec!["-i".to_string()],
+            cwd: std::env::temp_dir(),
+            env: HashMap::new(),
+            cols: 80,
+            rows: 24,
+            scrollback_lines: 100,
+        };
+        let session = Session::spawn(1, SessionKind::Claude, options, |_| {}).unwrap();
+        session.write(b"echo ready\n").unwrap();
+        assert!(session.wait_until(TIMEOUT, |state| state.text().contains("\nready")));
+        let start = Some(std::env::temp_dir());
+        assert!(session.state().report_claude_cwd(start.clone()));
+
+        // The stand-in for Claude moves on its own, as into a worktree.
+        session
+            .write(b"sh -c 'cd /usr/share && exec sleep 600'\n")
+            .unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        while session.foreground_process().as_deref() != Some("sleep") {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(session.refresh_cwd());
+        let share = Some(PathBuf::from("/usr/share"));
+        assert_eq!(session.state().claude_cwd, share);
+        assert_ne!(Some(&session.state().cwd), share.as_ref());
+
+        // Its hooks telling the start again is no news; another directory is.
+        assert!(!session.state().report_claude_cwd(start));
+        assert_eq!(session.state().claude_cwd, share);
+        let elsewhere = Some(PathBuf::from("/tmp/elsewhere"));
+        assert!(session.state().report_claude_cwd(elsewhere.clone()));
+        session.refresh_cwd();
+        assert_eq!(session.state().claude_cwd, elsewhere);
+
+        // Without Claude's hooks, what the shell runs leaves the tab alone.
+        session.state().forget_claude_cwd();
+        session.refresh_cwd();
+        assert_eq!(session.state().claude_cwd, None);
+        session.close();
+        assert!(session.wait_until(TIMEOUT, |state| state.exited.is_some()));
     }
 
     #[test]

@@ -869,3 +869,32 @@ warnings`, `cargo test` (215 + 3 + 35 + 1 tests, all green).
 - Test `the_card_tells_the_worktree_claude_is_in`: a fake repository with a
   worktree under `.claude/worktrees/fix`, a hook that puts the tab there, the
   card open on it: worktree `fix`, branch `fix-it`, the line drawn.
+
+#### 2. The card shows the repository, not Claude's worktree — done
+
+- `src/daemon/session.rs`: while a Claude with Ruche's hooks runs
+  (`claude_cwd` set), the daemon's one-second tick also reads the working
+  directory of the terminal's foreground process group, which is Claude
+  (checked on the user's tabs: `claude`'s pgid is the terminal's `tpgid`, and
+  its cwd, per `lsof`, is the worktree). Whichever source moved last wins: a
+  new directory from the process, or a directory the hooks did not report
+  before. A hook repeating its last directory is no news, so the hooks' stale
+  "where Claude started" no longer takes the tab back out of the worktree.
+  Both are forgotten when Claude ends (`SessionEnd`, or the shell exits).
+- `src/daemon/server.rs`: the hook handler goes through
+  `State::report_claude_cwd` / `forget_claude_cwd`.
+- The first look at Claude's process counts as news: a Claude resumed by a
+  restarted daemon may already be back in its worktree when its first hook
+  comes. If the hooks do follow Claude's `cd`s (as `docs/BRIEF.md` had it,
+  never checked), a `cd` in the second before that first look would be lost:
+  the first look comes right after Claude's start.
+- Tests: `claude_is_followed_into_a_worktree_its_hooks_do_not_tell` (a real
+  PTY, `sh -i`, a stand-in that `cd`s on its own) and, through the socket,
+  `a_claude_tab_follows_claude_into_a_worktree`. The older
+  `a_claude_tab_shows_the_directory_its_hooks_report` now runs its fake
+  Claude with `exec cat`: nothing in the foreground, so only the hooks count
+  there, without a race with the tick.
+- README, "Branches": a Claude tab's folder follows Claude into its worktrees.
+- **Not live yet**: the running daemon (started 2026-12-09 19:19) has the old
+  code. It takes a restart of the daemon, which restarts every Claude tab;
+  not done, as asked.

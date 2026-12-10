@@ -203,7 +203,9 @@ A tab whose folder is in a git repository shows its branch under its title, in
 small and in a gray fainter than the title, terminal tabs included. A branch too
 long for the sidebar fades out; under the pointer, it slides to its end, as on
 the tab's card. Ruche reads it again every two seconds, so a
-checkout or a `cd` in the tab shows on its own.
+checkout or a `cd` in the tab shows on its own. In a Claude tab the folder is
+Claude's, followed into the worktrees it goes into, which its hooks do not
+tell: the daemon looks at Claude's process every second.
 
 The picture of whoever made the last commit of that branch, you included,
 sits as a badge at the bottom right of the tab's icon, unless it is Claude

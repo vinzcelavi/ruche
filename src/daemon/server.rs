@@ -555,13 +555,14 @@ impl Inner {
                     let next = ClaudeState::after(session_state.claude_state, event);
                     let state_change = (next != session_state.claude_state).then_some(next);
                     session_state.claude_state = next;
-                    // Once Claude is gone, the tab shows the shell's directory.
-                    let claude_cwd = match event {
-                        HookEvent::SessionEnd => None,
-                        _ => cwd.map(PathBuf::from).or(session_state.claude_cwd.take()),
+                    let cwd_changed = match event {
+                        HookEvent::SessionEnd => {
+                            let had = session_state.claude_cwd.is_some();
+                            session_state.forget_claude_cwd();
+                            had
+                        }
+                        _ => session_state.report_claude_cwd(cwd.map(PathBuf::from)),
                     };
-                    let cwd_changed = claude_cwd != session_state.claude_cwd;
-                    session_state.claude_cwd = claude_cwd;
                     (conversation_changed, state_change, cwd_changed)
                 };
                 let mut state = self.state.lock().unwrap();
