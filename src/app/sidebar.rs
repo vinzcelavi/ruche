@@ -777,8 +777,8 @@ impl Workspace {
                 workspace.move_tab(dragged.id, usize::MAX, cx);
             }))
             .children(rows)
-            // The last tab can come out from under the bottom bar.
-            .child(div().flex_none().h(px(BOTTOM_BAR_HEIGHT)));
+            // Scrolled to the end, the last tab rests above the bar's fade.
+            .child(div().flex_none().h(px(BOTTOM_FADE_HEIGHT)));
         // Always there, unlike a project's: alt changes its icon under the
         // pointer only, not each time the keyboard uses alt.
         let new_tab = self
@@ -2562,6 +2562,18 @@ mod tests {
         click(bar - point(px(0.0), px(BOTTOM_BAR_HEIGHT)), cx);
         cx.update(|window, cx| window.draw(cx).clear());
         assert_ne!(active(cx), first);
+        // Scrolled to the end, the last tab is clear of the fade.
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: tab_center(0),
+            delta: gpui::ScrollDelta::Lines(point(0.0, -100.0)),
+            ..gpui::ScrollWheelEvent::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let last = cx.debug_bounds("tab-7").expect("the last tab is drawn");
+        assert!(
+            last.bottom() <= sidebar.bottom() - px(BOTTOM_FADE_HEIGHT),
+            "{last:?} under the fade of {sidebar:?}"
+        );
         daemon.shutdown();
     }
 
