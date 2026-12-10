@@ -1872,7 +1872,8 @@ impl Workspace {
     }
 
     /// A tab's branch under its title: the branch icon, then its name in the
-    /// terminal's font and the accent color, fading out when it is too long.
+    /// terminal's font, both in a gray fainter than any title, the name fading
+    /// out when it is too long.
     fn branch_line(
         &self,
         id: SessionId,
@@ -1883,7 +1884,7 @@ impl Workspace {
         let size = self.settings.ui_font_size * BRANCH_SCALE;
         let family: SharedString = self.settings.buffer_font_family.clone().into();
         let room = self.title_room(id, indent) - BRANCH_ICON_SIZE - BRANCH_ICON_GAP;
-        let accent = self.theme.text_accent;
+        let gray = self.theme.text_faint();
         div()
             .flex()
             .items_center()
@@ -1893,13 +1894,13 @@ impl Workspace {
             .font_family(family.clone())
             .text_size(px(size))
             .line_height(px(size * LINE_HEIGHT))
-            .text_color(accent)
+            .text_color(gray)
             .child(
                 svg()
                     .flex_none()
                     .path(assets::GIT_BRANCH)
                     .size(px(BRANCH_ICON_SIZE))
-                    .text_color(accent),
+                    .text_color(gray),
             )
             .child(div().min_w_0().overflow_hidden().child(fading_text(
                 git.branch.into(),
