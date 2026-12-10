@@ -912,3 +912,30 @@ warnings`, `cargo test` (215 + 3 + 35 + 1 tests, all green).
 - README, "Branches": the card's two orange lines.
 - Not checked visually: the user's Ruche runs, and a second app would share
   its daemon.
+
+### End
+
+- End: 2026-12-10 21:20. 3 items done, none blocked, on `afk/2026-12-10-2113`
+  (`013f9d7`, `47bd609`, `5c479e1`). `cargo build`, `cargo clippy
+  --all-targets -- -D warnings` and `cargo test` green.
+
+### À valider
+
+- The worktree's icon is the folder already there. Alternative: a Phosphor
+  icon such as `tree-structure` or `git-fork`, to download into
+  `assets/icons/`.
+- The folder's copy button copies the tab's real folder (in the worktree),
+  not the project's path shown. Alternative: copy what is shown.
+- The worktree line lost "where it sits" (the faint `.claude/worktrees`).
+  A worktree outside its repository keeps its own path on the folder line,
+  orange too, and is told only by its name.
+- Claude's process wins over its hooks when it moved last, its first look
+  included (see item 2); if the hooks do follow `cd`s, nothing else changes.
+
+### Next steps
+
+- Merge `afk/2026-12-10-2113` into `main`, build, then restart the daemon
+  (it restarts every Claude tab) for item 2 to take effect.
+- Hover the tab "Worktree explo/creative-print-product-page": the card should
+  read `~/pictarine/mobile-mockups` and `creative-print-product-page` in
+  orange, and the worktree's branch.
