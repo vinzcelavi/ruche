@@ -6,8 +6,10 @@
 //! not show. Ruche draws it all itself: macOS shows an app's badge only once
 //! its notifications are allowed badges.
 
+use std::cell::RefCell;
+
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -34,6 +36,16 @@ const WORKING: u32 = 0xd97757;
 
 /// `NSImageScaleProportionallyUpOrDown`.
 const SCALE_TO_FIT: usize = 3;
+
+/// How many pixels the icon's bitmap has a point: a Retina screen's.
+const ICON_SCALE: f64 = 2.0;
+
+thread_local! {
+    /// Ruche's icon, drawn once into a bitmap, and the size it was drawn
+    /// for. Drawn from the app's own icon at each frame, it cost the main
+    /// thread more than all the rest of the tile.
+    static ICON: RefCell<Option<(NSSize, Retained<AnyObject>)>> = const { RefCell::new(None) };
+}
 
 /// A pixel of a Claude at work, from a neon orange to near white as it
 /// lights up.
@@ -119,6 +131,61 @@ pub(super) fn show(badge: DockBadge, time: f64) {
     }
 }
 
+/// Ruche's icon as a bitmap of `size`, drawn the first time and kept.
+///
+/// # Safety
+///
+/// On the main thread, as all AppKit drawing.
+unsafe fn icon(size: NSSize) -> Option<Retained<AnyObject>> {
+    if let Some(icon) = ICON.with_borrow(|icon| {
+        icon.as_ref()
+            .filter(|(drawn_for, _)| *drawn_for == size)
+            .map(|(_, icon)| icon.clone())
+    }) {
+        return Some(icon);
+    }
+    // SAFETY: AppKit class methods and drawing calls, into a bitmap of our
+    // own.
+    unsafe {
+        let app_icon: Option<Retained<AnyObject>> = msg_send![
+            class!(NSImage),
+            imageNamed: &*NSString::from_str("NSApplicationIcon")
+        ];
+        let app_icon = app_icon?;
+        let pixels = |points: f64| (points * ICON_SCALE).round() as isize;
+        let bitmap: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
+        let bitmap: Option<Retained<AnyObject>> = msg_send![
+            bitmap,
+            initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>(),
+            pixelsWide: pixels(size.width),
+            pixelsHigh: pixels(size.height),
+            bitsPerSample: 8isize,
+            samplesPerPixel: 4isize,
+            hasAlpha: Bool::YES,
+            isPlanar: Bool::NO,
+            colorSpaceName: &*NSString::from_str("NSDeviceRGBColorSpace"),
+            bytesPerRow: 0isize,
+            bitsPerPixel: 0isize
+        ];
+        let bitmap = bitmap?;
+        let _: () = msg_send![&*bitmap, setSize: size];
+        let context: Option<Retained<AnyObject>> = msg_send![
+            class!(NSGraphicsContext),
+            graphicsContextWithBitmapImageRep: &*bitmap
+        ];
+        let _: () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
+        let _: () = msg_send![class!(NSGraphicsContext), setCurrentContext: context.as_deref()];
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), size);
+        let _: () = msg_send![&*app_icon, drawInRect: frame];
+        let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
+        let icon: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
+        let icon: Retained<AnyObject> = msg_send![icon, initWithSize: size];
+        let _: () = msg_send![&*icon, addRepresentation: &*bitmap];
+        ICON.set(Some((size, icon.clone())));
+        Some(icon)
+    }
+}
+
 /// Ruche's icon with its dots, as an image of `size` drawn anew at whatever
 /// scale the Dock needs.
 ///
@@ -129,10 +196,7 @@ unsafe fn dotted_icon(dots: Vec<u32>, size: NSSize, time: f64) -> Retained<AnyOb
     // SAFETY: AppKit class methods and drawing calls; the drawing handler
     // runs on the main thread, while the image draws.
     unsafe {
-        let icon: Option<Retained<AnyObject>> = msg_send![
-            class!(NSImage),
-            imageNamed: &*NSString::from_str("NSApplicationIcon")
-        ];
+        let icon = icon(size);
         let draw = RcBlock::new(move |bounds: NSRect| -> Bool {
             if let Some(icon) = &icon {
                 let _: () = msg_send![&**icon, drawInRect: bounds];
