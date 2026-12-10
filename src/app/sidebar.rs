@@ -1,6 +1,7 @@
 //! The left panel: one row per session, and the button that opens a new one.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
@@ -317,6 +318,21 @@ fn fading_text(
         })
         .collect();
     StyledText::new(text).with_highlights(highlights)
+}
+
+/// How much of its color the title where Claude works keeps out of the band
+/// of light, and how wide that band is, against the title's width.
+const SHIMMER_DIM: f32 = 0.45;
+const SHIMMER_TITLE_BAND: f32 = 0.4;
+const SHIMMER_MIN_BAND: f32 = 40.0;
+
+/// How lit a glyph whose middle is at `x` is, in a title `width` wide, at
+/// `progress` of a cycle: 1 at the middle of a band that crosses the title
+/// from left to right, 0 out of it.
+fn shimmer_light(x: f32, width: f32, progress: f32) -> f32 {
+    let band = (width * SHIMMER_TITLE_BAND).max(SHIMMER_MIN_BAND);
+    let middle = -band / 2.0 + progress * (width + band);
+    (1.0 - (x - middle).abs() / (band / 2.0)).clamp(0.0, 1.0)
 }
 
 /// What a plus button opens: Claude, or a shell with alt, as `cmd-alt-t`.
@@ -1286,6 +1302,12 @@ impl Workspace {
         let tinted = waiting == Some(WaitingAnimation::ShakeTint);
         let shakes = waiting.is_some() && !glows;
         let warning = self.theme.warning;
+        // Where Claude works, a band of light crosses the title.
+        let shimmer = (claude && self.tab_claude_state(session) == Some(ClaudeState::Working))
+            .then_some(match state {
+                TabState::Hidden => self.theme.text_muted,
+                _ => self.theme.text,
+            });
         let git = self.git.get(&id).cloned();
         // Compact, the branch and the author's badge stay out.
         let compact = self.settings.sidebar.compact;
@@ -1295,95 +1317,95 @@ impl Workspace {
             .filter(|_| !compact);
         let git = git.filter(|_| !compact);
         let ui_font_size = self.settings.ui_font_size;
-        let row =
-            self.tab_row(id, state, indent, cx)
-                .when(git.is_some(), |row| {
-                    row.h(px(tall_tab_height(ui_font_size)))
-                })
-                .debug_selector(|| format!("tab-{index}"))
-                .on_drag(dragged, |dragged, _, _, cx| {
-                    cx.new(|_| dragged.ghost.clone())
-                })
-                .child(self.tab_drop_zone(index, cx))
-                .children(drop_line.map(|line| self.render_drop_line(line.after)))
-                .on_click(
-                    cx.listener(move |workspace, event: &ClickEvent, window, cx| {
-                        if event.click_count() >= 2 {
-                            workspace.start_rename(id, window, cx);
-                        } else {
-                            workspace.activate(id, window, cx);
-                        }
+        let row = self
+            .tab_row(id, state, indent, cx)
+            .when(git.is_some(), |row| {
+                row.h(px(tall_tab_height(ui_font_size)))
+            })
+            .debug_selector(|| format!("tab-{index}"))
+            .on_drag(dragged, |dragged, _, _, cx| {
+                cx.new(|_| dragged.ghost.clone())
+            })
+            .child(self.tab_drop_zone(index, cx))
+            .children(drop_line.map(|line| self.render_drop_line(line.after)))
+            .on_click(
+                cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                    if event.click_count() >= 2 {
+                        workspace.start_rename(id, window, cx);
+                    } else {
+                        workspace.activate(id, window, cx);
+                    }
+                }),
+            )
+            .when(self.groups.is_some() || self.can_add_folder(id), |tab| {
+                tab.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
+                        workspace.menu = Some((MenuTarget::Tab(id), event.position));
+                        workspace.close_tab_card();
+                        cx.notify();
+                        cx.stop_propagation();
                     }),
                 )
-                .when(self.groups.is_some() || self.can_add_folder(id), |tab| {
-                    tab.on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
-                            workspace.menu = Some((MenuTarget::Tab(id), event.position));
-                            workspace.close_tab_card();
-                            cx.notify();
-                            cx.stop_propagation();
-                        }),
-                    )
-                })
-                .when(glows, |row| {
-                    row.text_color(warning).child(super::waiting::glowing(
-                        warning,
-                        TAB_RADIUS,
-                        ("glow", id as usize),
-                    ))
-                })
-                .when(tinted, |row| {
-                    let tint = super::waiting::tint(warning, TAB_RADIUS);
-                    row.child(super::waiting::shaking(tint, ("shake-tint", id as usize)))
-                })
-                .child(shaken(
-                    shakes,
-                    ("shake", id as usize),
-                    row_content()
-                        .when(git.is_some(), |content| content.items_start())
-                        // On the title's line.
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .h(px(ui_font_size * LABEL_SCALE * LINE_HEIGHT))
-                                .child(if claude {
-                                    self.render_status(session)
-                                } else {
-                                    self.terminal_icon(session)
-                                })
-                                .children(author.map(|author| self.author_badge(&author, state))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(BRANCH_GAP))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(ICON_GAP))
-                                        .child(self.render_tab_title(
-                                            session, title, renaming, indent, window,
-                                        ))
-                                        // The close button takes its place
-                                        // on the same hover that shows it.
-                                        .children(self.unread.contains(&id).then(|| {
-                                            unread_dot(rgb(UNREAD_COLOR))
-                                                .group_hover(TAB_GROUP, |style| style.invisible())
-                                        })),
-                                )
-                                .children(git.map(|git| self.branch_line(id, git, indent, window))),
-                        ),
+            })
+            .when(glows, |row| {
+                row.text_color(warning).child(super::waiting::glowing(
+                    warning,
+                    TAB_RADIUS,
+                    ("glow", id as usize),
                 ))
-                .children(card)
-                .when(!renaming, |tab| tab.child(self.close_button(id, cx)));
+            })
+            .when(tinted, |row| {
+                let tint = super::waiting::tint(warning, TAB_RADIUS);
+                row.child(super::waiting::shaking(tint, ("shake-tint", id as usize)))
+            })
+            .child(shaken(
+                shakes,
+                ("shake", id as usize),
+                row_content()
+                    .when(git.is_some(), |content| content.items_start())
+                    // On the title's line.
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(px(ui_font_size * LABEL_SCALE * LINE_HEIGHT))
+                            .child(if claude {
+                                self.render_status(session)
+                            } else {
+                                self.terminal_icon(session)
+                            })
+                            .children(author.map(|author| self.author_badge(&author, state))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(BRANCH_GAP))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(ICON_GAP))
+                                    .child(self.render_tab_title(
+                                        session, title, renaming, indent, shimmer, window,
+                                    ))
+                                    // The close button takes its place
+                                    // on the same hover that shows it.
+                                    .children(self.unread.contains(&id).then(|| {
+                                        unread_dot(rgb(UNREAD_COLOR))
+                                            .group_hover(TAB_GROUP, |style| style.invisible())
+                                    })),
+                            )
+                            .children(git.map(|git| self.branch_line(id, git, indent, window))),
+                    ),
+            ))
+            .children(card)
+            .when(!renaming, |tab| tab.child(self.close_button(id, cx)));
         row.into_any_element()
     }
 
@@ -1573,6 +1595,22 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Where a tab goes among its project's, by what happens in it: 0 where
+    /// Claude works, 1 where it rests or waits, 2 for the others, terminals
+    /// and ended tabs.
+    pub(super) fn activity_rank(&self, id: SessionId) -> u8 {
+        let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
+            return 2;
+        };
+        if !has_claude(session, self.processes.running(id)) {
+            return 2;
+        }
+        match self.tab_claude_state(session) {
+            Some(ClaudeState::Working) => 0,
+            _ => 1,
+        }
+    }
+
     /// What Claude is doing in a tab, a terminal tab where it was started by
     /// hand included.
     pub(super) fn tab_claude_state(&self, session: &SessionInfo) -> Option<ClaudeState> {
@@ -1736,11 +1774,80 @@ impl Workspace {
     ) -> StyledText {
         let family = self.settings.ui_font_family.clone().into();
         let size = px(self.settings.ui_font_size * LABEL_SCALE);
-        let room = match self.shows_unread(id) {
+        fading_text(
+            title,
+            family,
+            size,
+            self.title_text_room(id, indent),
+            window,
+        )
+    }
+
+    /// The width a tab's title has, before its dot when it shows one.
+    fn title_text_room(&self, id: SessionId, indent: f32) -> f32 {
+        match self.shows_unread(id) {
             true => self.title_room(id, indent) - UNREAD_ROOM,
             false => self.title_room(id, indent),
+        }
+    }
+
+    /// A title where Claude works: dimmed, and crossed over and over by a band
+    /// that lights it in `color`, as Claude Code's own text shimmers; its end
+    /// fades out as any title's when it is too long.
+    fn shimmering_title(
+        &self,
+        id: SessionId,
+        title: SharedString,
+        indent: f32,
+        color: Rgba,
+        window: &mut Window,
+    ) -> gpui::AnimationElement<gpui::Div> {
+        let size = px(self.settings.ui_font_size * LABEL_SCALE);
+        let room = self.title_text_room(id, indent);
+        let run = TextRun {
+            len: title.len(),
+            font: font(self.settings.ui_font_family.clone()),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
         };
-        fading_text(title, family, size, room, window)
+        let layout = window.text_system().layout_line(&title, size, &[run], None);
+        let width = f32::from(layout.width).min(room);
+        // Each glyph, and where its middle is.
+        let glyphs: Vec<(Range<usize>, f32)> = title
+            .char_indices()
+            .map(|(start, c)| {
+                let end = start + c.len_utf8();
+                let middle = f32::from(layout.x_for_index(start) + layout.x_for_index(end)) / 2.0;
+                (start..end, middle)
+            })
+            .collect();
+        div().with_animation(
+            ("title-shimmer", id as usize),
+            Animation::new(SHIMMER_CYCLE).repeat(),
+            move |line, progress| {
+                let highlights = glyphs.iter().map(|(range, middle)| {
+                    let lit = shimmer_light(*middle, width, progress);
+                    let fade = fade_at(*middle, room);
+                    let style = HighlightStyle {
+                        color: Some(
+                            Rgba {
+                                a: color.a * (SHIMMER_DIM + (1.0 - SHIMMER_DIM) * lit),
+                                ..color
+                            }
+                            .into(),
+                        ),
+                        fade_out: (fade > 0.0).then_some(fade),
+                        ..HighlightStyle::default()
+                    };
+                    (range.clone(), style)
+                });
+                line.child(
+                    StyledText::new(title.clone()).with_highlights(highlights.collect::<Vec<_>>()),
+                )
+            },
+        )
     }
 
     /// The width a tab's title has, after its icon and, while the tab is
@@ -1850,6 +1957,7 @@ impl Workspace {
         title: SharedString,
         renaming: bool,
         indent: f32,
+        shimmer: Option<Rgba>,
         window: &mut Window,
     ) -> gpui::Div {
         let line = self.title_line();
@@ -1863,6 +1971,9 @@ impl Workspace {
         } else {
             title
         };
+        if let (Some(color), false) = (shimmer, exited) {
+            return line.child(self.shimmering_title(session.id, title, indent, color, window));
+        }
         line.when(exited, |line| line.italic())
             .child(self.fading_title(session.id, title, indent, window))
     }
@@ -1986,6 +2097,81 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(height(cx), px(tab_height(ui_font_size)));
+        daemon.shutdown();
+    }
+
+    #[test]
+    fn a_band_of_light_crosses_a_working_title() {
+        let width = 200.0;
+        // In its middle, out of it, and coming in from the left at first.
+        let band = width * SHIMMER_TITLE_BAND;
+        let at_middle = |x: f32| (x + band / 2.0) / (width + band);
+        assert_eq!(shimmer_light(100.0, width, at_middle(100.0)), 1.0);
+        assert_eq!(shimmer_light(190.0, width, at_middle(100.0)), 0.0);
+        assert_eq!(shimmer_light(0.0, width, 0.0), 0.0);
+        assert!(shimmer_light(0.0, width, 0.1) > 0.0);
+        // A short title still gets a band a few letters wide.
+        assert!(shimmer_light(30.0, 40.0, 0.5) > 0.0);
+    }
+
+    #[gpui::test]
+    fn in_a_project_the_tabs_at_work_come_first(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("activity-order");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        for count in 2..=3 {
+            cx.simulate_keystrokes("cmd-t");
+            wait_until(&workspace, cx, |workspace, _| {
+                workspace.sessions.len() == count
+            });
+        }
+        let folder = config.state_dir.display().to_string();
+        let ids = workspace.update(cx, |workspace, cx| {
+            let ids: Vec<SessionId> = workspace
+                .sessions
+                .iter()
+                .map(|session| session.id)
+                .collect();
+            workspace.edit_groups(|groups| groups.add_project(folder.clone()), cx);
+            for id in &ids {
+                workspace.move_to_section(*id, &Section::Project(folder.clone()), cx);
+            }
+            ids
+        });
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace
+                .arranged_tabs()
+                .iter()
+                .any(|(section, tabs)| matches!(section, Section::Project(_)) && tabs.len() == 3)
+        });
+        let project = |workspace: &Workspace| {
+            let sections = workspace.arranged_tabs();
+            let (_, tabs) = sections
+                .into_iter()
+                .find(|(section, _)| matches!(section, Section::Project(_)))
+                .unwrap();
+            tabs
+        };
+        // None works or rests: the user's order.
+        let before = workspace.read_with(cx, |workspace, _| project(workspace));
+        let mut sorted = before.clone();
+        sorted.sort();
+        assert_eq!(sorted, ids);
+
+        // The last works, the first rests; the middle one is a plain shell.
+        workspace.update(cx, |workspace, _| {
+            for session in &mut workspace.sessions {
+                if session.id == before[0] {
+                    session.claude_state = Some(ClaudeState::Done);
+                } else if session.id == before[2] {
+                    session.claude_state = Some(ClaudeState::Working);
+                }
+            }
+        });
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| project(workspace)),
+            [before[2], before[0], before[1]]
+        );
         daemon.shutdown();
     }
 

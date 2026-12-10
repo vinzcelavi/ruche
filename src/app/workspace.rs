@@ -920,6 +920,14 @@ impl Workspace {
         if let Some((_, loose)) = sections.last_mut() {
             loose.extend(self.drafts.iter().map(|draft| draft.id));
         }
+        // In a project, the tabs where Claude works come first, then those
+        // where it rests or waits, then the others, each kept in the user's
+        // order.
+        for (section, ids) in &mut sections {
+            if matches!(section, Section::Project(_)) {
+                ids.sort_by_key(|id| self.activity_rank(*id));
+            }
+        }
         sections
     }
 
