@@ -1,6 +1,7 @@
 //! The GPUI app: one window with the tab sidebar and the terminal area.
 
 mod about;
+mod animation;
 mod assets;
 mod bundle_notifications;
 mod dock_tile;

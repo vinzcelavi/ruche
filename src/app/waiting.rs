@@ -7,10 +7,7 @@ use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{
-    Animation, AnimationElement, AnimationExt, Context, Div, ElementId, IntoElement, Rgba, Styled,
-    div, px,
-};
+use gpui::{Context, Div, Rgba, Styled, div, px};
 
 use super::workspace::Workspace;
 use crate::protocol::ClaudeState;
@@ -68,27 +65,18 @@ pub(super) fn tint(color: Rgba, radius: f32) -> Div {
 
 /// The same layer, filling with `color` and fading again with the rhythm of
 /// the wiggle.
-pub(super) fn glowing(color: Rgba, radius: f32, id: impl Into<ElementId>) -> AnimationElement<Div> {
-    tint(color, radius).with_animation(
-        id,
-        Animation::new(WIGGLE_CYCLE).repeat(),
-        move |layer, progress| layer.bg(layer_color(color, glow(progress))),
-    )
+pub(super) fn glowing(color: Rgba, radius: f32) -> Div {
+    let progress = super::animation::progress(WIGGLE_CYCLE);
+    tint(color, radius).bg(layer_color(color, glow(progress)))
 }
 
 /// What a row that calls for the user shows: it shakes sideways, with the
 /// rhythm of the wiggle. A tab's icon that calls for the user too: its
 /// pixels would not turn whole. It must be positioned, as its offset is its
 /// `left`.
-pub(super) fn shaking<E: Styled + IntoElement + 'static>(
-    row: E,
-    id: impl Into<ElementId>,
-) -> AnimationElement<E> {
-    row.with_animation(
-        id,
-        Animation::new(WIGGLE_CYCLE).repeat(),
-        |row, progress| row.left(px(SHAKE_DISTANCE * wiggle(progress))),
-    )
+pub(super) fn shaking<E: Styled>(row: E) -> E {
+    let progress = super::animation::progress(WIGGLE_CYCLE);
+    row.left(px(SHAKE_DISTANCE * wiggle(progress)))
 }
 
 /// What the badge on Ruche's icon in the Dock counts.

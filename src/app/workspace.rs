@@ -130,6 +130,9 @@ pub struct Workspace {
     pub(super) dock_badge: DockBadge,
     /// Whether the dots of the Claudes at work sparkle in the Dock now.
     pub(super) dock_sparkles: bool,
+    /// Whether the window is drawn anew a few times a second, for what moves
+    /// in the sidebar.
+    pub(super) animating: bool,
     /// What the shells of the tabs run, when the daemon tells.
     pub(super) processes: Processes,
     /// The tabs whose Claude finished while the user was elsewhere.
@@ -226,6 +229,7 @@ impl Workspace {
             last_terminal: None,
             dock_badge: DockBadge::default(),
             dock_sparkles: false,
+            animating: false,
             processes: Processes::default(),
             unread: HashSet::new(),
             pending_creates: VecDeque::new(),
@@ -1598,6 +1602,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.alt_held = window.modifiers().alt;
         self.update_dock_badge(cx);
+        self.animate(cx);
         let link_status = self.render_link_status(cx);
         let panes = self
             .layout

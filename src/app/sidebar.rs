@@ -2,8 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
-use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, BorderStyle, Bounds, ClickEvent, ContentMask, Context,
@@ -14,6 +13,7 @@ use gpui::{
 };
 
 use super::About;
+use super::animation;
 use super::assets;
 use super::drafts::{Draft, is_draft};
 use super::pixel_sphere;
@@ -395,10 +395,6 @@ const PENCIL_SIZE: f32 = 12.0;
 const FLASH_DARK: f32 = 0.85;
 const FLASH_LIGHT: f32 = 0.45;
 
-/// When the spheres of the Claudes at work started to sparkle: as the app
-/// started.
-static SPARKLE_START: LazyLock<Instant> = LazyLock::new(Instant::now);
-
 /// A terminal's icon, in that room too: `>_` in pixels as big as a
 /// sphere's, row by row from the top, `#` lit.
 const PROMPT: [&str; 5] = ["#.....", ".#....", "..#...", ".#....", "#..###"];
@@ -548,25 +544,14 @@ fn status_icon(
         let still = div().flex_none().child(sphere(None));
         if wiggles {
             return slot
-                .child(super::waiting::shaking(
-                    still.relative(),
-                    ("wiggle", id as usize),
-                ))
+                .child(super::waiting::shaking(still.relative()))
                 .into_any_element();
         }
         return slot.child(still).into_any_element();
     }
     let bright = sphere_color(color, flash(appearance));
-    slot.with_animation(
-        ("working", id as usize),
-        // Only to draw it anew at each frame: its pixels keep their own beats.
-        Animation::new(Duration::from_secs(1)).repeat(),
-        move |slot, _| {
-            let time = SPARKLE_START.elapsed().as_secs_f64();
-            slot.child(sphere(Some((bright, time))))
-        },
-    )
-    .into_any_element()
+    slot.child(sphere(Some((bright, animation::now()))))
+        .into_any_element()
 }
 
 /// What to call a project: its folder's name, or the path when several
@@ -594,9 +579,9 @@ fn row_content() -> gpui::Div {
 /// `content`, shaking or not. Only what a row shows shakes, never the row:
 /// wrapped in an animation, the row would move in the tree of elements, and
 /// a click pressed before the move and released after would be lost.
-fn shaken(shakes: bool, id: impl Into<gpui::ElementId>, content: gpui::Div) -> AnyElement {
+fn shaken(shakes: bool, content: gpui::Div) -> AnyElement {
     match shakes {
-        true => super::waiting::shaking(content.relative(), id).into_any_element(),
+        true => super::waiting::shaking(content.relative()).into_any_element(),
         false => content.into_any_element(),
     }
 }
@@ -1247,19 +1232,16 @@ impl Workspace {
             .on_click(on_click)
             .on_mouse_down(MouseButton::Right, on_right_click)
             .when(glows, |row| {
-                let id = SharedString::from(format!("glow-project-{}", project.path));
                 row.relative()
                     .text_color(theme.warning)
-                    .child(super::waiting::glowing(theme.warning, TAB_RADIUS, id))
+                    .child(super::waiting::glowing(theme.warning, TAB_RADIUS))
             })
             .when(tinted, |row| {
-                let id = SharedString::from(format!("shake-tint-project-{}", project.path));
                 let tint = super::waiting::tint(theme.warning, TAB_RADIUS);
-                row.relative().child(super::waiting::shaking(tint, id))
+                row.relative().child(super::waiting::shaking(tint))
             })
             .child(shaken(
                 waiting.is_some() && !glows,
-                SharedString::from(format!("shake-project-{}", project.path)),
                 row_content()
                     .child(self.render_project_icon(project))
                     .child(
@@ -1490,19 +1472,15 @@ impl Workspace {
                 )
             })
             .when(glows, |row| {
-                row.text_color(warning).child(super::waiting::glowing(
-                    warning,
-                    TAB_RADIUS,
-                    ("glow", id as usize),
-                ))
+                row.text_color(warning)
+                    .child(super::waiting::glowing(warning, TAB_RADIUS))
             })
             .when(tinted, |row| {
                 let tint = super::waiting::tint(warning, TAB_RADIUS);
-                row.child(super::waiting::shaking(tint, ("shake-tint", id as usize)))
+                row.child(super::waiting::shaking(tint))
             })
             .child(shaken(
                 shakes,
-                ("shake", id as usize),
                 row_content()
                     .when(git.is_some(), |content| content.items_start())
                     // On the title's line.
@@ -1672,7 +1650,7 @@ impl Workspace {
         if alive && self.processes.finished(id) {
             let prompt = div().relative().child(prompt(self.theme.warning, None));
             return slot
-                .child(super::waiting::shaking(prompt, ("wiggle", id as usize)))
+                .child(super::waiting::shaking(prompt))
                 .into_any_element();
         }
         let muted = self.theme.text_muted;
@@ -1680,12 +1658,9 @@ impl Workspace {
             return slot.child(prompt(muted, None)).into_any_element();
         }
         let bright = sphere_color(muted, flash(self.theme.appearance));
-        slot.with_animation(
-            ("shimmer", id as usize),
-            Animation::new(SHIMMER_CYCLE).repeat(),
-            move |slot, progress| slot.child(prompt(muted, Some((bright, progress)))),
-        )
-        .into_any_element()
+        let progress = animation::progress(SHIMMER_CYCLE);
+        slot.child(prompt(muted, Some((bright, progress))))
+            .into_any_element()
     }
 
     /// What Claude is doing in a tab, a terminal tab where it was started by
@@ -1878,7 +1853,7 @@ impl Workspace {
         indent: f32,
         color: Rgba,
         window: &mut Window,
-    ) -> gpui::AnimationElement<gpui::Div> {
+    ) -> gpui::Div {
         let size = px(self.settings.ui_font_size * LABEL_SCALE);
         let room = self.title_text_room(id, indent);
         let run = TextRun {
@@ -1900,20 +1875,13 @@ impl Workspace {
                 (start..end, middle)
             })
             .collect();
-        div().with_animation(
-            ("title-shimmer", id as usize),
-            Animation::new(SHIMMER_CYCLE).repeat(),
-            move |line, progress| {
-                let highlights = glyphs.iter().map(|(range, middle)| {
-                    let lit = shimmer_light(*middle, width, progress);
-                    let style = shimmer_style(color, lit, fade_at(*middle, room));
-                    (range.clone(), style)
-                });
-                line.child(
-                    StyledText::new(title.clone()).with_highlights(highlights.collect::<Vec<_>>()),
-                )
-            },
-        )
+        let progress = animation::progress(SHIMMER_CYCLE);
+        let highlights = glyphs.iter().map(|(range, middle)| {
+            let lit = shimmer_light(*middle, width, progress);
+            let style = shimmer_style(color, lit, fade_at(*middle, room));
+            (range.clone(), style)
+        });
+        div().child(StyledText::new(title).with_highlights(highlights.collect::<Vec<_>>()))
     }
 
     /// The width a tab's title has, after its icon and, while the tab is
