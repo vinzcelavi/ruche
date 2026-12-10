@@ -1629,22 +1629,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Where a tab goes among its project's, by what happens in it: 0 where
-    /// Claude works, 1 where it rests or waits, 2 for the others, terminals
-    /// and ended tabs.
-    pub(super) fn activity_rank(&self, id: SessionId) -> u8 {
-        let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
-            return 2;
-        };
-        if !has_claude(session, self.processes.running(id)) {
-            return 2;
-        }
-        match self.tab_claude_state(session) {
-            Some(ClaudeState::Working) => 0,
-            _ => 1,
-        }
-    }
-
     /// What Claude is doing in a tab, a terminal tab where it was started by
     /// hand included.
     pub(super) fn tab_claude_state(&self, session: &SessionInfo) -> Option<ClaudeState> {
@@ -2156,7 +2140,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn in_a_project_the_tabs_at_work_come_first(cx: &mut TestAppContext) {
+    fn a_tab_where_claude_starts_working_moves_up_and_stays(cx: &mut TestAppContext) {
         let (daemon, config) = start_daemon("activity-order");
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
@@ -2167,52 +2151,60 @@ mod tests {
             });
         }
         let folder = config.state_dir.display().to_string();
-        let ids = workspace.update(cx, |workspace, cx| {
+        workspace.update(cx, |workspace, cx| {
             let ids: Vec<SessionId> = workspace
                 .sessions
                 .iter()
                 .map(|session| session.id)
                 .collect();
             workspace.edit_groups(|groups| groups.add_project(folder.clone()), cx);
-            for id in &ids {
-                workspace.move_to_section(*id, &Section::Project(folder.clone()), cx);
+            for id in ids {
+                workspace.move_to_section(id, &Section::Project(folder.clone()), cx);
             }
-            ids
-        });
-        wait_until(&workspace, cx, |workspace, _| {
-            workspace
-                .arranged_tabs()
-                .iter()
-                .any(|(section, tabs)| matches!(section, Section::Project(_)) && tabs.len() == 3)
         });
         let project = |workspace: &Workspace| {
             let sections = workspace.arranged_tabs();
-            let (_, tabs) = sections
+            sections
                 .into_iter()
                 .find(|(section, _)| matches!(section, Section::Project(_)))
-                .unwrap();
-            tabs
+                .map(|(_, tabs)| tabs)
+                .unwrap_or_default()
         };
-        // None works or rests: the user's order.
-        let before = workspace.read_with(cx, |workspace, _| project(workspace));
-        let mut sorted = before.clone();
-        sorted.sort();
-        assert_eq!(sorted, ids);
-
-        // The last works, the first rests; the middle one is a plain shell.
-        workspace.update(cx, |workspace, _| {
+        wait_until(&workspace, cx, |workspace, _| project(workspace).len() == 3);
+        let [a, b, c]: [SessionId; 3] = workspace
+            .read_with(cx, |workspace, _| project(workspace))
+            .try_into()
+            .unwrap();
+        // The daemon's lists carry no state here: it is set by hand, as the
+        // hooks would.
+        let set = |workspace: &mut Workspace,
+                   id: SessionId,
+                   state: ClaudeState,
+                   cx: &mut Context<Workspace>| {
+            let before = workspace.sessions.clone();
             for session in &mut workspace.sessions {
-                if session.id == before[0] {
-                    session.claude_state = Some(ClaudeState::Done);
-                } else if session.id == before[2] {
-                    session.claude_state = Some(ClaudeState::Working);
+                if session.id == id {
+                    session.claude_state = Some(state);
                 }
             }
+            workspace.bring_up_started_runs(&before, cx);
+        };
+
+        // Claude starts in the last tab: it goes first.
+        workspace.update(cx, |workspace, cx| {
+            set(workspace, c, ClaudeState::Working, cx)
         });
-        assert_eq!(
-            workspace.read_with(cx, |workspace, _| project(workspace)),
-            [before[2], before[0], before[1]]
-        );
+        wait_until(&workspace, cx, |workspace, _| {
+            project(workspace) == [c, a, b]
+        });
+        // Done there, it stays; a run starting in another goes above it.
+        workspace.update(cx, |workspace, cx| set(workspace, c, ClaudeState::Done, cx));
+        workspace.update(cx, |workspace, cx| {
+            set(workspace, b, ClaudeState::Working, cx)
+        });
+        wait_until(&workspace, cx, |workspace, _| {
+            project(workspace) == [b, c, a]
+        });
         daemon.shutdown();
     }
 

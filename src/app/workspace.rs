@@ -440,6 +440,7 @@ impl Workspace {
                     .retain(|id| sessions.iter().any(|session| session.id == id));
                 self.fetch_details_at_work(&before, cx);
                 self.note_finished_runs(&before);
+                self.bring_up_started_runs(&before, cx);
                 // The saved layout decides what goes on screen first.
                 if self.layout_received {
                     self.sync_panes(active_index, window, cx);
@@ -925,14 +926,6 @@ impl Workspace {
         if let Some((_, loose)) = sections.last_mut() {
             loose.extend(self.drafts.iter().map(|draft| draft.id));
         }
-        // In a project, the tabs where Claude works come first, then those
-        // where it rests or waits, then the others, each kept in the user's
-        // order.
-        for (section, ids) in &mut sections {
-            if matches!(section, Section::Project(_)) {
-                ids.sort_by_key(|id| self.activity_rank(*id));
-            }
-        }
         sections
     }
 
@@ -989,6 +982,53 @@ impl Workspace {
         ids.insert(target.min(ids.len()), id);
         self.reorder(ids, cx);
         self.edit_groups(|groups| groups.place(id, &section), cx);
+    }
+
+    /// Moves the tabs whose Claude started working since `before` to the
+    /// top of their project, where they stay once Claude is done: the latest
+    /// runs gather there, and no tab goes back and forth. The first list of a
+    /// connection starts nothing.
+    pub(super) fn bring_up_started_runs(&mut self, before: &[SessionInfo], cx: &mut Context<Self>) {
+        let Some(groups) = self.groups.clone() else {
+            return;
+        };
+        if before.is_empty() {
+            return;
+        }
+        let working =
+            |session: &SessionInfo| self.tab_claude_state(session) == Some(ClaudeState::Working);
+        let started: Vec<SessionId> = self
+            .sessions
+            .iter()
+            .filter(|session| working(session))
+            .filter(|session| {
+                !before
+                    .iter()
+                    .any(|old| old.id == session.id && working(old))
+            })
+            .map(|session| session.id)
+            .filter(|id| matches!(groups.section(*id), Section::Project(_)))
+            .collect();
+        if started.is_empty() {
+            return;
+        }
+        let mut order: Vec<SessionId> = self
+            .arranged_tabs()
+            .into_iter()
+            .flat_map(|(_, tabs)| tabs)
+            .collect();
+        for id in started {
+            let section = groups.section(id);
+            let first = order
+                .iter()
+                .position(|other| groups.section(*other) == section);
+            let from = order.iter().position(|other| *other == id);
+            if let (Some(first), Some(from)) = (first, from) {
+                let id = order.remove(from);
+                order.insert(first, id);
+            }
+        }
+        self.reorder(order, cx);
     }
 
     /// Moves a tab to the end of a section.

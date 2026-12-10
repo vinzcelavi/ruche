@@ -228,9 +228,9 @@ its title, in the honey of Ruche's bee, until you come to it; a collapsed
 project shows the dot of its tabs.
 
 While Claude works in a tab, a band of light crosses its title, over and over.
-In a project, the tabs where Claude works come first, then those where it rests
-or waits for you, then the others; within each, the order you gave them by
-dragging holds.
+In a project, a tab where Claude starts working moves to the top, and stays
+there once Claude is done: the latest runs gather at the top, and no tab goes
+back and forth.
 
 When Claude finishes or starts waiting in a tab you are not looking at, Ruche
 posts a notification: the tab's title, its folder, and what Claude wants. The

@@ -126,10 +126,10 @@ tab hides that title: then the program the shell runs tells, `claude` or a
 binary named after Claude Code's version, and only the mark shows (settled on
 2026-12-09).
 
-Within a project, the tabs are shown by what happens in them: where Claude
-works first, then where it rests or waits, then the others, each group in the
-order the user dragged them to (settled on 2026-12-10). The title of a tab
-where Claude works shimmers.
+Within a project, a tab where Claude starts working moves to the top of the
+project, and stays there once Claude is done (settled on 2026-12-10: a sort by
+what happens in the tabs put them back in place when Claude was done, which
+made them hard to find). The title of a tab where Claude works shimmers.
 
 ### Settings
 
