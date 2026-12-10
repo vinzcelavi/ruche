@@ -17,7 +17,7 @@ use super::About;
 use super::assets;
 use super::drafts::{Draft, is_draft};
 use super::pixel_sphere;
-use super::processes::{SHIMMER_CYCLE, shimmer_strips};
+use super::processes::{SHIMMER_CYCLE, band_light};
 use super::project_icons::PROJECT_ICON_SIZE;
 use super::tab_card::{CARD_GAP, SLIDE_PAUSE, SLIDE_SPEED, slid};
 use super::tab_git::{Author, TabGit};
@@ -399,19 +399,9 @@ const FLASH_LIGHT: f32 = 0.45;
 /// started.
 static SPARKLE_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-/// A terminal's icon, in that room too: a tile, like a favicon, and the
-/// `>_` on it.
-const TILE_SIZE: f32 = 16.0;
-const TERMINAL_ICON_SIZE: f32 = 11.0;
-
-/// How much of a color the tile takes: of the text's at rest, of the
-/// warning's once what the shell ran is over.
-const TILE_ALPHA: f32 = 0.13;
-const FINISHED_TILE_ALPHA: f32 = 0.3;
-
-/// The white light that sweeps the tile, softer on a dark theme.
-const SHINE_ALPHA_DARK: f32 = 0.5;
-const SHINE_ALPHA_LIGHT: f32 = 0.95;
+/// A terminal's icon, in that room too: `>_` in pixels as big as a
+/// sphere's, row by row from the top, `#` lit.
+const PROMPT: [&str; 5] = ["#.....", ".#....", "..#...", ".#....", "#..###"];
 
 /// `color` as a sphere's pixels take it, `white` of the way to white, its
 /// alpha left out.
@@ -421,6 +411,42 @@ fn sphere_color(color: Rgba, white: f32) -> u32 {
         (whitened.clamp(0.0, 1.0) * 255.0).round() as u32
     };
     channel(color.r) << 16 | channel(color.g) << 8 | channel(color.b)
+}
+
+/// How far toward white a pixel goes as it lights up, on a theme of that
+/// `appearance`.
+fn flash(appearance: Appearance) -> f32 {
+    match appearance {
+        Appearance::Light => FLASH_LIGHT,
+        Appearance::Dark => FLASH_DARK,
+    }
+}
+
+/// Paints pixels from the top left of `bounds`, each its square (left, top,
+/// side) and its color, at `alpha`. On whole pixels of the screen, for sharp
+/// ones.
+fn paint_pixels(
+    bounds: Bounds<Pixels>,
+    pixels: impl IntoIterator<Item = ((f64, f64, f64), u32)>,
+    alpha: f32,
+    window: &mut Window,
+) {
+    let scale = window.scale_factor();
+    let snap = |value: Pixels| px((f32::from(value) * scale).round() / scale);
+    let origin = point(snap(bounds.origin.x), snap(bounds.origin.y));
+    for ((left, top, side), color) in pixels {
+        let square = Bounds::new(
+            origin + point(px(left as f32), px(top as f32)),
+            size(px(side as f32), px(side as f32)),
+        );
+        window.paint_quad(fill(
+            square,
+            Rgba {
+                a: alpha,
+                ..rgb(color)
+            },
+        ));
+    }
 }
 
 /// Paints the sphere of tab `id` at the top left of `bounds`, in `color`.
@@ -433,32 +459,66 @@ fn paint_sphere(
     sparkle: Option<(u32, f64)>,
     window: &mut Window,
 ) {
-    // On whole pixels of the screen, for sharp ones.
-    let scale = window.scale_factor();
-    let snap = |value: Pixels| px((f32::from(value) * scale).round() / scale);
-    let origin = point(snap(bounds.origin.x), snap(bounds.origin.y));
     let dark = sphere_color(color, 0.0);
-    for (index, pixel) in pixel_sphere::pixels().into_iter().enumerate() {
-        let lit = match sparkle {
-            Some((bright, time)) => {
-                let light = pixel_sphere::pixel_light(id as usize, index, time);
-                pixel_sphere::working_pixel(dark, bright, light, pixel)
+    let pixels = pixel_sphere::pixels()
+        .into_iter()
+        .enumerate()
+        .map(|(index, pixel)| {
+            let lit = match sparkle {
+                Some((bright, time)) => {
+                    let light = pixel_sphere::pixel_light(id as usize, index, time);
+                    pixel_sphere::working_pixel(dark, bright, light, pixel)
+                }
+                None => pixel_sphere::lit(dark, pixel),
+            };
+            (pixel.square(f64::from(SPHERE_SIZE)), lit)
+        });
+    paint_pixels(bounds, pixels, color.a, window);
+}
+
+/// The lit pixels of `PROMPT`: their squares, and how far across the prompt
+/// their middles are, from 0 to 1.
+fn prompt_pixels() -> impl Iterator<Item = ((f64, f64, f64), f32)> {
+    let (width, _) = prompt_size();
+    PROMPT.iter().enumerate().flat_map(move |(row, line)| {
+        line.chars()
+            .enumerate()
+            .filter(|(_, pixel)| *pixel == '#')
+            .map(move |(column, _)| {
+                let square = pixel_sphere::square(column, row, f64::from(SPHERE_SIZE));
+                let (left, _, side) = square;
+                (square, ((left + side / 2.0) / f64::from(width)) as f32)
+            })
+    })
+}
+
+/// The width and height of `PROMPT`.
+fn prompt_size() -> (f32, f32) {
+    let (columns, rows) = (PROMPT[0].len(), PROMPT.len());
+    let (left, top, side) = pixel_sphere::square(columns - 1, rows - 1, f64::from(SPHERE_SIZE));
+    ((left + side) as f32, (top + side) as f32)
+}
+
+/// Paints `PROMPT` at the top left of `bounds`, in `color`. While the shell
+/// runs something, at `progress` of a cycle, a band of light sweeps it
+/// toward `bright`.
+fn paint_prompt(
+    bounds: Bounds<Pixels>,
+    color: Rgba,
+    sweep: Option<(u32, f32)>,
+    window: &mut Window,
+) {
+    let dark = sphere_color(color, 0.0);
+    let pixels = prompt_pixels().map(|(square, across)| {
+        let lit = match sweep {
+            Some((bright, progress)) => {
+                pixel_sphere::mix(dark, bright, band_light(progress, across))
             }
-            None => pixel_sphere::lit(dark, pixel),
+            None => dark,
         };
-        let (left, top, side) = pixel.square(f64::from(SPHERE_SIZE));
-        let square = Bounds::new(
-            origin + point(px(left as f32), px(top as f32)),
-            size(px(side as f32), px(side as f32)),
-        );
-        window.paint_quad(fill(
-            square,
-            Rgba {
-                a: color.a,
-                ..rgb(lit)
-            },
-        ));
-    }
+        (square, lit)
+    });
+    paint_pixels(bounds, pixels, color.a, window);
 }
 
 /// The icon at the left of a tab where Claude is: a sphere of pixels in
@@ -496,11 +556,7 @@ fn status_icon(
         }
         return slot.child(still).into_any_element();
     }
-    let flash = match appearance {
-        Appearance::Light => FLASH_LIGHT,
-        Appearance::Dark => FLASH_DARK,
-    };
-    let bright = sphere_color(color, flash);
+    let bright = sphere_color(color, flash(appearance));
     slot.with_animation(
         ("working", id as usize),
         // Only to draw it anew at each frame: its pixels keep their own beats.
@@ -1591,89 +1647,45 @@ impl Workspace {
         })
     }
 
-    /// The icon of a tab where Claude is not: `>_` on a tile, like a favicon.
-    /// While the shell runs something, a band of light sweeps the tile; once
-    /// that is over, the tile turns to the warning color and wiggles whole,
+    /// The icon of a tab where Claude is not: `>_` in pixels, as big as a
+    /// sphere's. While the shell runs something, a band of light sweeps its
+    /// pixels; once that is over, they turn to the warning color and shake,
     /// until the user comes to the tab.
     fn terminal_icon(&self, session: &SessionInfo) -> AnyElement {
         let id = session.id;
-        let faded = |color: Rgba, alpha: f32| Rgba {
-            a: color.a * alpha,
-            ..color
+        let slot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(ICON_WIDTH));
+        let (width, height) = prompt_size();
+        let prompt = move |color: Rgba, sweep: Option<(u32, f32)>| {
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| paint_prompt(bounds, color, sweep, window),
+            )
+            .w(px(width))
+            .h(px(height))
         };
-        // The tile is drawn as a shape, not as a box: GPUI turns shapes, and
-        // cuts a box's content square, past the tile's round corners.
-        let tile = |color: Rgba| {
-            svg()
-                .absolute()
-                .top_0()
-                .left_0()
-                .path(assets::TILE)
-                .size(px(TILE_SIZE))
-                .text_color(color)
-        };
-        let glyph = |color: Rgba| {
-            svg()
-                .absolute()
-                .top(px((TILE_SIZE - TERMINAL_ICON_SIZE) / 2.0))
-                .left(px((TILE_SIZE - TERMINAL_ICON_SIZE) / 2.0))
-                .path(assets::TERMINAL)
-                .size(px(TERMINAL_ICON_SIZE))
-                .text_color(color)
-        };
-        let icon = div().relative().flex_none().size(px(TILE_SIZE));
-        let slot = div().flex().flex_none().justify_center().w(px(ICON_WIDTH));
-        let (muted, text, warning) = (self.theme.text_muted, self.theme.text, self.theme.warning);
         let alive = session.exited.is_none();
         if alive && self.processes.finished(id) {
-            // The tile and the glyph turn together, about the same middle.
-            let tile = super::waiting::wiggling(
-                tile(faded(warning, FINISHED_TILE_ALPHA)),
-                ("wiggle-tile", id as usize),
-            );
-            let glyph = super::waiting::wiggling(glyph(warning), ("wiggle", id as usize));
-            return slot.child(icon.child(tile).child(glyph)).into_any_element();
+            let prompt = div().relative().child(prompt(self.theme.warning, None));
+            return slot
+                .child(super::waiting::shaking(prompt, ("wiggle", id as usize)))
+                .into_any_element();
         }
-        let icon = icon.child(tile(faded(text, TILE_ALPHA)));
+        let muted = self.theme.text_muted;
         if !(alive && self.processes.runs(id)) {
-            return slot.child(icon.child(glyph(muted))).into_any_element();
+            return slot.child(prompt(muted, None)).into_any_element();
         }
-        // The band's gradient, strip by strip, a point wide each: GPUI has no
-        // gradient mask. Each strip shows the tile in the light, more opaque
-        // toward the band's middle, under the glyph.
-        let shine = faded(
-            gpui::white().into(),
-            match self.theme.appearance {
-                Appearance::Light => SHINE_ALPHA_LIGHT,
-                _ => SHINE_ALPHA_DARK,
-            },
-        );
-        let strips = TILE_SIZE as usize;
-        let strip = TILE_SIZE / strips as f32;
-        let band = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .with_animation(
-                ("shimmer", id as usize),
-                Animation::new(SHIMMER_CYCLE).repeat(),
-                move |band, progress| {
-                    band.children(shimmer_strips(progress, strips).map(|(start, lit)| {
-                        let left = start * TILE_SIZE;
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(px(left))
-                            .w(px(strip))
-                            .h_full()
-                            .overflow_hidden()
-                            .child(tile(faded(shine, lit)).left(px(-left)))
-                    }))
-                },
-            );
-        slot.child(icon.child(band).child(glyph(muted)))
-            .into_any_element()
+        let bright = sphere_color(muted, flash(self.theme.appearance));
+        slot.with_animation(
+            ("shimmer", id as usize),
+            Animation::new(SHIMMER_CYCLE).repeat(),
+            move |slot, progress| slot.child(prompt(muted, Some((bright, progress)))),
+        )
+        .into_any_element()
     }
 
     /// What Claude is doing in a tab, a terminal tab where it was started by

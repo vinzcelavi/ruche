@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationElement, AnimationExt, Context, Div, ElementId, IntoElement, Rgba, Styled,
-    Svg, Transformation, div, px, radians,
+    div, px,
 };
 
 use super::workspace::Workspace;
@@ -19,8 +19,7 @@ use crate::protocol::ClaudeState;
 const WIGGLE_CYCLE: Duration = Duration::from_millis(1600);
 const WIGGLE: Duration = Duration::from_millis(600);
 
-/// How far the mark turns, and how many times it goes back and forth.
-const WIGGLE_ANGLE: f32 = 0.35;
+/// How many times a wiggle goes back and forth.
 const WIGGLE_SWINGS: f32 = 3.0;
 
 /// How far a waiting tab moves sideways, in pixels, at most.
@@ -37,11 +36,6 @@ fn wiggle(progress: f32) -> f32 {
         return 0.0;
     }
     (wiggled * TAU * WIGGLE_SWINGS).sin() * (1.0 - wiggled)
-}
-
-/// The mark's angle at `progress` of a cycle.
-fn wiggle_angle(progress: f32) -> f32 {
-    WIGGLE_ANGLE * wiggle(progress)
 }
 
 /// How much of `GLOW_ALPHA` a glowing row shows at `progress` of a cycle:
@@ -83,9 +77,9 @@ pub(super) fn glowing(color: Rgba, radius: f32, id: impl Into<ElementId>) -> Ani
 }
 
 /// What a row that calls for the user shows: it shakes sideways, with the
-/// rhythm of the wiggle. A waiting Claude's sphere too: turned, as a mark
-/// wiggles, a sphere looks the same. It must be positioned, as its offset
-/// is its `left`.
+/// rhythm of the wiggle. A tab's icon that calls for the user too: its
+/// pixels would not turn whole. It must be positioned, as its offset is its
+/// `left`.
 pub(super) fn shaking<E: Styled + IntoElement + 'static>(
     row: E,
     id: impl Into<ElementId>,
@@ -94,18 +88,6 @@ pub(super) fn shaking<E: Styled + IntoElement + 'static>(
         id,
         Animation::new(WIGGLE_CYCLE).repeat(),
         |row, progress| row.left(px(SHAKE_DISTANCE * wiggle(progress))),
-    )
-}
-
-/// A waiting mark. Marks drawn one over the other wiggle as one when they
-/// start together, each with its own `id`.
-pub(super) fn wiggling(mark: Svg, id: impl Into<ElementId>) -> AnimationElement<Svg> {
-    mark.with_animation(
-        id,
-        Animation::new(WIGGLE_CYCLE).repeat(),
-        |mark, progress| {
-            mark.with_transformation(Transformation::rotate(radians(wiggle_angle(progress))))
-        },
     )
 }
 
@@ -270,15 +252,15 @@ mod tests {
 
     #[test]
     fn a_wiggle_goes_back_and_forth_then_rests() {
-        let at = |time: f32| wiggle_angle(time / WIGGLE_CYCLE.as_secs_f32());
+        let at = |time: f32| wiggle(time / WIGGLE_CYCLE.as_secs_f32());
         assert_eq!(at(0.0), 0.0);
         let wiggle = WIGGLE.as_secs_f32();
-        let angles: Vec<f32> = (0..100)
+        let places: Vec<f32> = (0..100)
             .map(|step| at(wiggle * step as f32 / 100.0))
             .collect();
-        assert!(angles.iter().any(|angle| *angle > 0.1));
-        assert!(angles.iter().any(|angle| *angle < -0.1));
-        assert!(angles.iter().all(|angle| angle.abs() <= WIGGLE_ANGLE));
+        assert!(places.iter().any(|place| *place > 0.3));
+        assert!(places.iter().any(|place| *place < -0.3));
+        assert!(places.iter().all(|place| place.abs() <= 1.0));
         // Then still until the next one.
         assert!(at(wiggle * 0.999).abs() < 0.01);
         assert_eq!(at(wiggle + 0.1), 0.0);

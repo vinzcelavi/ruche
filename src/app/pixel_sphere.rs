@@ -1,6 +1,7 @@
 //! Ruche's sign of a Claude, in the Dock and in the tabs: a sphere of pixels,
 //! like LEDs lit from the top left. Those of a Claude at work light up and
-//! fade back, each on a beat of its own.
+//! fade back, each on a beat of its own. The `>_` of the other tabs is in
+//! pixels as big.
 
 /// So many pixels a side, with that much room between them, against their
 /// own side, those of the corners left out for a disc.
@@ -34,11 +35,18 @@ impl Pixel {
     /// Where it goes in a sphere of side `side`, from the sphere's top left:
     /// its left, its top and its side.
     pub(super) fn square(self, side: f64) -> (f64, f64, f64) {
-        let count = PIXELS as f64;
-        let pixel = side / (count + (count - 1.0) * PIXEL_GAP);
-        let step = pixel * (1.0 + PIXEL_GAP);
-        (self.column as f64 * step, self.row as f64 * step, pixel)
+        square(self.column, self.row, side)
     }
+}
+
+/// Where the pixel at `column` and `row` goes in a grid of pixels as big as
+/// those of a sphere of side `side`, from the grid's top left: its left, its
+/// top and its side.
+pub(super) fn square(column: usize, row: usize, side: f64) -> (f64, f64, f64) {
+    let count = PIXELS as f64;
+    let pixel = side / (count + (count - 1.0) * PIXEL_GAP);
+    let step = pixel * (1.0 + PIXEL_GAP);
+    (column as f64 * step, row as f64 * step, pixel)
 }
 
 /// The pixels of a sphere, row by row from the top: a disc, shaded as a
@@ -107,10 +115,15 @@ pub(super) fn pixel_light(sphere: usize, pixel: usize, time: f64) -> f32 {
 /// its own, as an LED's, which no shade dims: shaded, a near white turns
 /// gray.
 pub(super) fn working_pixel(dark: u32, bright: u32, light: f32, pixel: Pixel) -> u32 {
-    let [dark, bright] = [lit(dark, pixel), bright].map(u32::to_be_bytes);
+    mix(lit(dark, pixel), bright, light)
+}
+
+/// The color `amount` of the way from `from` to `to`, 0 to 1.
+pub(super) fn mix(from: u32, to: u32, amount: f32) -> u32 {
+    let [from, to] = [from, to].map(u32::to_be_bytes);
     let channel = |index: usize| {
-        let (from, to) = (f32::from(dark[index]), f32::from(bright[index]));
-        (from + (to - from) * light).round() as u32
+        let (from, to) = (f32::from(from[index]), f32::from(to[index]));
+        (from + (to - from) * amount).round() as u32
     };
     channel(1) << 16 | channel(2) << 8 | channel(3)
 }

@@ -262,19 +262,19 @@ from `history.jsonl`.
 
 ## Terminal status
 
-A tab where Claude is not shows a `>_` on a tile, like a favicon. While its
-shell runs something, a band of light sweeps the tile every two seconds. When
-that ends in a tab you are not typing in, the tile turns yellow and wiggles
-until you come to the tab or start something else in it. The daemon looks once a
+A tab where Claude is not shows a `>_` in pixels, as big as those of Claude's
+sphere. While its shell runs something, a band of light sweeps its pixels every
+two seconds. When that ends in a tab you are not typing in, they turn yellow
+and shake until you come to the tab or start something else in it. The daemon looks once a
 second, so a command that short may go unseen.
 
-A terminal tab where you start `claude` by hand shows Claude's mark instead, and
-its spinner while it works, as long as Claude runs there. It learns that from
+A terminal tab where you start `claude` by hand shows Claude's sphere instead,
+sparkling while Claude works, as long as Claude runs there. It learns that from
 the title Claude sets, as it has none of Ruche's hooks, so it never turns yellow
 when Claude waits for you. Under a name you gave the tab, which hides that
 title, Claude is told by its program, `claude` or a binary of its native
-installer named after its version (`2.1.337`): the mark shows, but not the
-spinner.
+installer named after its version (`2.1.337`): the sphere shows, but does not
+sparkle.
 
 The daemon tells the app what the shells run, and only a daemon of this build or
 later can: after an update, both take effect once the daemon restarts (**Ruche →
