@@ -17,9 +17,9 @@ use super::waiting::DockBadge;
 
 /// The pill, in fractions of the tile's side: how tall, and the side of its
 /// dots and the room between them.
-const HEIGHT: f64 = 0.275;
-const DOT: f64 = 0.15;
-const GAP: f64 = 0.028;
+const HEIGHT: f64 = 0.24;
+const DOT: f64 = 0.13;
+const GAP: f64 = 0.025;
 
 /// At most that many dots: those that wait come first.
 const MAX_DOTS: usize = 5;
@@ -397,15 +397,8 @@ mod tests {
     fn the_pill_sits_top_right_and_fits_the_tile() {
         // One dot: a round pill in the corner, the dot in its middle.
         let one = layout(100.0, 1);
-        let [x, y, width, height] = [
-            one.pill.origin.x,
-            one.pill.origin.y,
-            one.pill.size.width,
-            one.pill.size.height,
-        ];
-        let near = |value: f64, expected: f64| (value - expected).abs() < 1e-9;
-        assert!(near(width, 27.5) && near(height, 27.5));
-        assert!(near(x, 72.5) && near(y, 72.5));
+        assert_eq!(one.pill.size, NSSize::new(24.0, 24.0));
+        assert_eq!(one.pill.origin, NSPoint::new(76.0, 76.0));
         let dot = one.dots[0];
         let middle = |rect: NSRect| {
             (
