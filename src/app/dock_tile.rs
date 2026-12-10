@@ -1,7 +1,8 @@
 //! Ruche's tile in the Dock: its icon, with a dot for each Claude that waits
 //! for the user, in yellow, then for each at work, in orange, as the sidebar
-//! colors them. Each dot is a square of pixels, like LEDs: those of a Claude
-//! at work light up and go dark, each on a beat of its own. The dots sit on a dark pill in the top right corner, where
+//! colors them. Each dot is a sphere of pixels, like LEDs lit from the top
+//! left: those of a Claude at work light up and go dark, each on a beat of
+//! its own. The dots sit on a dark pill in the top right corner, where
 //! the system puts a badge: on the icon's own yellow and orange, they would
 //! not show. Ruche draws it all itself: macOS shows an app's badge only once
 //! its notifications are allowed badges.
@@ -23,40 +24,83 @@ const GAP: f64 = 0.045;
 /// At most that many dots: those that wait come first.
 const MAX_DOTS: usize = 5;
 
-/// The pill's dark, the sidebar's, and the dots' colors: the theme's
-/// warning yellow for a Claude that waits, Claude's orange for one at work.
+/// The pill's dark, the sidebar's, and the dots' colors: a yellow for a
+/// Claude that waits, Claude's orange for one at work. Fuller than the
+/// sidebar's: shaded as spheres, paler ones turn gray.
 const PILL: u32 = 0x1e1e2e;
-const WAITING: u32 = 0xf9e2af;
+const WAITING: u32 = 0xf6c343;
 const WORKING: u32 = 0xd97757;
 
 /// `NSImageScaleProportionallyUpOrDown`.
 const SCALE_TO_FIT: usize = 3;
 
 /// The pixels of a dot: so many a side, with that much room between them,
-/// against their own side.
-const PIXELS: usize = 3;
-const PIXEL_GAP: f64 = 0.35;
+/// against their own side, those of the corners left out for a disc.
+const PIXELS: usize = 5;
+const PIXEL_GAP: f64 = 0.3;
+
+/// Where the light comes from, toward the viewer: the top left. And how dark
+/// the far side of the sphere gets, and how far its shine goes to white.
+const LIGHT: [f32; 3] = [-0.45, 0.55, 0.7];
+const SHADE_FLOOR: f32 = 0.6;
+const SHINE: f32 = 0.6;
 
 /// A pixel of a Claude at work, from dark to lit, and how lit it is at
 /// least, for the dot to keep its color.
-const WORKING_DARK: u32 = 0xa8492a;
-const WORKING_LIT: u32 = 0xffd0a0;
+const WORKING_DARK: u32 = 0xc2410c;
+const WORKING_LIT: u32 = 0xffb070;
 const LIGHT_FLOOR: f32 = 0.3;
 
-/// Where the pixels of a dot go in its `frame`, row by row.
-fn pixels(frame: NSRect) -> Vec<NSRect> {
+/// A pixel of a dot: where it goes, and how the sphere's light falls on it,
+/// from `SHADE_FLOOR` on its far side to 1 facing the light.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pixel {
+    square: NSRect,
+    shade: f32,
+    /// How far toward white its shine takes it, from 0 to 1.
+    shine: f32,
+}
+
+/// The pixels of a dot in its `frame`, row by row from the bottom: a disc,
+/// shaded as a sphere lit from the top left.
+fn pixels(frame: NSRect) -> Vec<Pixel> {
     let count = PIXELS as f64;
     let side = frame.size.width / (count + (count - 1.0) * PIXEL_GAP);
     let step = side * (1.0 + PIXEL_GAP);
+    let middle = (count - 1.0) / 2.0;
+    let [x, y, z] = LIGHT;
+    let length = (x * x + y * y + z * z).sqrt();
     (0..PIXELS * PIXELS)
-        .map(|index| {
+        .filter_map(|index| {
             let (column, row) = ((index % PIXELS) as f64, (index / PIXELS) as f64);
-            NSRect::new(
-                NSPoint::new(frame.origin.x + column * step, frame.origin.y + row * step),
-                NSSize::new(side, side),
-            )
+            // From the middle, -1 to 1 on each axis, up being up.
+            let (u, v) = ((column - middle) / middle, (row - middle) / middle);
+            let reach = u * u + v * v;
+            if reach > 1.3 {
+                return None;
+            }
+            let depth = (1.0 - reach.min(1.0)).sqrt();
+            let facing = ((u as f32 * x + v as f32 * y + depth as f32 * z) / length).max(0.0);
+            Some(Pixel {
+                square: NSRect::new(
+                    NSPoint::new(frame.origin.x + column * step, frame.origin.y + row * step),
+                    NSSize::new(side, side),
+                ),
+                shade: SHADE_FLOOR + (1.0 - SHADE_FLOOR) * facing,
+                shine: SHINE * facing.powi(8),
+            })
         })
         .collect()
+}
+
+/// `color` as the sphere's light falls on a pixel.
+fn lit(color: u32, pixel: Pixel) -> u32 {
+    let [_, red, green, blue] = color.to_be_bytes();
+    let channel = |value: u8| {
+        let shaded = f32::from(value) * pixel.shade;
+        (shaded + (255.0 - shaded) * pixel.shine).round().min(255.0) as u32
+    };
+    channel(red) << 16 | channel(green) << 8 | channel(blue)
 }
 
 /// Two numbers from 0 to 1 that stay with a pixel of a dot.
@@ -200,14 +244,14 @@ unsafe fn dotted_icon(dots: Vec<u32>, size: NSSize, time: f32) -> Retained<AnyOb
             ];
             fill(&path, PILL);
             for (dot, (frame, color)) in frames.into_iter().zip(&dots).enumerate() {
-                for (pixel, square) in pixels(frame).into_iter().enumerate() {
+                for (index, pixel) in pixels(frame).into_iter().enumerate() {
                     let color = match *color {
-                        WORKING => working_pixel(pixel_light(dot, pixel, time)),
+                        WORKING => working_pixel(pixel_light(dot, index, time)),
                         color => color,
                     };
                     let path: Retained<AnyObject> =
-                        msg_send![class!(NSBezierPath), bezierPathWithRect: square];
-                    fill(&path, color);
+                        msg_send![class!(NSBezierPath), bezierPathWithRect: pixel.square];
+                    fill(&path, lit(color, pixel));
                 }
             }
             Bool::YES
@@ -256,14 +300,61 @@ mod tests {
     }
 
     #[test]
-    fn a_dot_is_a_square_of_pixels_inside_it() {
+    fn a_dot_is_a_disc_of_pixels_lit_from_the_top_left() {
         let frame = NSRect::new(NSPoint::new(10.0, 20.0), NSSize::new(11.0, 11.0));
-        let squares = pixels(frame);
-        assert_eq!(squares.len(), PIXELS * PIXELS);
-        assert_eq!(squares[0].origin, frame.origin);
-        let last = squares[PIXELS * PIXELS - 1];
-        assert!((last.origin.x + last.size.width - 21.0).abs() < 1e-9);
-        assert!((last.origin.y + last.size.height - 31.0).abs() < 1e-9);
+        let disc = pixels(frame);
+        // Its corners left out, all of it inside the dot.
+        assert_eq!(disc.len(), PIXELS * PIXELS - 4);
+        let inside = |pixel: &Pixel| {
+            let square = pixel.square;
+            square.origin.x >= 10.0 - 1e-9
+                && square.origin.y >= 20.0 - 1e-9
+                && square.origin.x + square.size.width <= 21.0 + 1e-9
+                && square.origin.y + square.size.height <= 31.0 + 1e-9
+        };
+        assert!(disc.iter().all(inside));
+        // Brighter toward the light, darker away from it.
+        let at = |x: f64, y: f64| {
+            disc.iter()
+                .min_by(|one, other| {
+                    let distance = |pixel: &&Pixel| {
+                        (pixel.square.origin.x - x).abs() + (pixel.square.origin.y - y).abs()
+                    };
+                    distance(one).total_cmp(&distance(other))
+                })
+                .unwrap()
+        };
+        assert!(at(10.0, 31.0).shade > at(21.0, 20.0).shade);
+        assert!(
+            disc.iter()
+                .all(|pixel| (SHADE_FLOOR..=1.0).contains(&pixel.shade))
+        );
+        // The shine takes the brightest toward white, and darkens nothing.
+        let brightest = *disc
+            .iter()
+            .max_by(|a, b| a.shade.total_cmp(&b.shade))
+            .unwrap();
+        assert!(
+            lit(WAITING, brightest)
+                >= lit(
+                    WAITING,
+                    Pixel {
+                        shine: 0.0,
+                        ..brightest
+                    }
+                )
+        );
+        assert_eq!(
+            lit(
+                0xffffff,
+                Pixel {
+                    shade: 1.0,
+                    shine: 0.0,
+                    ..brightest
+                }
+            ),
+            0xffffff
+        );
     }
 
     #[test]

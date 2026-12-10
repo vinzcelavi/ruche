@@ -220,8 +220,9 @@ Claude's mark otherwise, in the theme's warning color when it waits for you (to
 grant a permission, or to answer a question in the last three lines of its turn) and gray the
 rest of the time. A tab whose Claude waits glows in yellow (or shakes, see `sidebar.waiting_animation`) until you answer. Ruche's icon in the Dock shows a dot for each
 Claude that waits, in yellow, then for each at work, in orange, on a dark pill
-in its top right corner (five at most). Each dot is a square of pixels, like
-LEDs; those of a Claude at work light up and go dark, eight times a second,
+in its top right corner (five at most). Each dot is a sphere of pixels, like
+LEDs lit from the top left; those of a Claude at work light up and go dark,
+eight times a second,
 which costs Ruche and the Dock a couple of percent of a core while Claudes
 work, and nothing otherwise. When one more starts waiting while you are in another app,
 Ruche's icon jumps in the Dock until you come back. An interrupted Claude rests, as its title tells. The star takes
