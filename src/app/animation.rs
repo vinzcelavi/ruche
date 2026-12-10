@@ -12,8 +12,10 @@ use gpui::Context;
 use super::workspace::Workspace;
 use crate::protocol::ClaudeState;
 
-/// How often the window is drawn anew while something moves in the sidebar.
-const FRAME: Duration = Duration::from_millis(50);
+/// How often the window is drawn anew while something moves in the sidebar:
+/// ten times a second, enough for pixels that sparkle, as each frame lays the
+/// whole sidebar out again.
+const FRAME: Duration = Duration::from_millis(100);
 
 /// The animations' clock, from when the app started.
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
