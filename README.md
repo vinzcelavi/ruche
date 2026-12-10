@@ -115,7 +115,9 @@ session; the session it replaces keeps running, hidden.
 the usual macOS keys (by word with `alt`, to the end of the row with `cmd`, undo
 with `cmd-z`). There is no file to name or to save. `cmd-enter` pastes the text
 in the terminal you used last, which comes on screen; pressing `enter` there is
-up to you. The draft stays, until you close its tab.
+up to you. The draft stays, until you close its tab. Files dropped from the
+Finder put their paths where they fall, escaped as a drop in the terminal
+types them, for Claude Code to find the files.
 
 Lines go by Zed's keys: `cmd-shift-enter` opens one above, `cmd-shift-k`
 deletes it, `alt-up` / `alt-down` move it, `alt-shift-up` / `alt-shift-down`

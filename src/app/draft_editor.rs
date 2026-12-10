@@ -1,19 +1,21 @@
 //! The editor of a draft: plain text with line numbers, wrapped to the pane,
 //! and the usual macOS keys. What is written there goes to a terminal with
 //! `cmd-enter`, to a file with `cmd-shift-s`, or out through the clipboard.
+//! Files dropped on it put their paths in the text.
 //! `settings.json` in a draft is colored as Zed colors JSON.
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Font, FontStyle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollWheelEvent,
-    SharedString, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
-    canvas, div, fill, font, point, prelude::*, px, size,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, FontStyle, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
+    ScrollWheelEvent, SharedString, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WrappedLine, actions, canvas, div, fill, font, point, prelude::*, px, size,
 };
 
-use super::terminal_view::{CellMetrics, PADDING};
+use super::terminal_view::{CellMetrics, PADDING, dropped_paths};
 use crate::highlight;
 use crate::settings::Settings;
 use crate::text_buffer::{TextBuffer, Unit};
@@ -410,6 +412,23 @@ impl DraftEditor {
         cx.notify();
     }
 
+    /// Files dropped from the Finder: their paths go where they fell, typed as
+    /// a drop in the terminal types them, so that Claude Code finds the files
+    /// once the draft is pasted there.
+    fn drop_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let text = dropped_paths(paths);
+        if text.is_empty() {
+            return;
+        }
+        window.focus(&self.focus_handle);
+        let revision = self.buffer.revision();
+        if let Some(offset) = self.offset_under(window.mouse_position(), window) {
+            self.buffer.move_to(offset, false);
+        }
+        self.buffer.paste(&text);
+        self.after_edit(revision, cx);
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -776,6 +795,9 @@ impl Render for DraftEditor {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_drop(cx.listener(|editor, files: &ExternalPaths, window, cx| {
+                editor.drop_files(files.paths(), window, cx);
+            }))
             .child(
                 canvas(
                     {
@@ -1037,6 +1059,26 @@ mod tests {
         // Below the text: its end.
         cx.simulate_click(point(px(590.0), px(390.0)), none);
         assert_eq!(head(&editor, cx), text(&editor, cx).len());
+    }
+
+    #[gpui::test]
+    fn dropped_files_put_their_paths_where_they_fall(cx: &mut TestAppContext) {
+        let (editor, _, cx) = open("look at  please", cx);
+        let gap = place(&editor, "look at ".len(), cx);
+        cx.simulate_mouse_move(gap, None, Modifiers::none());
+        // GPUI keeps its `ExternalPaths` to itself: the drop is called as its
+        // listener calls it.
+        let paths = ["/tmp/My shot.png", "/tmp/b.png"].map(PathBuf::from);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.drop_files(&paths, window, cx);
+        });
+        let dropped = "look at /tmp/My\\ shot.png /tmp/b.png  please";
+        assert_eq!(text(&editor, cx), dropped);
+        // Typing goes on after them; one undo takes them away.
+        cx.simulate_input("now");
+        assert_eq!(text(&editor, cx), dropped.replace("  ", " now "));
+        cx.simulate_keystrokes("cmd-z cmd-z");
+        assert_eq!(text(&editor, cx), "look at  please");
     }
 
     #[gpui::test]

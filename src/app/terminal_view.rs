@@ -69,6 +69,15 @@ fn escape_path(path: &str) -> String {
     escaped
 }
 
+/// What a drop of files types: their paths as shell words, each followed by
+/// a space.
+pub(super) fn dropped_paths(paths: &[PathBuf]) -> String {
+    let words = paths
+        .iter()
+        .map(|path| escape_path(&path.to_string_lossy()));
+    words.map(|word| word + " ").collect()
+}
+
 /// Space between the grid and the edges of the terminal area.
 pub(super) const PADDING: f32 = 8.0;
 
@@ -737,11 +746,7 @@ impl TerminalView {
     /// turns an image's path into the image, and the thumbnail shows the first
     /// one.
     fn drop_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
-        let mut text = String::new();
-        for path in paths {
-            text.push_str(&escape_path(&path.to_string_lossy()));
-            text.push(' ');
-        }
+        let text = dropped_paths(paths);
         if text.is_empty() {
             return;
         }
