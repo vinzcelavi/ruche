@@ -3,6 +3,7 @@
 mod about;
 mod assets;
 mod bundle_notifications;
+mod dock_tile;
 mod draft_editor;
 mod drafts;
 mod drag;

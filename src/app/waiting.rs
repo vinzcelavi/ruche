@@ -3,7 +3,6 @@
 //! Ruche, and the Dock tells how many are waiting, next to how many work.
 
 use std::f32::consts::TAU;
-use std::sync::Once;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
@@ -148,7 +147,9 @@ impl Workspace {
             self.dock_badge = badge;
             // Out of the drawing under way.
             cx.defer(move |_| {
-                show_on_dock(badge.label());
+                if !cfg!(test) {
+                    super::dock_tile::show(badge.label());
+                }
                 if let Some(call) = call {
                     call_from_dock(call);
                 }
@@ -196,31 +197,6 @@ fn call_from_dock(call: bool) {
             let request: isize = msg_send![&*app, requestUserAttention: 0usize];
             DOCK_CALL.store(request, Ordering::Relaxed);
         }
-    }
-}
-
-/// The badge on Ruche's icon in the Dock; `None` removes it. macOS shows it
-/// only with the notifications' permission for badges, asked for the first
-/// time there is one.
-fn show_on_dock(label: Option<String>) {
-    if cfg!(test) {
-        return;
-    }
-    static ASKED: Once = Once::new();
-    if label.is_some() && super::bundle_notifications::available() {
-        ASKED.call_once(super::bundle_notifications::ask_permission);
-    }
-    let label = label.map(|label| objc2_foundation::NSString::from_str(&label));
-    // SAFETY: plain AppKit calls on the shared application, which GPUI runs,
-    // on the main thread; a missing label (nil) removes the badge.
-    unsafe {
-        use objc2::rc::Retained;
-        use objc2::runtime::AnyObject;
-        use objc2::{class, msg_send};
-        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-        let tile: Retained<AnyObject> = msg_send![&*app, dockTile];
-        let label: Option<&objc2_foundation::NSString> = label.as_deref();
-        let _: () = msg_send![&*tile, setBadgeLabel: label];
     }
 }
 
