@@ -1,7 +1,7 @@
 //! Ruche's tile in the Dock: its icon, with a badge drawn on it. macOS shows
 //! an app's own badge only when its notifications are allowed badges, which
 //! it asks the user once, when the app first asks to notify; Ruche draws its
-//! badge itself instead, in the system's red.
+//! badge itself instead, in the proportions and the red of the system's.
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -10,10 +10,13 @@ use objc2::{class, msg_send};
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 /// The badge, in fractions of the tile's side: how tall, how large its text,
-/// and the room on each side of the text.
-const HEIGHT: f64 = 0.34;
-const FONT: f64 = 0.24;
+/// and the room on each side of the text. Measured on the system's own.
+const HEIGHT: f64 = 0.4;
+const FONT: f64 = 0.2;
 const PADDING: f64 = 0.1;
+
+/// The system's badge red, in Display P3.
+const RED: [f64; 3] = [0xd7 as f64 / 255.0, 0.0, 0x15 as f64 / 255.0];
 
 /// `NSImageScaleProportionallyUpOrDown`.
 const SCALE_TO_FIT: usize = 3;
@@ -92,7 +95,14 @@ unsafe fn badged_icon(label: String, size: NSSize) -> Retained<AnyObject> {
             let measured: NSSize = msg_send![&*text, sizeWithAttributes: &*attributes(side * FONT)];
             let Layout { frame, font_size } = layout(side, measured.width);
             let attributes = attributes(font_size);
-            let red: Retained<AnyObject> = msg_send![class!(NSColor), systemRedColor];
+            let [red, green, blue] = RED;
+            let red: Retained<AnyObject> = msg_send![
+                class!(NSColor),
+                colorWithDisplayP3Red: red,
+                green: green,
+                blue: blue,
+                alpha: 1.0f64
+            ];
             let _: () = msg_send![&*red, setFill];
             let radius = frame.size.height / 2.0;
             let pill: Retained<AnyObject> = msg_send![
@@ -102,10 +112,15 @@ unsafe fn badged_icon(label: String, size: NSSize) -> Retained<AnyObject> {
                 yRadius: radius
             ];
             let _: () = msg_send![&*pill, fill];
+            // Centered on the height of its figures, as the system's: the
+            // text is drawn from the bottom of its line, under the baseline.
             let text_size: NSSize = msg_send![&*text, sizeWithAttributes: &*attributes];
+            let font: Retained<AnyObject> = msg_send![class!(NSFont), systemFontOfSize: font_size];
+            let cap_height: f64 = msg_send![&*font, capHeight];
+            let descender: f64 = msg_send![&*font, descender];
             let at = NSPoint::new(
                 frame.origin.x + (frame.size.width - text_size.width) / 2.0,
-                frame.origin.y + (frame.size.height - text_size.height) / 2.0,
+                frame.origin.y + (frame.size.height - cap_height) / 2.0 + descender,
             );
             let _: () = msg_send![&*text, drawAtPoint: at, withAttributes: &*attributes];
             Bool::YES
@@ -119,7 +134,7 @@ unsafe fn badged_icon(label: String, size: NSSize) -> Retained<AnyObject> {
     }
 }
 
-/// White bold system text of `font_size`.
+/// White system text of `font_size`.
 ///
 /// # Safety
 ///
@@ -128,7 +143,7 @@ unsafe fn attributes(font_size: f64) -> Retained<NSDictionary<NSString, AnyObjec
     // SAFETY: AppKit's class methods for a font and a color, each under the
     // attribute name that expects it.
     unsafe {
-        let font: Retained<AnyObject> = msg_send![class!(NSFont), boldSystemFontOfSize: font_size];
+        let font: Retained<AnyObject> = msg_send![class!(NSFont), systemFontOfSize: font_size];
         let white: Retained<AnyObject> = msg_send![class!(NSColor), whiteColor];
         let keys = ["NSFont", "NSColor"].map(NSString::from_str);
         NSDictionary::from_retained_objects(&keys.each_ref().map(|key| &**key), &[font, white])
@@ -143,9 +158,9 @@ mod tests {
     fn the_badge_sits_top_right_and_fits_the_tile() {
         // A short text: a round badge in the corner, at the full font.
         let short = layout(100.0, 13.0);
-        assert_eq!(short.frame.size, NSSize::new(34.0, 34.0));
-        assert_eq!(short.frame.origin, NSPoint::new(66.0, 66.0));
-        assert_eq!(short.font_size, 24.0);
+        assert_eq!(short.frame.size, NSSize::new(40.0, 40.0));
+        assert_eq!(short.frame.origin, NSPoint::new(60.0, 60.0));
+        assert_eq!(short.font_size, 20.0);
         // Wider: a pill that grows to the left.
         let wide = layout(100.0, 50.0);
         assert_eq!(wide.frame.size.width, 70.0);
@@ -154,6 +169,6 @@ mod tests {
         let too_wide = layout(100.0, 160.0);
         assert_eq!(too_wide.frame.size.width, 100.0);
         assert_eq!(too_wide.frame.origin.x, 0.0);
-        assert_eq!(too_wide.font_size, 24.0 * 0.5);
+        assert_eq!(too_wide.font_size, 20.0 * 0.5);
     }
 }
