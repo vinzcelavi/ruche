@@ -905,12 +905,13 @@ struct Conversation {
 }
 
 /// The program and arguments of a new session: a login interactive shell,
-/// which for a Claude session first runs its account's command and stays once
-/// it exits. The command resumes the conversation when there is one, and is
-/// given Ruche's `hooks` settings file when there is one, and `editor` as its
-/// `$VISUAL`. When the account is no longer in the settings, the tab says so
-/// rather than start another one: it keeps its conversation for when the
-/// account is back.
+/// which for a Claude session runs its account's command and ends with it, so
+/// that the tab closes. The shell stays when the command fails, or when the
+/// account is gone, for what it printed to stay readable. The command resumes
+/// the conversation when there is one, and is given Ruche's `hooks` settings
+/// file when there is one, and `editor` as its `$VISUAL`. When the account is
+/// no longer in the settings, the tab says so rather than start another one:
+/// it keeps its conversation for when the account is back.
 fn command_line(
     settings: &Settings,
     kind: SessionKind,
@@ -934,16 +935,21 @@ fn command_line(
                 }
                 // For ctrl-g, which opens the prompt in it. Set for this
                 // command alone, after the shell's own startup files.
-                match editor {
+                let command = match editor {
                     Some(editor) => format!("VISUAL={} {command}", shell_quote(editor)),
                     None => command,
-                }
+                };
+                format!("{command} || exec {} -l -i", shell_quote(shell))
             }
             None => {
                 let account = conversation.account.as_deref().unwrap_or_default();
                 let message =
                     format!("Ruche: the settings have no account “{account}” (new_tab.accounts)");
-                format!("echo {}", shell_quote(&message))
+                format!(
+                    "echo {}; exec {} -l -i",
+                    shell_quote(&message),
+                    shell_quote(shell)
+                )
             }
         };
         // In a shell of its own, deaf to ctrl-c: one pressed while waiting
@@ -953,10 +959,7 @@ fn command_line(
             delay => format!("/bin/sh -c 'trap \"\" INT; sleep {delay}'; "),
         };
         args.push("-c".to_string());
-        args.push(format!(
-            "{wait}{command}; exec {} -l -i",
-            shell_quote(shell)
-        ));
+        args.push(format!("{wait}{command}"));
     }
     (shell.clone(), args)
 }
@@ -1021,9 +1024,12 @@ mod tests {
         );
         let (program, args) = line(SessionKind::Claude, None, None, None);
         assert_eq!(program, "/bin/zsh");
-        assert_eq!(args, ["-l", "-i", "-c", "claude; exec '/bin/zsh' -l -i"]);
+        assert_eq!(args, ["-l", "-i", "-c", "claude || exec '/bin/zsh' -l -i"]);
         let (_, args) = line(SessionKind::Claude, None, Some("abc-123"), None);
-        assert_eq!(args[3], "claude --resume 'abc-123'; exec '/bin/zsh' -l -i");
+        assert_eq!(
+            args[3],
+            "claude --resume 'abc-123' || exec '/bin/zsh' -l -i"
+        );
         let hooks = Path::new("/state dir/claude-settings.json");
         let (_, args) = line(
             SessionKind::Claude,
@@ -1033,7 +1039,7 @@ mod tests {
         );
         assert_eq!(
             args[3],
-            "claude-work --resume 'abc-123' --settings '/state dir/claude-settings.json'; exec '/bin/zsh' -l -i"
+            "claude-work --resume 'abc-123' --settings '/state dir/claude-settings.json' || exec '/bin/zsh' -l -i"
         );
         // An account that is gone is not replaced by another.
         let (_, args) = line(
@@ -1052,7 +1058,7 @@ mod tests {
         let (_, args) = command_line(&settings, SessionKind::Claude, &delayed, None, None);
         assert_eq!(
             args[3],
-            "/bin/sh -c 'trap \"\" INT; sleep 3'; claude; exec '/bin/zsh' -l -i"
+            "/bin/sh -c 'trap \"\" INT; sleep 3'; claude || exec '/bin/zsh' -l -i"
         );
         // Claude gets Ruche as its editor; a plain shell gets none of this.
         let plain = Conversation::default();
@@ -1060,7 +1066,7 @@ mod tests {
         let (_, args) = command_line(&settings, SessionKind::Claude, &plain, None, editor);
         assert_eq!(
             args[3],
-            "VISUAL='/Ruche.app/ruche edit' claude; exec '/bin/zsh' -l -i"
+            "VISUAL='/Ruche.app/ruche edit' claude || exec '/bin/zsh' -l -i"
         );
         let (_, args) = command_line(&settings, SessionKind::Shell, &plain, Some(hooks), editor);
         assert_eq!(args, ["-l", "-i"]);

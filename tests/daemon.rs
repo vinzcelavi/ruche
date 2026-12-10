@@ -51,6 +51,12 @@ fn start(name: &str, command: &str) -> (Daemon, DaemonConfig) {
     (Daemon::start(config.clone()).unwrap(), config)
 }
 
+/// A command standing in for Claude that prints `words` then its arguments,
+/// and keeps running as Claude does until it is quit.
+fn printing(words: &str) -> String {
+    format!("sh -c 'echo {words} \"$@\"; cat' sh")
+}
+
 /// Receives until `pick` returns something; panics on timeout or hang-up.
 fn recv_until<T>(
     connection: &mut Connection,
@@ -197,7 +203,7 @@ fn process_exists(pid: i32) -> bool {
 
 #[test]
 fn input_is_echoed_then_the_shell_stays_and_sees_resizes() {
-    let (daemon, config) = start("input", "echo fake claude started; cat");
+    let (daemon, config) = start("input", "echo fake claude started; cat; false");
     let id = create(&mut connect(&config), SessionKind::Claude);
     let mut viewer = Viewer::attach(&config, id);
     viewer.wait_for_text("fake claude started");
@@ -206,7 +212,8 @@ fn input_is_echoed_then_the_shell_stays_and_sees_resizes() {
     viewer.type_text("ping pong\n");
     viewer.wait_for(|viewer| viewer.screen.text().matches("ping pong").count() == 2);
 
-    // ctrl-d ends the command; the shell takes over in the same session.
+    // ctrl-d ends the command, which fails: the shell takes over in the same
+    // session, for what it printed to stay readable.
     viewer.type_text("\u{4}");
     viewer.type_text("echo shell-$((6*7))\n");
     viewer.wait_for_text("shell-42");
@@ -302,15 +309,14 @@ fn exit_is_reported_to_every_client_and_closes_the_tab() {
     let id = create(&mut connect(&config), SessionKind::Claude);
     let mut viewer = Viewer::attach(&config, id);
     viewer.wait_for_text("started");
-    // ctrl-d ends the command, then `exit 7` ends the shell that stayed.
+    // ctrl-d ends the command as /exit ends Claude: no shell is left behind.
     viewer.type_text("\u{4}");
-    viewer.type_text("exit 7\n");
     let status = recv_until(&mut observer, |message| match message {
         ServerMessage::Exited { id: exited, status } if exited == id => Some(status),
         _ => None,
     });
-    assert_eq!(status, Some(7));
-    // Whatever the code, the tab goes with its process.
+    assert_eq!(status, Some(0));
+    // The tab goes with its process.
     recv_until(&mut observer, |message| match message {
         ServerMessage::Sessions(sessions) if sessions.is_empty() => Some(()),
         _ => None,
@@ -320,7 +326,7 @@ fn exit_is_reported_to_every_client_and_closes_the_tab() {
 
 #[test]
 fn create_snapshot_and_close() {
-    let (daemon, config) = start("create", "printf 'hello from the fake command\\n'");
+    let (daemon, config) = start("create", "printf 'hello from the fake command\\n'; cat");
     let mut connection = connect(&config);
     let mut observer = connect(&config);
 
@@ -509,7 +515,7 @@ fn a_daemon_that_never_comes_up_is_an_error() {
 
 #[test]
 fn close_without_force_spares_a_busy_session() {
-    let (daemon, config) = start("busy", "cat");
+    let (daemon, config) = start("busy", "cat; false");
     let id = create(&mut connect(&config), SessionKind::Claude);
     let mut viewer = Viewer::attach(&config, id);
     // The fake command holds the terminal.
@@ -522,7 +528,7 @@ fn close_without_force_spares_a_busy_session() {
     });
     assert_eq!(process, "cat");
 
-    // Once the command is over only the shell is left: nothing to confirm.
+    // Once the command has failed only the shell is left: nothing to confirm.
     viewer.type_text("\u{4}");
     viewer.type_text("echo idle-$((1+1))\n");
     viewer.wait_for_text("idle-2");
@@ -575,7 +581,10 @@ fn clients_that_ask_are_told_what_the_shells_run() {
 
 #[test]
 fn titles_follow_the_program_until_the_user_names_the_tab() {
-    let (daemon, config) = start("titles", "printf '\\033]2;from the program\\007'; cat");
+    let (daemon, config) = start(
+        "titles",
+        "printf '\\033]2;from the program\\007'; cat; false",
+    );
     let mut connection = connect(&config);
     let id = create(&mut connection, SessionKind::Claude);
     let mut title_is = |expected: &str| {
@@ -692,7 +701,7 @@ fn a_killed_session_stays_and_can_be_restarted() {
 
 #[test]
 fn add_dir_is_typed_only_where_claude_runs() {
-    let (daemon, config) = start("add-dir", "cat");
+    let (daemon, config) = start("add-dir", "cat; false");
     let id = create(&mut connect(&config), SessionKind::Claude);
     let mut viewer = Viewer::attach(&config, id);
     let error_for = |viewer: &mut Viewer, id: SessionId, path: &str| {
@@ -717,7 +726,8 @@ fn add_dir_is_typed_only_where_claude_runs() {
     let error = error_for(&mut viewer, id, "/a\n/b");
     assert!(error.contains("unusable"), "{error}");
 
-    // Back to the bare shell: nothing is typed into it.
+    // Back to the bare shell, the command having failed: nothing is typed
+    // into it.
     viewer.type_text("\u{4}");
     viewer.type_text("echo idle-$((1+1))\n");
     viewer.wait_for_text("idle-2");
@@ -942,7 +952,7 @@ fn a_fresh_daemon_recreates_the_saved_tabs() {
     let config = config("restore");
     let settings = serde_json::json!({
         "terminal": { "shell": { "program": "/bin/sh" } },
-        "new_tab": { "cwd": config.state_dir, "command": "echo fake claude", "status_hooks": false },
+        "new_tab": { "cwd": config.state_dir, "command": printing("fake claude"), "status_hooks": false },
     });
     std::fs::write(&config.settings_path, settings.to_string()).unwrap();
     let dir = config.state_dir.display().to_string();
@@ -1622,7 +1632,7 @@ fn a_tab_keeps_its_account_after_the_daemon_is_gone() {
             "cwd": config.state_dir,
             "command": "echo usual:",
             "status_hooks": false,
-            "accounts": [{ "name": "work", "command": "echo work:" }],
+            "accounts": [{ "name": "work", "command": printing("work:") }],
         },
     });
     std::fs::write(&config.settings_path, settings.to_string()).unwrap();

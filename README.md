@@ -39,7 +39,7 @@ understand each other.
 
 | Keys | Action |
 |---|---|
-| `cmd-t` | New Claude tab: a login shell in `new_tab.cwd` that runs `new_tab.command`; the shell stays when the command exits |
+| `cmd-t` | New Claude tab: a login shell in `new_tab.cwd` that runs `new_tab.command`; the tab closes when the command exits, and the shell stays only when it fails |
 | `cmd-shift-t` | The same with the other account, the first of `new_tab.accounts` |
 | `cmd-alt-t` | New plain shell tab |
 | `cmd-n` | New draft: a tab of plain text (see below) |

@@ -476,7 +476,7 @@ mod tests {
         // The file says the same, and keeps the rest.
         let saved = Settings::load_from(&config.settings_path);
         assert_eq!(saved.theme.dark, "Catppuccin Mocha");
-        assert_eq!(saved.new_tab.command, "echo fake claude");
+        assert_eq!(saved.new_tab.command, "echo fake claude; false");
 
         // The light mode has its own theme and its own list.
         workspace.update_in(cx, |workspace, window, cx| {

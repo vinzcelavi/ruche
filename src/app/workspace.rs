@@ -1793,7 +1793,8 @@ pub(super) mod test_support {
 
     /// A daemon on a fresh directory under `target/tmp`, whose sessions run
     /// `/bin/sh` and whose Claude tabs run `echo fake claude`; never the real
-    /// `claude`.
+    /// `claude`. It ends with a failure, so that the shell stays behind it, as
+    /// it does when Claude fails.
     pub fn start_daemon(name: &str) -> (Daemon, DaemonConfig) {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp"))
             .join(format!("w-{name}"));
@@ -1801,7 +1802,7 @@ pub(super) mod test_support {
         std::fs::create_dir_all(&dir).unwrap();
         let settings = serde_json::json!({
             "terminal": { "shell": { "program": "/bin/sh" } },
-            "new_tab": { "cwd": dir, "command": "echo fake claude", "status_hooks": false },
+            "new_tab": { "cwd": dir, "command": "echo fake claude; false", "status_hooks": false },
         });
         let config = DaemonConfig {
             settings_path: dir.join("settings.json"),
@@ -1949,7 +1950,7 @@ mod tests {
         cx.simulate_prompt_answer("Ok");
         set_accounts(serde_json::json!([{
             "name": "work",
-            "command": "echo hello from work",
+            "command": "echo hello from work; false",
             "folders": [config.state_dir.join("work")],
         }]));
         workspace.update_in(cx, |workspace, window, cx| {
@@ -2736,7 +2737,7 @@ mod tests {
         // Like saving the file in an editor.
         let edited = serde_json::json!({
             "terminal": { "shell": { "program": "/bin/sh" } },
-            "new_tab": { "cwd": config.state_dir, "command": "echo fake claude", "status_hooks": false },
+            "new_tab": { "cwd": config.state_dir, "command": "echo fake claude; false", "status_hooks": false },
             "theme": { "mode": "light" },
             "buffer_font_size": 24,
             "ui_font_size": 18,
@@ -2805,7 +2806,7 @@ mod tests {
         let write_settings = |theme: &str| {
             let settings = serde_json::json!({
                 "terminal": { "shell": { "program": "/bin/sh" } },
-                "new_tab": { "cwd": config.state_dir, "command": "echo fake claude", "status_hooks": false },
+                "new_tab": { "cwd": config.state_dir, "command": "echo fake claude; false", "status_hooks": false },
                 "theme": { "mode": "dark", "dark": theme },
             });
             std::fs::write(&config.settings_path, settings.to_string()).unwrap();
