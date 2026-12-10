@@ -1,6 +1,7 @@
 //! What reminds the user of a Claude that waits for them: its tab shakes as
 //! long as it waits, Ruche's icon jumps in the Dock until the user comes to
-//! Ruche, and the Dock tells how many are waiting, next to how many work.
+//! Ruche, and its icon in the Dock shows a dot for each that waits, next to
+//! one for each that works.
 
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -113,19 +114,6 @@ pub(super) struct DockBadge {
     pub waiting: usize,
 }
 
-impl DockBadge {
-    /// Its text: the Claudes at work, then those that wait after a `!`, such
-    /// as `3 · !1`. None when no Claude does either.
-    fn label(self) -> Option<String> {
-        match (self.working, self.waiting) {
-            (0, 0) => None,
-            (working, 0) => Some(working.to_string()),
-            (0, waiting) => Some(format!("!{waiting}")),
-            (working, waiting) => Some(format!("{working} · !{waiting}")),
-        }
-    }
-}
-
 impl Workspace {
     /// How many tabs have their Claude in `state`.
     fn tabs_in(&self, state: ClaudeState) -> usize {
@@ -148,7 +136,7 @@ impl Workspace {
             // Out of the drawing under way.
             cx.defer(move |_| {
                 if !cfg!(test) {
-                    super::dock_tile::show(badge.label());
+                    super::dock_tile::show(badge);
                 }
                 if let Some(call) = call {
                     call_from_dock(call);
@@ -262,15 +250,6 @@ mod tests {
         assert!(at(wiggle * 0.999).abs() < 0.01);
         assert_eq!(at(wiggle + 0.1), 0.0);
         assert_eq!(at(WIGGLE_CYCLE.as_secs_f32() * 0.999), 0.0);
-    }
-
-    #[test]
-    fn the_badge_tells_the_working_then_the_waiting() {
-        let badge = |working, waiting| DockBadge { working, waiting }.label();
-        assert_eq!(badge(0, 0), None);
-        assert_eq!(badge(3, 0).as_deref(), Some("3"));
-        assert_eq!(badge(3, 1).as_deref(), Some("3 · !1"));
-        assert_eq!(badge(0, 2).as_deref(), Some("!2"));
     }
 
     #[gpui::test]
