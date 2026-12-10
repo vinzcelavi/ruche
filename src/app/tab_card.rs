@@ -271,6 +271,7 @@ impl Workspace {
             let _ = workspace.update(cx, |workspace, cx| {
                 let known = workspace.tab_cards.details.entry(id).or_default();
                 known.branch = found.branch;
+                known.worktree = found.worktree;
                 known.status = found.status.or(known.status.take());
                 cx.notify();
             });
@@ -426,7 +427,8 @@ impl Workspace {
             Ok(inside) if !inside.as_os_str().is_empty() => inside.display().to_string(),
             _ => short_path(&holder.display().to_string(), home),
         };
-        line.flex_wrap()
+        line.debug_selector(|| "worktree".to_string())
+            .flex_wrap()
             .max_w(px(room))
             .text_color(orange)
             .child(
@@ -711,6 +713,61 @@ mod tests {
         cx.simulate_mouse_down(on_first, MouseButton::Right, none);
         draw(cx);
         assert_eq!(open_card(&workspace, cx), None);
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn the_card_tells_the_worktree_claude_is_in(cx: &mut TestAppContext) {
+        use crate::protocol::{ClientMessage, HookEvent};
+        let (daemon, config) = start_daemon("tab-card-worktree");
+        // A repository, and a worktree Claude Code added to it.
+        let repository = config.state_dir.join("repo");
+        let worktree = repository.join(".claude/worktrees/fix");
+        let git_dir = repository.join(".git/worktrees/fix");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/fix-it").unwrap();
+        let gitdir = format!("gitdir: {}", git_dir.display());
+        std::fs::write(worktree.join(".git"), gitdir).unwrap();
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let id = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        // Claude tells where it is.
+        let cwd = worktree.display().to_string();
+        workspace.update(cx, |workspace, cx| {
+            let hook = ClientMessage::Hook {
+                id,
+                event: HookEvent::PostToolUse,
+                claude_session_id: None,
+                message: None,
+                cwd: Some(cwd.clone()),
+                config_dir: None,
+            };
+            workspace.send(hook, cx);
+        });
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.sessions[0].cwd == cwd
+        });
+        draw(cx);
+
+        let on_tab = cx.debug_bounds("tab-0").unwrap().center();
+        cx.simulate_mouse_move(on_tab, None, Modifiers::none());
+        cx.executor().advance_clock(OPEN_DELAY);
+        cx.run_until_parked();
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.tab_cards.details.contains_key(&id)
+        });
+        draw(cx);
+        workspace.read_with(cx, |workspace, _| {
+            let details = &workspace.tab_cards.details[&id];
+            assert_eq!(details.branch.as_deref(), Some("fix-it"));
+            let found = details.worktree.as_ref().unwrap();
+            assert_eq!(
+                (found.name.as_str(), &found.repository),
+                ("fix", &repository)
+            );
+        });
+        assert!(cx.debug_bounds("worktree").is_some());
         daemon.shutdown();
     }
 

@@ -851,3 +851,21 @@ warnings`, `cargo test` (215 + 3 + 35 + 1 tests, all green).
 - `docs/BRIEF.md` still says "when the turn ends on a question" in the hooks
   table; the README says "in the last three lines".
 
+
+## Session 2026-12-10 21:13
+
+- Branch: `afk/2026-12-10-2113`
+- Start: 2026-12-10 21:13
+- Scope: the three items of M15 in `docs/TODO.md` only (the tab card follows
+  Claude into its worktrees). The user's daemon is not restarted.
+- The working tree was clean at the start.
+
+### Items
+
+#### 1. The worktree line never shows — done
+
+- `fetch_details` in `src/app/tab_card.rs` now stores the worktree it reads,
+  as it did the branch. The line gets a debug selector, `worktree`.
+- Test `the_card_tells_the_worktree_claude_is_in`: a fake repository with a
+  worktree under `.claude/worktrees/fix`, a hook that puts the tab there, the
+  card open on it: worktree `fix`, branch `fix-it`, the line drawn.
