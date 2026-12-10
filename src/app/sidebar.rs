@@ -17,7 +17,7 @@ use super::assets;
 use super::drafts::{Draft, is_draft};
 use super::processes::{SHIMMER_CYCLE, shimmer_strips};
 use super::project_icons::PROJECT_ICON_SIZE;
-use super::tab_card::CARD_GAP;
+use super::tab_card::{CARD_GAP, SLIDE_PAUSE, SLIDE_SPEED, slid};
 use super::tab_git::{Author, TabGit};
 use super::workspace::Workspace;
 use crate::groups::{Project, Section};
@@ -1872,8 +1872,9 @@ impl Workspace {
     }
 
     /// A tab's branch under its title: the branch icon, then its name in the
-    /// terminal's font, both in a gray fainter than any title, the name fading
-    /// out when it is too long.
+    /// terminal's font, both in a gray fainter than any title. A name too long
+    /// fades out; under the pointer, as on the tab's card, it shows its start,
+    /// then slides to its end.
     fn branch_line(
         &self,
         id: SessionId,
@@ -1885,6 +1886,46 @@ impl Workspace {
         let family: SharedString = self.settings.buffer_font_family.clone().into();
         let room = self.title_room(id, indent) - BRANCH_ICON_SIZE - BRANCH_ICON_GAP;
         let gray = self.theme.text_faint();
+        let name: SharedString = git.branch.into();
+        let run = TextRun {
+            len: name.len(),
+            font: font(family.clone()),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let width = f32::from(
+            window
+                .text_system()
+                .layout_line(&name, px(size), &[run], None)
+                .width,
+        );
+        let hidden = width - room;
+        let name = if self.hovered_tab == Some(id) && hidden > 0.0 {
+            let slide = Duration::from_secs_f32(hidden / SLIDE_SPEED);
+            let whole = SLIDE_PAUSE + slide;
+            let pause = SLIDE_PAUSE.div_duration_f32(whole);
+            div().w(px(room)).overflow_hidden().child(
+                div()
+                    .debug_selector(|| "sliding-branch".to_string())
+                    .relative()
+                    .child(name)
+                    .with_animation(
+                        ("branch-slide", id as usize),
+                        Animation::new(whole).with_easing(move |progress| slid(progress, pause)),
+                        move |name, slid| name.left(px(-hidden * slid)),
+                    ),
+            )
+        } else {
+            div().min_w_0().overflow_hidden().child(fading_text(
+                name,
+                family.clone(),
+                px(size),
+                room,
+                window,
+            ))
+        };
         div()
             .flex()
             .items_center()
@@ -1902,13 +1943,7 @@ impl Workspace {
                     .size(px(BRANCH_ICON_SIZE))
                     .text_color(gray),
             )
-            .child(div().min_w_0().overflow_hidden().child(fading_text(
-                git.branch.into(),
-                family,
-                px(size),
-                room,
-                window,
-            )))
+            .child(name)
     }
 
     /// Who made the last commit of a tab's branch, the user included, unless
@@ -2097,6 +2132,29 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(height(cx), px(tall_tab_height(ui_font_size)));
+
+        // A branch too long for its line slides, only under the pointer.
+        let sliding = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.debug_bounds("sliding-branch").is_some()
+        };
+        workspace.update(cx, |workspace, cx| {
+            let git = workspace.git.get_mut(&id).unwrap();
+            git.branch = "feat/a-branch-whose-name-goes-on-and-on-past-the-sidebar".to_string();
+            cx.notify();
+        });
+        assert!(!sliding(cx));
+        workspace.update(cx, |workspace, cx| {
+            workspace.hovered_tab = Some(id);
+            cx.notify();
+        });
+        // GPUI keeps the bounds of what it drew in an earlier frame: once
+        // seen, the slide cannot be told gone this way.
+        assert!(sliding(cx));
+        workspace.update(cx, |workspace, cx| {
+            workspace.hovered_tab = None;
+            cx.notify();
+        });
 
         // Compact, each tab keeps to one line.
         workspace.update(cx, |workspace, cx| {

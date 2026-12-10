@@ -47,8 +47,8 @@ const DETAIL_GROUP: &str = "detail";
 
 /// Under the pointer, a branch too long for its line shows its start for that
 /// long, then slides to its end at that speed, in pixels per second.
-const SLIDE_PAUSE: Duration = Duration::from_millis(500);
-const SLIDE_SPEED: f32 = 60.0;
+pub(super) const SLIDE_PAUSE: Duration = Duration::from_millis(500);
+pub(super) const SLIDE_SPEED: f32 = 60.0;
 
 /// That button and its icon. It is larger than its place in the line.
 const COPY_BUTTON_SIZE: f32 = 22.0;
@@ -90,7 +90,7 @@ fn without_start(name: &str, columns: usize) -> String {
 
 /// How far the slide is when `progress` of the whole is over, of which `pause`
 /// is spent at the start. All from 0 to 1.
-fn slid(progress: f32, pause: f32) -> f32 {
+pub(super) fn slid(progress: f32, pause: f32) -> f32 {
     ease_in_out(((progress - pause) / (1.0 - pause)).clamp(0.0, 1.0))
 }
 
