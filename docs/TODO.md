@@ -147,3 +147,15 @@ before building: do not start it in AFK.
   - File on its own: a tab whose directory is a worktree of a project's repository goes under that project by itself, named after its worktree
   - Create: a new Claude tab in a project can start in a fresh worktree, so that several Claudes work side by side without touching the same files
   - Clean up: closing such a tab offers to remove its worktree when nothing in it is uncommitted
+
+## M15 — The tab card follows Claude into its worktrees
+
+Asked by the user on 2026-12-10, settled: fine in AFK (unlike M14). Their
+words: "dans la popover le worktree ne se met pas à jour lorsqu'on switch via
+l'instance de Claude […] il faudrait mettre : le chemin du projet (sans le
+.claude/worktrees/{nom}), le nom du worktree avec une icon devant (comme pour la
+branche) et le tout en orange foncé".
+
+- [ ] The worktree line never shows: `fetch_details` (`src/app/tab_card.rs`) computes `worktree` but only stores `branch` and `status`. Store it, and test that the card shows it for a tab in a worktree (a fake one, as in `git_branch`'s tests)
+- [ ] The card shows the repository, not the worktree Claude is in. Seen on 2026-12-10: tab 82 (account `pictarine`) ran all day in `~/pictarine/mobile-mockups/.claude/worktrees/creative-print-product-page` after `EnterWorktree` (its `claude` process's cwd, per `lsof`, and its transcript's `cwd` both say so), yet its card showed `~/pictarine/mobile-mockups` and that folder's branch. So the `cwd` in Claude's hooks does not follow `EnterWorktree`, while Claude's process does. Lead: in the daemon's poll (`refresh_cwd`, `process_cwd` in `src/daemon/session.rs`), also read the cwd of the tab's foreground process (Claude), and let it win over the hooks' when it changed since their last report; `docs/BRIEF.md` says the hooks' `cwd` follows Claude's `cd`s, unverified. Test with a fake command that changes its own directory (`sh -c 'cd /usr/share && exec sleep 60'`), never the real `claude`. Do not restart the user's daemon: tell them it takes a restart
+- [ ] In a worktree, the card reads: the project's path (the repository's, without `.claude/worktrees/<name>`), then the worktree's name with an icon before it, as the branch line has one; both lines in Claude's darker orange (`WORKTREE_COLOR`). The branch line stays as it is. Which path the folder's copy button copies, and the icon (the folder already there, or a Phosphor one such as `tree-structure`): choose, and log the choice under "À valider"
