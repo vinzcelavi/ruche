@@ -18,17 +18,18 @@ use super::waiting::DockBadge;
 /// The pill, in fractions of the tile's side: how tall, and the side of its
 /// dots and the room between them.
 const HEIGHT: f64 = 0.24;
-const DOT: f64 = 0.11;
-const GAP: f64 = 0.045;
+const DOT: f64 = 0.13;
+const GAP: f64 = 0.025;
 
 /// At most that many dots: those that wait come first.
 const MAX_DOTS: usize = 5;
 
-/// The pill's dark, the sidebar's, and the dots' colors: a yellow for a
-/// Claude that waits, Claude's orange for one at work. Fuller than the
-/// sidebar's: shaded as spheres, paler ones turn gray.
+/// The pill's dark, the sidebar's, and the dots' colors: a neon yellow for
+/// a Claude that waits, Claude's orange for one at work, whose pixels
+/// `working_pixel` colors. Fuller than the sidebar's: shaded as spheres,
+/// paler ones turn gray.
 const PILL: u32 = 0x1e1e2e;
-const WAITING: u32 = 0xf6c343;
+const WAITING: u32 = 0xffd400;
 const WORKING: u32 = 0xd97757;
 
 /// `NSImageScaleProportionallyUpOrDown`.
@@ -37,19 +38,20 @@ const SCALE_TO_FIT: usize = 3;
 /// The pixels of a dot: so many a side, with that much room between them,
 /// against their own side, those of the corners left out for a disc.
 const PIXELS: usize = 5;
-const PIXEL_GAP: f64 = 0.3;
+const PIXEL_GAP: f64 = 0.25;
 
 /// Where the light comes from, toward the viewer: the top left. And how dark
-/// the far side of the sphere gets, and how far its shine goes to white.
+/// the far side of the sphere gets, a little, for its colors to stay neon,
+/// and how far its shine goes to white.
 const LIGHT: [f32; 3] = [-0.45, 0.55, 0.7];
-const SHADE_FLOOR: f32 = 0.6;
-const SHINE: f32 = 0.6;
+const SHADE_FLOOR: f32 = 0.88;
+const SHINE: f32 = 0.9;
 
-/// A pixel of a Claude at work, from dark to lit, and how lit it is at
-/// least, for the dot to keep its color.
-const WORKING_DARK: u32 = 0xc2410c;
-const WORKING_LIT: u32 = 0xffb070;
-const LIGHT_FLOOR: f32 = 0.3;
+/// A pixel of a Claude at work, from a neon orange to near white as it
+/// lights up, and how lit it is at least: a little, the dark already bright.
+const WORKING_DARK: u32 = 0xff5000;
+const WORKING_LIT: u32 = 0xfff3c0;
+const LIGHT_FLOOR: f32 = 0.12;
 
 /// A pixel of a dot: where it goes, and how the sphere's light falls on it,
 /// from `SHADE_FLOOR` on its far side to 1 facing the light.
@@ -126,11 +128,13 @@ fn pixel_light(dot: usize, pixel: usize, time: f32) -> f32 {
     LIGHT_FLOOR + (1.0 - LIGHT_FLOOR) * wave * wave
 }
 
-/// The color of a pixel of a Claude at work, lit `light` from 0 to 1.
-fn working_pixel(light: f32) -> u32 {
-    let [dark, lit] = [WORKING_DARK, WORKING_LIT].map(u32::to_be_bytes);
+/// The color of a pixel of a Claude at work, lit `light` from 0 to 1: its
+/// dark as the sphere's light falls on it, its light its own, as an LED's,
+/// which no shade dims: shaded, a near white turns gray.
+fn working_pixel(light: f32, pixel: Pixel) -> u32 {
+    let [dark, bright] = [lit(WORKING_DARK, pixel), WORKING_LIT].map(u32::to_be_bytes);
     let channel = |index: usize| {
-        let (from, to) = (f32::from(dark[index]), f32::from(lit[index]));
+        let (from, to) = (f32::from(dark[index]), f32::from(bright[index]));
         (from + (to - from) * light).round() as u32
     };
     channel(1) << 16 | channel(2) << 8 | channel(3)
@@ -246,12 +250,12 @@ unsafe fn dotted_icon(dots: Vec<u32>, size: NSSize, time: f32) -> Retained<AnyOb
             for (dot, (frame, color)) in frames.into_iter().zip(&dots).enumerate() {
                 for (index, pixel) in pixels(frame).into_iter().enumerate() {
                     let color = match *color {
-                        WORKING => working_pixel(pixel_light(dot, index, time)),
-                        color => color,
+                        WORKING => working_pixel(pixel_light(dot, index, time), pixel),
+                        color => lit(color, pixel),
                     };
                     let path: Retained<AnyObject> =
                         msg_send![class!(NSBezierPath), bezierPathWithRect: pixel.square];
-                    fill(&path, lit(color, pixel));
+                    fill(&path, color);
                 }
             }
             Bool::YES
@@ -372,8 +376,21 @@ mod tests {
         // Not all together.
         let at = |pixel| pixel_light(0, pixel, 0.7);
         assert!((0..PIXELS * PIXELS).any(|pixel| (at(pixel) - at(0)).abs() > 0.2));
-        assert_eq!(working_pixel(0.0), WORKING_DARK);
-        assert_eq!(working_pixel(1.0), WORKING_LIT);
+        // Its dark shaded as the sphere, its light its own, even on the far side.
+        let square = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0));
+        let facing = Pixel {
+            square,
+            shade: 1.0,
+            shine: 0.0,
+        };
+        let far = Pixel {
+            shade: SHADE_FLOOR,
+            ..facing
+        };
+        assert_eq!(working_pixel(0.0, facing), WORKING_DARK);
+        assert_eq!(working_pixel(0.0, far), lit(WORKING_DARK, far));
+        assert_eq!(working_pixel(1.0, facing), WORKING_LIT);
+        assert_eq!(working_pixel(1.0, far), WORKING_LIT);
     }
 
     #[test]
