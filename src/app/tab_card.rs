@@ -94,6 +94,37 @@ pub(super) fn slid(progress: f32, pause: f32) -> f32 {
     ease_in_out(((progress - pause) / (1.0 - pause)).clamp(0.0, 1.0))
 }
 
+/// Where the card says a tab in `worktree` is: in its project, as if the
+/// worktree were the repository itself, when Claude Code put it there, under
+/// `.claude/worktrees/<name>`. One elsewhere keeps its own path.
+fn project_path(cwd: &str, worktree: &git_branch::Worktree) -> String {
+    if !worktree.root.starts_with(&worktree.repository) {
+        return cwd.to_string();
+    }
+    match Path::new(cwd).strip_prefix(&worktree.root) {
+        Ok(inside) if inside.as_os_str().is_empty() => worktree.repository.display().to_string(),
+        Ok(inside) => worktree.repository.join(inside).display().to_string(),
+        Err(_) => cwd.to_string(),
+    }
+}
+
+/// The worktree a tab is in: its name after an icon, as the branch has one,
+/// in Claude's darker orange as the project's path above.
+fn worktree_line(worktree: &git_branch::Worktree, line: gpui::Div, room: f32) -> gpui::Div {
+    let orange = rgb(WORKTREE_COLOR);
+    line.debug_selector(|| "worktree".to_string())
+        .max_w(px(room))
+        .text_color(orange)
+        .child(
+            svg()
+                .flex_none()
+                .path(assets::FOLDER)
+                .size(px(BRANCH_ICON_SIZE))
+                .text_color(orange),
+        )
+        .child(SharedString::from(worktree.name.clone()))
+}
+
 /// What a card gives to copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Copied {
@@ -339,7 +370,13 @@ impl Workspace {
         };
         let title = SharedString::from(display_title(session).to_string());
         let home = crate::paths::home_dir().display().to_string();
-        let path = SharedString::from(short_path(&session.cwd, &home));
+        let orange = rgb(WORKTREE_COLOR);
+        let in_worktree = details.worktree.is_some();
+        let shown = match &details.worktree {
+            Some(worktree) => project_path(&session.cwd, worktree),
+            None => session.cwd.clone(),
+        };
+        let path = SharedString::from(short_path(&shown, &home));
         let exited = session.exited.map(|status| match status {
             Some(code) => format!("exited with code {code}"),
             None => "ended by a signal".to_string(),
@@ -391,6 +428,7 @@ impl Workspace {
             .child(
                 detail()
                     .group(DETAIL_GROUP)
+                    .when(in_worktree, |line| line.text_color(orange))
                     .child(folder(path))
                     .child(self.copy_button(Copied::Folder, session.cwd.clone(), cx)),
             )
@@ -398,7 +436,7 @@ impl Workspace {
                 details
                     .worktree
                     .as_ref()
-                    .map(|worktree| self.worktree_line(worktree, &home, detail(), room)),
+                    .map(|worktree| worktree_line(worktree, detail(), room)),
             )
             .children(branch)
             .children(exited.map(|exited| detail().child(SharedString::from(exited))))
@@ -409,41 +447,6 @@ impl Workspace {
                 .child(card),
         )
         .with_priority(1)
-    }
-
-    /// The worktree a tab is in, in Claude's darker orange: its name, then,
-    /// fainter, where it sits: in its repository, as Claude Code puts them,
-    /// or elsewhere.
-    fn worktree_line(
-        &self,
-        worktree: &git_branch::Worktree,
-        home: &str,
-        line: gpui::Div,
-        room: f32,
-    ) -> gpui::Div {
-        let orange = rgb(WORKTREE_COLOR);
-        let holder = worktree.root.parent().unwrap_or(&worktree.root);
-        let place = match holder.strip_prefix(&worktree.repository) {
-            Ok(inside) if !inside.as_os_str().is_empty() => inside.display().to_string(),
-            _ => short_path(&holder.display().to_string(), home),
-        };
-        line.debug_selector(|| "worktree".to_string())
-            .flex_wrap()
-            .max_w(px(room))
-            .text_color(orange)
-            .child(
-                svg()
-                    .flex_none()
-                    .path(assets::FOLDER)
-                    .size(px(BRANCH_ICON_SIZE))
-                    .text_color(orange),
-            )
-            .child(SharedString::from(worktree.name.clone()))
-            .child(
-                div()
-                    .text_color(Rgba { a: 0.7, ..orange })
-                    .child(SharedString::from(place)),
-            )
     }
 
     /// A branch, always on one line. One too long for the `room` there is loses
@@ -844,6 +847,31 @@ mod tests {
         rest(OPEN_DELAY, cx);
         assert_eq!(open_card(&workspace, cx), Some(ids[0]));
         daemon.shutdown();
+    }
+
+    #[test]
+    fn a_worktree_of_claude_code_shows_as_its_project() {
+        use std::path::PathBuf;
+        let worktree = git_branch::Worktree {
+            name: "fix".to_string(),
+            root: PathBuf::from("/code/app/.claude/worktrees/fix"),
+            repository: PathBuf::from("/code/app"),
+        };
+        let shown = |cwd: &str| project_path(cwd, &worktree);
+        assert_eq!(shown("/code/app/.claude/worktrees/fix"), "/code/app");
+        assert_eq!(
+            shown("/code/app/.claude/worktrees/fix/src/ui"),
+            "/code/app/src/ui"
+        );
+        // One elsewhere keeps its own path.
+        let elsewhere = git_branch::Worktree {
+            root: PathBuf::from("/code/app-fix"),
+            ..worktree.clone()
+        };
+        assert_eq!(
+            project_path("/code/app-fix/src", &elsewhere),
+            "/code/app-fix/src"
+        );
     }
 
     #[test]

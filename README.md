@@ -214,8 +214,10 @@ in `pictures/` in the state directory; their initials otherwise. Ruche looks at
 the author once a minute.
 
 A tab's card, which opens when the pointer rests on the tab, tells the worktree
-the tab is in, when it is one added to its repository, as Claude Code adds them:
-its name, then where it sits, in Claude's darker orange.
+the tab is in, when it is one added to its repository, as Claude Code adds them.
+Both lines are in Claude's darker orange: the project's path, without
+`.claude/worktrees/<name>`, then the worktree's name after a folder icon. The
+folder's copy button still copies where the tab really is.
 
 ## Claude status
 

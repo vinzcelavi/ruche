@@ -898,3 +898,17 @@ warnings`, `cargo test` (215 + 3 + 35 + 1 tests, all green).
 - **Not live yet**: the running daemon (started 2026-12-09 19:19) has the old
   code. It takes a restart of the daemon, which restarts every Claude tab;
   not done, as asked.
+
+#### 3. The card's look in a worktree — done
+
+- `src/app/tab_card.rs`: in a worktree Claude Code put in its repository, the
+  folder line shows the project's path: the tab's folder with the worktree's
+  root replaced by the repository (`~/pictarine/mobile-mockups`, or
+  `~/pictarine/mobile-mockups/src/ui` when Claude is deeper). The worktree
+  line is now the icon and the name only. Both lines in `WORKTREE_COLOR`
+  (`#c15f3c`); the branch line is unchanged.
+- Test `a_worktree_of_claude_code_shows_as_its_project` (`project_path`); the
+  card test of item 1 still finds the line.
+- README, "Branches": the card's two orange lines.
+- Not checked visually: the user's Ruche runs, and a second app would share
+  its daemon.
