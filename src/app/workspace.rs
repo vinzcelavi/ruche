@@ -128,6 +128,8 @@ pub struct Workspace {
     pub(super) last_terminal: Option<SessionId>,
     /// What the Dock's badge shows.
     pub(super) dock_badge: DockBadge,
+    /// Whether the dots of the Claudes at work sparkle in the Dock now.
+    pub(super) dock_sparkles: bool,
     /// What the shells of the tabs run, when the daemon tells.
     pub(super) processes: Processes,
     /// The tabs whose Claude finished while the user was elsewhere.
@@ -223,6 +225,7 @@ impl Workspace {
             focused: None,
             last_terminal: None,
             dock_badge: DockBadge::default(),
+            dock_sparkles: false,
             processes: Processes::default(),
             unread: HashSet::new(),
             pending_creates: VecDeque::new(),

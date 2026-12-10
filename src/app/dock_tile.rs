@@ -1,6 +1,7 @@
 //! Ruche's tile in the Dock: its icon, with a dot for each Claude that waits
 //! for the user, in yellow, then for each at work, in orange, as the sidebar
-//! colors them. The dots sit on a dark pill in the top right corner, where
+//! colors them. Each dot is a square of pixels, like LEDs: those of a Claude
+//! at work light up and go dark, each on a beat of its own. The dots sit on a dark pill in the top right corner, where
 //! the system puts a badge: on the icon's own yellow and orange, they would
 //! not show. Ruche draws it all itself: macOS shows an app's badge only once
 //! its notifications are allowed badges.
@@ -30,6 +31,66 @@ const WORKING: u32 = 0xd97757;
 
 /// `NSImageScaleProportionallyUpOrDown`.
 const SCALE_TO_FIT: usize = 3;
+
+/// The pixels of a dot: so many a side, with that much room between them,
+/// against their own side.
+const PIXELS: usize = 3;
+const PIXEL_GAP: f64 = 0.35;
+
+/// A pixel of a Claude at work, from dark to lit, and how lit it is at
+/// least, for the dot to keep its color.
+const WORKING_DARK: u32 = 0xa8492a;
+const WORKING_LIT: u32 = 0xffd0a0;
+const LIGHT_FLOOR: f32 = 0.3;
+
+/// Where the pixels of a dot go in its `frame`, row by row.
+fn pixels(frame: NSRect) -> Vec<NSRect> {
+    let count = PIXELS as f64;
+    let side = frame.size.width / (count + (count - 1.0) * PIXEL_GAP);
+    let step = side * (1.0 + PIXEL_GAP);
+    (0..PIXELS * PIXELS)
+        .map(|index| {
+            let (column, row) = ((index % PIXELS) as f64, (index / PIXELS) as f64);
+            NSRect::new(
+                NSPoint::new(frame.origin.x + column * step, frame.origin.y + row * step),
+                NSSize::new(side, side),
+            )
+        })
+        .collect()
+}
+
+/// Two numbers from 0 to 1 that stay with a pixel of a dot.
+fn seeds(dot: usize, pixel: usize) -> (f32, f32) {
+    let mut hash =
+        (dot as u32).wrapping_mul(0x9e37_79b1) ^ (pixel as u32).wrapping_mul(0x85eb_ca77);
+    hash ^= hash >> 15;
+    hash = hash.wrapping_mul(0x2c1b_3c6d);
+    hash ^= hash >> 12;
+    let unit = |bits: u32| (bits & 0xffff) as f32 / 65535.0;
+    (unit(hash), unit(hash >> 16))
+}
+
+/// How lit a pixel of a Claude at work is, `time` seconds in: it lights up
+/// and goes dark on a beat of its own, between one and two seconds long,
+/// never below `LIGHT_FLOOR`.
+fn pixel_light(dot: usize, pixel: usize, time: f32) -> f32 {
+    let (beat, phase) = seeds(dot, pixel);
+    let period = 1.0 + beat;
+    let wave = (std::f32::consts::TAU * (time / period + phase))
+        .sin()
+        .max(0.0);
+    LIGHT_FLOOR + (1.0 - LIGHT_FLOOR) * wave * wave
+}
+
+/// The color of a pixel of a Claude at work, lit `light` from 0 to 1.
+fn working_pixel(light: f32) -> u32 {
+    let [dark, lit] = [WORKING_DARK, WORKING_LIT].map(u32::to_be_bytes);
+    let channel = |index: usize| {
+        let (from, to) = (f32::from(dark[index]), f32::from(lit[index]));
+        (from + (to - from) * light).round() as u32
+    };
+    channel(1) << 16 | channel(2) << 8 | channel(3)
+}
 
 /// The dots' colors, in order: those that wait, then those at work.
 fn dots(badge: DockBadge) -> Vec<u32> {
@@ -69,9 +130,10 @@ fn layout(tile: f64, count: usize) -> Layout {
     Layout { pill, dots }
 }
 
-/// Shows on Ruche's tile a dot for each Claude that waits or works; none
-/// brings back the plain icon. On the main thread.
-pub(super) fn show(badge: DockBadge) {
+/// Shows on Ruche's tile a dot for each Claude that waits or works, as they
+/// are `time` seconds into their sparkle; none brings back the plain icon.
+/// On the main thread.
+pub(super) fn show(badge: DockBadge, time: f32) {
     let dots = dots(badge);
     // SAFETY: plain AppKit calls on the shared application, which GPUI runs,
     // on the main thread.
@@ -83,12 +145,27 @@ pub(super) fn show(badge: DockBadge) {
             let _: () = msg_send![&*tile, setContentView: none];
         } else {
             let size: NSSize = msg_send![&*tile, size];
-            let image = dotted_icon(dots, size);
-            let view: Retained<AnyObject> =
-                msg_send![class!(NSImageView), imageViewWithImage: &*image];
-            let _: () = msg_send![&*view, setFrame: NSRect::new(NSPoint::new(0.0, 0.0), size)];
-            let _: () = msg_send![&*view, setImageScaling: SCALE_TO_FIT];
-            let _: () = msg_send![&*tile, setContentView: &*view];
+            let image = dotted_icon(dots, size, time);
+            // The view already there takes the new image: a few times a
+            // second while Claudes work.
+            let view: Option<Retained<AnyObject>> = msg_send![&*tile, contentView];
+            let view = view.filter(|view| {
+                let image_view: Bool = msg_send![&**view, isKindOfClass: class!(NSImageView)];
+                image_view.as_bool()
+            });
+            match view {
+                Some(view) => {
+                    let _: () = msg_send![&*view, setImage: &*image];
+                }
+                None => {
+                    let view: Retained<AnyObject> =
+                        msg_send![class!(NSImageView), imageViewWithImage: &*image];
+                    let frame = NSRect::new(NSPoint::new(0.0, 0.0), size);
+                    let _: () = msg_send![&*view, setFrame: frame];
+                    let _: () = msg_send![&*view, setImageScaling: SCALE_TO_FIT];
+                    let _: () = msg_send![&*tile, setContentView: &*view];
+                }
+            }
         }
         let _: () = msg_send![&*tile, display];
     }
@@ -100,7 +177,7 @@ pub(super) fn show(badge: DockBadge) {
 /// # Safety
 ///
 /// On the main thread, as all AppKit drawing.
-unsafe fn dotted_icon(dots: Vec<u32>, size: NSSize) -> Retained<AnyObject> {
+unsafe fn dotted_icon(dots: Vec<u32>, size: NSSize, time: f32) -> Retained<AnyObject> {
     // SAFETY: AppKit class methods and drawing calls; the drawing handler
     // runs on the main thread, while the image draws.
     unsafe {
@@ -122,10 +199,16 @@ unsafe fn dotted_icon(dots: Vec<u32>, size: NSSize) -> Retained<AnyObject> {
                 yRadius: radius
             ];
             fill(&path, PILL);
-            for (frame, color) in frames.into_iter().zip(&dots) {
-                let path: Retained<AnyObject> =
-                    msg_send![class!(NSBezierPath), bezierPathWithOvalInRect: frame];
-                fill(&path, *color);
+            for (dot, (frame, color)) in frames.into_iter().zip(&dots).enumerate() {
+                for (pixel, square) in pixels(frame).into_iter().enumerate() {
+                    let color = match *color {
+                        WORKING => working_pixel(pixel_light(dot, pixel, time)),
+                        color => color,
+                    };
+                    let path: Retained<AnyObject> =
+                        msg_send![class!(NSBezierPath), bezierPathWithRect: square];
+                    fill(&path, color);
+                }
             }
             Bool::YES
         });
@@ -170,6 +253,36 @@ mod tests {
         assert_eq!(dots(badge(2, 1)), [WAITING, WORKING, WORKING]);
         assert_eq!(dots(badge(9, 2)).len(), MAX_DOTS);
         assert_eq!(dots(badge(9, 2))[..2], [WAITING, WAITING]);
+    }
+
+    #[test]
+    fn a_dot_is_a_square_of_pixels_inside_it() {
+        let frame = NSRect::new(NSPoint::new(10.0, 20.0), NSSize::new(11.0, 11.0));
+        let squares = pixels(frame);
+        assert_eq!(squares.len(), PIXELS * PIXELS);
+        assert_eq!(squares[0].origin, frame.origin);
+        let last = squares[PIXELS * PIXELS - 1];
+        assert!((last.origin.x + last.size.width - 21.0).abs() < 1e-9);
+        assert!((last.origin.y + last.size.height - 31.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_pixels_of_a_claude_at_work_light_up_each_on_its_own_beat() {
+        let lights: Vec<f32> = (0..40)
+            .map(|step| pixel_light(0, 4, step as f32 * 0.05))
+            .collect();
+        assert!(
+            lights
+                .iter()
+                .all(|light| (LIGHT_FLOOR..=1.0).contains(light))
+        );
+        assert!(lights.iter().any(|light| *light > 0.9));
+        assert!(lights.iter().any(|light| *light < LIGHT_FLOOR + 0.05));
+        // Not all together.
+        let at = |pixel| pixel_light(0, pixel, 0.7);
+        assert!((0..PIXELS * PIXELS).any(|pixel| (at(pixel) - at(0)).abs() > 0.2));
+        assert_eq!(working_pixel(0.0), WORKING_DARK);
+        assert_eq!(working_pixel(1.0), WORKING_LIT);
     }
 
     #[test]

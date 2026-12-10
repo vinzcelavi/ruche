@@ -5,7 +5,7 @@
 
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationElement, AnimationExt, Context, Div, ElementId, IntoElement, Rgba, Styled,
@@ -136,15 +136,46 @@ impl Workspace {
             // Out of the drawing under way.
             cx.defer(move |_| {
                 if !cfg!(test) {
-                    super::dock_tile::show(badge);
+                    super::dock_tile::show(badge, 0.0);
                 }
                 if let Some(call) = call {
                     call_from_dock(call);
                 }
             });
         }
+        if badge.working > 0 && !self.dock_sparkles && !cfg!(test) {
+            self.sparkle_in_dock(cx);
+        }
+    }
+
+    /// Has the dots of the Claudes at work sparkle in the Dock, a few times a
+    /// second, until none works: the Dock draws the tile anew each time, so
+    /// no more often than that.
+    fn sparkle_in_dock(&mut self, cx: &mut Context<Self>) {
+        self.dock_sparkles = true;
+        cx.spawn(async move |workspace, cx| {
+            let start = Instant::now();
+            loop {
+                cx.background_executor().timer(DOCK_FRAME).await;
+                let badge = workspace.update(cx, |workspace, _| {
+                    let badge = workspace.dock_badge;
+                    workspace.dock_sparkles = badge.working > 0;
+                    badge
+                });
+                match badge {
+                    Ok(badge) if badge.working > 0 => {
+                        super::dock_tile::show(badge, start.elapsed().as_secs_f32());
+                    }
+                    _ => return,
+                }
+            }
+        })
+        .detach();
     }
 }
+
+/// How often the dots of the Claudes at work change in the Dock.
+const DOCK_FRAME: Duration = Duration::from_millis(125);
 
 /// Whether Ruche's icon should start jumping in the Dock (`true`), or stop
 /// (`false`), as the number of waiting tabs goes from `before` to `after`:
