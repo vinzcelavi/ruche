@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use futures::StreamExt;
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, ModifiersChangedEvent,
-    MouseButton, MouseMoveEvent, PathPromptOptions, Pixels, PromptLevel, Task, Window, actions,
-    canvas, div, prelude::*, px, relative,
+    AnyElement, AnyView, Bounds, Context, Entity, FocusHandle, Focusable, ModifiersChangedEvent,
+    MouseButton, MouseMoveEvent, PathPromptOptions, Pixels, PromptLevel, StyleRefinement, Task,
+    Window, actions, canvas, div, prelude::*, px, relative,
 };
 
 use super::drafts::{Draft, is_draft};
@@ -666,7 +666,7 @@ impl Workspace {
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalView::new(id, &self.settings, &self.theme, cx);
             terminal.set_runs_claude(claude);
-            terminal.hold_resize(self.edge_drag().is_some());
+            terminal.hold_resize(self.edge_drag().is_some(), cx);
             terminal.set_image_tags(image_tags);
             terminal
         });
@@ -727,7 +727,7 @@ impl Workspace {
     /// programs in them would redraw at every step.
     pub(super) fn hold_resizes(&self, held: bool, cx: &mut Context<Self>) {
         for terminal in self.panes.values() {
-            terminal.update(cx, |terminal, _| terminal.hold_resize(held));
+            terminal.update(cx, |terminal, cx| terminal.hold_resize(held, cx));
         }
     }
 
@@ -1521,11 +1521,16 @@ impl Workspace {
         let theme = &self.theme;
         let (axis, ratio, first, second) = match layout {
             Layout::Pane(id) => {
+                // Drawn again only when it changes: a frame for the sidebar's
+                // animations, a few times a second, keeps what it painted.
+                let terminal = self.panes.get(id).map(|terminal| {
+                    AnyView::from(terminal.clone()).cached(StyleRefinement::default().size_full())
+                });
                 return div()
                     .relative()
                     .size_full()
                     .overflow_hidden()
-                    .children(self.panes.get(id).cloned())
+                    .children(terminal)
                     .children(self.draft(*id).map(|draft| draft.editor.clone()))
                     .children(self.render_exited_bar(*id, cx))
                     .into_any_element();

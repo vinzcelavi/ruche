@@ -232,8 +232,13 @@ impl TerminalView {
 
     /// Keeps the session at its size, whatever the view's, until told
     /// otherwise.
-    pub fn hold_resize(&mut self, held: bool) {
+    pub fn hold_resize(&mut self, held: bool, cx: &mut Context<Self>) {
         self.resize_held = held;
+        // Laid out again, the view sends the size held back: drawn from the
+        // cache, it would not.
+        if !held {
+            cx.notify();
+        }
     }
 
     /// Hands the view its session's image tags.
