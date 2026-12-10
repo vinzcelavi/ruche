@@ -83,7 +83,9 @@ pub(super) fn glowing(color: Rgba, radius: f32, id: impl Into<ElementId>) -> Ani
 }
 
 /// What a row that calls for the user shows: it shakes sideways, with the
-/// rhythm of the wiggle. It must be positioned, as its offset is its `left`.
+/// rhythm of the wiggle. A waiting Claude's sphere too: turned, as a mark
+/// wiggles, a sphere looks the same. It must be positioned, as its offset
+/// is its `left`.
 pub(super) fn shaking<E: Styled + IntoElement + 'static>(
     row: E,
     id: impl Into<ElementId>,
@@ -164,7 +166,7 @@ impl Workspace {
                 });
                 match badge {
                     Ok(badge) if badge.working > 0 => {
-                        super::dock_tile::show(badge, start.elapsed().as_secs_f32());
+                        super::dock_tile::show(badge, start.elapsed().as_secs_f64());
                     }
                     _ => return,
                 }

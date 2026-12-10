@@ -13,6 +13,7 @@ mod name_editor;
 mod notifications;
 mod opacity_slider;
 mod pasteboard;
+mod pixel_sphere;
 mod processes;
 mod project_icons;
 mod prompt_history;

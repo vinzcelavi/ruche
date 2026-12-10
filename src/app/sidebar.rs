@@ -2,7 +2,8 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
-use std::time::Duration;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, BorderStyle, Bounds, ClickEvent, ContentMask, Context,
@@ -15,6 +16,7 @@ use gpui::{
 use super::About;
 use super::assets;
 use super::drafts::{Draft, is_draft};
+use super::pixel_sphere;
 use super::processes::{SHIMMER_CYCLE, shimmer_strips};
 use super::project_icons::PROJECT_ICON_SIZE;
 use super::tab_card::{CARD_GAP, SLIDE_PAUSE, SLIDE_SPEED, slid};
@@ -379,26 +381,23 @@ fn status_color(theme: &Theme, state: Option<ClaudeState>, working: Rgba) -> Rgb
     }
 }
 
-/// Claude Code's own "thinking" animation: a star that grows from a dot and
-/// shrinks back.
-const SPINNER_FRAMES: [&str; 6] = ["·", "✢", "✳", "✶", "✻", "✽"];
+/// Room kept for a tab's icon, so that the titles beside them line up.
+const ICON_WIDTH: f32 = 16.0;
 
-/// One way and back, the two ends held for two steps each.
-const SPINNER_STEPS: usize = SPINNER_FRAMES.len() * 2;
-
-/// Duration of a whole cycle, as in Claude Code.
-const SPINNER_CYCLE: Duration = Duration::from_millis(2000);
-
-/// Room kept for the star, whose frames differ in width, so that the title
-/// beside it does not move.
-const SPINNER_WIDTH: f32 = 16.0;
-
-/// Font size of the star, larger than the titles': its glyph is small.
-const SPINNER_SIZE: f32 = 18.0;
-
-/// Side of Claude's mark, in that same room, and of a draft's pencil.
-const CLAUDE_MARK_SIZE: f32 = 13.0;
+/// Side of the sphere of a tab where Claude is, in that room: on a Retina
+/// screen, its pixels and the room between them fall on whole pixels. And
+/// of a draft's pencil.
+const SPHERE_SIZE: f32 = 12.0;
 const PENCIL_SIZE: f32 = 12.0;
+
+/// How far toward white a pixel of a Claude at work goes as it lights up:
+/// less on a light theme, where white would not show.
+const FLASH_DARK: f32 = 0.85;
+const FLASH_LIGHT: f32 = 0.45;
+
+/// When the spheres of the Claudes at work started to sparkle: as the app
+/// started.
+static SPARKLE_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// A terminal's icon, in that room too: a tile, like a favicon, and the
 /// `>_` on it.
@@ -414,23 +413,62 @@ const FINISHED_TILE_ALPHA: f32 = 0.3;
 const SHINE_ALPHA_DARK: f32 = 0.5;
 const SHINE_ALPHA_LIGHT: f32 = 0.95;
 
-/// The frame to show at `progress` (0 to 1) of a cycle.
-fn spinner_frame(progress: f32) -> &'static str {
-    let step = ((progress.clamp(0.0, 1.0) * SPINNER_STEPS as f32) as usize).min(SPINNER_STEPS - 1);
-    let last = SPINNER_FRAMES.len() - 1;
-    SPINNER_FRAMES[if step <= last {
-        step
-    } else {
-        SPINNER_STEPS - 1 - step
-    }]
+/// `color` as a sphere's pixels take it, `white` of the way to white, its
+/// alpha left out.
+fn sphere_color(color: Rgba, white: f32) -> u32 {
+    let channel = |value: f32| {
+        let whitened = value + (1.0 - value) * white;
+        (whitened.clamp(0.0, 1.0) * 255.0).round() as u32
+    };
+    channel(color.r) << 16 | channel(color.g) << 8 | channel(color.b)
 }
 
-/// The icon at the left of a tab where Claude is: Claude Code's animated star
-/// while it works, Claude's mark otherwise, which `wiggles` or keeps still.
+/// Paints the sphere of tab `id` at the top left of `bounds`, in `color`.
+/// While its Claude works, `time` seconds into its sparkle, its pixels
+/// light up toward `bright`.
+fn paint_sphere(
+    bounds: Bounds<Pixels>,
+    id: SessionId,
+    color: Rgba,
+    sparkle: Option<(u32, f64)>,
+    window: &mut Window,
+) {
+    // On whole pixels of the screen, for sharp ones.
+    let scale = window.scale_factor();
+    let snap = |value: Pixels| px((f32::from(value) * scale).round() / scale);
+    let origin = point(snap(bounds.origin.x), snap(bounds.origin.y));
+    let dark = sphere_color(color, 0.0);
+    for (index, pixel) in pixel_sphere::pixels().into_iter().enumerate() {
+        let lit = match sparkle {
+            Some((bright, time)) => {
+                let light = pixel_sphere::pixel_light(id as usize, index, time);
+                pixel_sphere::working_pixel(dark, bright, light, pixel)
+            }
+            None => pixel_sphere::lit(dark, pixel),
+        };
+        let (left, top, side) = pixel.square(f64::from(SPHERE_SIZE));
+        let square = Bounds::new(
+            origin + point(px(left as f32), px(top as f32)),
+            size(px(side as f32), px(side as f32)),
+        );
+        window.paint_quad(fill(
+            square,
+            Rgba {
+                a: color.a,
+                ..rgb(lit)
+            },
+        ));
+    }
+}
+
+/// The icon at the left of a tab where Claude is: a sphere of pixels in
+/// `color`, as in the Dock, whose pixels light up and fade back while it
+/// works, and which shakes when it `wiggles`, or keeps still otherwise.
 fn status_icon(
     id: SessionId,
     state: Option<ClaudeState>,
     color: Rgba,
+    appearance: Appearance,
     wiggles: bool,
 ) -> AnyElement {
     let slot = div()
@@ -438,26 +476,39 @@ fn status_icon(
         .flex_none()
         .items_center()
         .justify_center()
-        .w(px(SPINNER_WIDTH))
-        .text_size(px(SPINNER_SIZE))
-        .text_color(color);
+        .w(px(ICON_WIDTH));
+    let sphere = move |sparkle: Option<(u32, f64)>| {
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| paint_sphere(bounds, id, color, sparkle, window),
+        )
+        .size(px(SPHERE_SIZE))
+    };
     if state != Some(ClaudeState::Working) {
-        let mark = svg()
-            .flex_none()
-            .path(assets::CLAUDE)
-            .size(px(CLAUDE_MARK_SIZE))
-            .text_color(color);
+        let still = div().flex_none().child(sphere(None));
         if wiggles {
             return slot
-                .child(super::waiting::wiggling(mark, ("wiggle", id as usize)))
+                .child(super::waiting::shaking(
+                    still.relative(),
+                    ("wiggle", id as usize),
+                ))
                 .into_any_element();
         }
-        return slot.child(mark).into_any_element();
+        return slot.child(still).into_any_element();
     }
+    let flash = match appearance {
+        Appearance::Light => FLASH_LIGHT,
+        Appearance::Dark => FLASH_DARK,
+    };
+    let bright = sphere_color(color, flash);
     slot.with_animation(
         ("working", id as usize),
-        Animation::new(SPINNER_CYCLE).repeat(),
-        |spinner, progress| spinner.child(spinner_frame(progress)),
+        // Only to draw it anew at each frame: its pixels keep their own beats.
+        Animation::new(Duration::from_secs(1)).repeat(),
+        move |slot, _| {
+            let time = SPARKLE_START.elapsed().as_secs_f64();
+            slot.child(sphere(Some((bright, time))))
+        },
     )
     .into_any_element()
 }
@@ -1060,7 +1111,7 @@ impl Workspace {
             available -= CLOSE_BUTTON_SIZE + ICON_GAP;
         }
         if shown.is_some() {
-            available -= SPINNER_WIDTH + ICON_GAP;
+            available -= ICON_WIDTH + ICON_GAP;
         }
         let unread = tabs().any(|session| self.unread.contains(&session.id));
         if unread {
@@ -1168,7 +1219,7 @@ impl Workspace {
                     .children(shown.map(|session| {
                         div()
                             .flex_none()
-                            .mr(px(-(SPINNER_WIDTH - UNREAD_DOT_SIZE) / 2.0))
+                            .mr(px(-(ICON_WIDTH - UNREAD_DOT_SIZE) / 2.0))
                             .child(self.render_status(session))
                     })),
             ))
@@ -1319,7 +1370,7 @@ impl Workspace {
                 title.clone(),
                 tab_height(self.settings.ui_font_size),
                 indent,
-                SPINNER_WIDTH,
+                ICON_WIDTH,
             ),
         };
         let renaming = matches!(&self.renaming, Some((renamed, _)) if *renamed == id);
@@ -1543,7 +1594,7 @@ impl Workspace {
     /// The icon of a tab where Claude is not: `>_` on a tile, like a favicon.
     /// While the shell runs something, a band of light sweeps the tile; once
     /// that is over, the tile turns to the warning color and wiggles whole,
-    /// as a waiting Claude's mark, until the user comes to the tab.
+    /// until the user comes to the tab.
     fn terminal_icon(&self, session: &SessionInfo) -> AnyElement {
         let id = session.id;
         let faded = |color: Rgba, alpha: f32| Rgba {
@@ -1571,11 +1622,7 @@ impl Workspace {
                 .text_color(color)
         };
         let icon = div().relative().flex_none().size(px(TILE_SIZE));
-        let slot = div()
-            .flex()
-            .flex_none()
-            .justify_center()
-            .w(px(SPINNER_WIDTH));
+        let slot = div().flex().flex_none().justify_center().w(px(ICON_WIDTH));
         let (muted, text, warning) = (self.theme.text_muted, self.theme.text, self.theme.warning);
         let alive = session.exited.is_none();
         if alive && self.processes.finished(id) {
@@ -1641,7 +1688,7 @@ impl Workspace {
         let color = status_color(&self.theme, state, self.working_color(session.id));
         let wiggles = state == Some(ClaudeState::Waiting)
             && self.settings.sidebar.waiting_animation == WaitingAnimation::Glow;
-        status_icon(session.id, state, color, wiggles)
+        status_icon(session.id, state, color, self.theme.appearance, wiggles)
     }
 
     /// The color of a Claude at work: that of its account in the status line,
@@ -1676,7 +1723,7 @@ impl Workspace {
                     .flex()
                     .flex_none()
                     .justify_center()
-                    .w(px(SPINNER_WIDTH))
+                    .w(px(ICON_WIDTH))
                     .child(pencil),
             )
             .child(
@@ -1862,7 +1909,7 @@ impl Workspace {
     fn title_room(&self, id: SessionId, indent: f32) -> f32 {
         let room = self.sidebar_width()
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
-            - SPINNER_WIDTH
+            - ICON_WIDTH
             - ICON_GAP
             - indent;
         match self.hovered_tab == Some(id) {
@@ -3060,20 +3107,6 @@ mod tests {
         assert_eq!(fade_at(100.0 - FADE_WIDTH / 2.0, 100.0), 0.5);
         assert_eq!(fade_at(100.0, 100.0), 1.0);
         assert_eq!(fade_at(140.0, 100.0), 1.0);
-    }
-
-    #[test]
-    fn the_spinner_grows_then_shrinks() {
-        let cycle: Vec<&str> = (0..SPINNER_STEPS)
-            .map(|step| spinner_frame((step as f32 + 0.5) / SPINNER_STEPS as f32))
-            .collect();
-        assert_eq!(
-            cycle,
-            ["·", "✢", "✳", "✶", "✻", "✽", "✽", "✻", "✶", "✳", "✢", "·"]
-        );
-        assert_eq!(spinner_frame(0.0), "·");
-        assert_eq!(spinner_frame(1.0), "·");
-        assert_eq!(spinner_frame(7.5), "·");
     }
 
     #[gpui::test]

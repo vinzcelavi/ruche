@@ -171,7 +171,7 @@ the draft without `cmd-enter` leaves the file as it was too.
 | `sidebar.width` | `220` | In pixels. Also set by dragging the sidebar's right edge |
 | `sidebar.floating` | `true` | The sidebar is a rounded card detached from the window's edges. `false`: a panel that fills the window's left side |
 | `sidebar.compact` | `false` | Each tab on one line, without its branch or the badge of its last commit's author. Also a switch in the settings panel |
-| `sidebar.waiting_animation` | `"glow"` | How a tab whose Claude waits for you calls for you. `"glow"`: its background breathes in yellow, its title turns yellow and Claude's mark wiggles. `"shake"`: the whole row shakes sideways. `"shake_tint"`: it shakes over a light yellow background |
+| `sidebar.waiting_animation` | `"glow"` | How a tab whose Claude waits for you calls for you. `"glow"`: its background breathes in yellow, its title turns yellow and Claude's sphere shakes. `"shake"`: the whole row shakes sideways. `"shake_tint"`: it shakes over a light yellow background |
 
 The gear at the bottom of the sidebar (`cmd-,`) opens a panel to pick the theme:
 click one, or go through them with the up and down arrows; the app changes at
@@ -215,18 +215,18 @@ its name, then where it sits, in Claude's darker orange.
 
 ## Claude status
 
-Each tab where Claude is shows it: Claude Code's animated star while it works,
-Claude's mark otherwise, in the theme's warning color when it waits for you (to
-grant a permission, or to answer a question in the last three lines of its turn) and gray the
-rest of the time. A tab whose Claude waits glows in yellow (or shakes, see `sidebar.waiting_animation`) until you answer. Ruche's icon in the Dock shows a dot for each
+Each tab where Claude is shows it with a sphere of pixels, like LEDs lit from
+the top left: its pixels flash near white and fade back while Claude works; it
+is in the theme's warning color when Claude waits for you (to grant a
+permission, or to answer a question in the last three lines of its turn), and
+gray and still the rest of the time. A tab whose Claude waits glows in yellow (or shakes, see `sidebar.waiting_animation`) until you answer. Ruche's icon in the Dock shows a dot for each
 Claude that waits, in neon yellow, then for each at work, in neon orange, on a
-dark pill in its top right corner (five at most). Each dot is a sphere of
-pixels, like LEDs lit from the top left; those of a Claude at work flash near
-white and fade back, eight times a second,
+dark pill in its top right corner (five at most). Each dot is that same
+sphere; those of a Claude at work sparkle eight times a second,
 which costs Ruche and the Dock a couple of percent of a core while Claudes
 work, and nothing otherwise. When one more starts waiting while you are in another app,
-Ruche's icon jumps in the Dock until you come back. An interrupted Claude rests, as its title tells. The star takes
-the background color of the account's badge, when your status line starts with
+Ruche's icon jumps in the Dock until you come back. An interrupted Claude rests, as its title tells. While Claude works, the sphere
+takes the background color of the account's badge, when your status line starts with
 one, lighter or darker if it would not show on the sidebar; it is orange
 otherwise.
 

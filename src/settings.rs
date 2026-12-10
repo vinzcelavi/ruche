@@ -119,7 +119,7 @@ pub enum WaitingAnimation {
     /// The whole row shakes sideways.
     Shake,
     /// The row's background breathes in the warning color, its title takes
-    /// that color and the mark wiggles.
+    /// that color and the sphere shakes.
     Glow,
     /// The row shakes sideways, over a still tint of the warning color.
     ShakeTint,

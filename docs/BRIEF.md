@@ -119,12 +119,14 @@ feasible.
 Claude Code's own title glyphs (`◐` / `◑` turning while it works, `✳` at rest)
 never show in the sidebar, in any tab, a terminal tab where Claude was started
 by hand included (settled on 2026-12-05). The sidebar's icon is the only status
-a tab shows. In such a terminal tab, that title is what tells Claude is there:
-while its shell runs something, it shows Claude's mark and spinner as a Claude
-tab does, not the `>_` icon (settled on 2026-12-07). A name the user gave the
-tab hides that title: then the program the shell runs tells, `claude` or a
-binary named after Claude Code's version, and only the mark shows (settled on
-2026-12-09).
+a tab shows: the sphere of pixels of the Dock's dots, in the tab's colors, in
+place of Claude's mark and Claude Code's star (settled on 2026-12-10). In such
+a terminal tab, that title is what tells Claude is there: while its shell runs
+something, it shows the sphere, sparkling while Claude works, as a Claude tab
+does, not the `>_` icon (settled on 2026-12-07). A name the user gave the tab
+hides that title: then the program the shell runs tells, `claude` or a
+binary named after Claude Code's version, and only a still sphere shows
+(settled on 2026-12-09).
 
 Within a project, a tab where Claude starts working moves to the top of the
 project, and stays there once Claude is done (settled on 2026-12-10: a sort by

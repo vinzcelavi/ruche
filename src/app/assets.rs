@@ -11,7 +11,6 @@ pub const GEAR: &str = "icons/gear-six.svg";
 pub const FOLDER: &str = "icons/folder.svg";
 pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
 pub const GIT_BRANCH: &str = "icons/git-branch.svg";
-pub const CLAUDE: &str = "icons/claude.svg";
 pub const TERMINAL: &str = "icons/terminal.svg";
 /// A rounded square, the plate of a terminal tab's icon.
 pub const TILE: &str = "icons/tile.svg";
@@ -27,8 +26,7 @@ pub const BEE: &str = "icon/bee.svg";
 /// would not show on a light card.
 pub const BEE_OUTLINED: &str = "icon/bee-outlined.svg";
 
-const ICONS: [(&str, &[u8]); 14] = [
-    (CLAUDE, include_bytes!("../../assets/icons/claude.svg")),
+const ICONS: [(&str, &[u8]); 13] = [
     (PLUS, include_bytes!("../../assets/icons/plus.svg")),
     (CLOSE, include_bytes!("../../assets/icons/close.svg")),
     (GEAR, include_bytes!("../../assets/icons/gear-six.svg")),
@@ -88,7 +86,6 @@ mod tests {
             FOLDER,
             FOLDER_OPEN,
             GIT_BRANCH,
-            CLAUDE,
             TERMINAL,
             TILE,
             PENCIL,
@@ -101,6 +98,6 @@ mod tests {
             assert!(bytes.starts_with(b"<svg"), "{path}");
         }
         assert!(Assets.load("icons/nope.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), 12);
+        assert_eq!(Assets.list("icons/").unwrap().len(), 11);
     }
 }
