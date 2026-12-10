@@ -1051,11 +1051,14 @@ impl Workspace {
             .then_some(self.settings.sidebar.waiting_animation);
         let glows = waiting == Some(WaitingAnimation::Glow);
         let tinted = waiting == Some(WaitingAnimation::ShakeTint);
+        let hovered = self.hovered_project.as_deref() == Some(project.path.as_str());
         let mut available = self.sidebar_width()
             - 2.0 * (LIST_PADDING_X + TAB_PADDING_X)
             - PROJECT_ICON_SIZE
-            - CLOSE_BUTTON_SIZE
-            - 2.0 * ICON_GAP;
+            - ICON_GAP;
+        if hovered {
+            available -= CLOSE_BUTTON_SIZE + ICON_GAP;
+        }
         if shown.is_some() {
             available -= SPINNER_WIDTH + ICON_GAP;
         }
@@ -1116,6 +1119,17 @@ impl Workspace {
             .rounded(px(TAB_RADIUS))
             .cursor_pointer()
             .group(PROJECT_GROUP)
+            .on_hover(cx.listener({
+                let path = project.path.clone();
+                move |workspace, hovered: &bool, _, cx| {
+                    if *hovered {
+                        workspace.hovered_project = Some(path.clone());
+                    } else if workspace.hovered_project.as_ref() == Some(&path) {
+                        workspace.hovered_project = None;
+                    }
+                    cx.notify();
+                }
+            }))
             .text_color(theme.text)
             .when(holds_focus, |row| row.bg(colors.selected))
             .when(!holds_focus, |row| {
@@ -1150,14 +1164,21 @@ impl Workspace {
                             .child(name),
                     )
                     .children(unread.then(|| unread_dot(rgb(UNREAD_COLOR))))
-                    .children(shown.map(|session| self.render_status(session))),
+                    // In the column of the tabs' dots, its middle on theirs.
+                    .children(shown.map(|session| {
+                        div()
+                            .flex_none()
+                            .mr(px(-(SPINNER_WIDTH - UNREAD_DOT_SIZE) / 2.0))
+                            .child(self.render_status(session))
+                    })),
             ))
-            .child(
-                self.small_button("new-project-tab", new_tab_icon(self.alt_held))
-                    .invisible()
-                    .group_hover(PROJECT_GROUP, |style| style.visible())
-                    .on_click(on_new_tab),
-            );
+            // Only under the pointer: what it shows makes room for it then.
+            .when(hovered, |row| {
+                row.child(
+                    self.small_button("new-project-tab", new_tab_icon(self.alt_held))
+                        .on_click(on_new_tab),
+                )
+            });
         row.into_any_element()
     }
 

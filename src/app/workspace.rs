@@ -167,6 +167,9 @@ pub struct Workspace {
     pub(super) drag: Option<Drag>,
     /// The tab under the pointer: its text makes room for the close button.
     pub(super) hovered_tab: Option<SessionId>,
+    /// The project under the pointer, by its path: its row makes room for
+    /// its plus button.
+    pub(super) hovered_project: Option<String>,
     /// Where the tab or project dragged in the sidebar would land, while it
     /// is over another one.
     pub(super) drop_line: Option<DropLine>,
@@ -236,6 +239,7 @@ impl Workspace {
             sidebar_hidden: false,
             drag: None,
             hovered_tab: None,
+            hovered_project: None,
             drop_line: None,
             alt_held: false,
             new_tab_hovered: false,
