@@ -1140,7 +1140,8 @@ impl Workspace {
         let shown =
             tabs().find(|session| state.is_some() && self.tab_claude_state(session) == state);
         let holds_focus = collapsed && self.active_session(cx).is_some_and(in_project);
-        let waiting = (state == Some(ClaudeState::Waiting))
+        let waiting = tabs()
+            .any(|session| self.calls_for_user(session))
             .then_some(self.settings.sidebar.waiting_animation);
         let glows = waiting == Some(WaitingAnimation::Glow);
         let tinted = waiting == Some(WaitingAnimation::ShakeTint);
@@ -1420,7 +1421,7 @@ impl Workspace {
             self.sidebar_width() - LIST_PADDING_X - indent + CARD_GAP,
             cx,
         );
-        let waiting = (claude && self.tab_claude_state(session) == Some(ClaudeState::Waiting))
+        let waiting = (claude && self.calls_for_user(session))
             .then_some(self.settings.sidebar.waiting_animation);
         let glows = waiting == Some(WaitingAnimation::Glow);
         let tinted = waiting == Some(WaitingAnimation::ShakeTint);
@@ -1670,11 +1671,19 @@ impl Workspace {
         claude_state(session, self.processes.runs(session.id))
     }
 
+    /// Whether a tab calls for the user, with the animation of
+    /// `sidebar.waiting_animation`: its Claude waits, and the user is not in
+    /// that tab already. There, it keeps the waiting color, still.
+    pub(super) fn calls_for_user(&self, session: &SessionInfo) -> bool {
+        self.tab_claude_state(session) == Some(ClaudeState::Waiting)
+            && self.focused != Some(session.id)
+    }
+
     /// What Claude is doing in a tab, as an icon.
     fn render_status(&self, session: &SessionInfo) -> AnyElement {
         let state = self.tab_claude_state(session);
         let color = status_color(&self.theme, state, self.working_color(session.id));
-        let wiggles = state == Some(ClaudeState::Waiting)
+        let wiggles = self.calls_for_user(session)
             && self.settings.sidebar.waiting_animation == WaitingAnimation::Glow;
         status_icon(session.id, state, color, self.theme.appearance, wiggles)
     }
@@ -3108,6 +3117,27 @@ mod tests {
         assert_eq!(fade_at(100.0 - FADE_WIDTH / 2.0, 100.0), 0.5);
         assert_eq!(fade_at(100.0, 100.0), 1.0);
         assert_eq!(fade_at(140.0, 100.0), 1.0);
+    }
+
+    #[gpui::test]
+    fn a_waiting_tab_stops_calling_once_the_user_is_in_it(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("calls");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let calls = |cx: &mut gpui::VisualTestContext, focused: bool| {
+            workspace.update(cx, |workspace, cx| {
+                let session = workspace.sessions[0].clone();
+                workspace.sessions[0].claude_state = Some(ClaudeState::Waiting);
+                workspace.focused = focused.then_some(session.id);
+                cx.notify();
+                workspace.calls_for_user(&workspace.sessions[0])
+            })
+        };
+        assert!(calls(cx, false));
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(!calls(cx, true));
+        cx.update(|window, cx| window.draw(cx).clear());
+        daemon.shutdown();
     }
 
     #[gpui::test]

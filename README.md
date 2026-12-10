@@ -221,7 +221,7 @@ Each tab where Claude is shows it with a sphere of pixels, like LEDs lit from
 the top left: its pixels flash near white and fade back while Claude works; it
 is in the theme's warning color when Claude waits for you (to grant a
 permission, or to answer a question in the last three lines of its turn), and
-gray and still the rest of the time. A tab whose Claude waits glows in yellow (or shakes, see `sidebar.waiting_animation`) until you answer. Ruche's icon in the Dock shows a dot for each
+gray and still the rest of the time. A tab whose Claude waits glows in yellow (or shakes, see `sidebar.waiting_animation`) until you answer; in the tab you are in, it keeps still. Ruche's icon in the Dock shows a dot for each
 Claude that waits, in neon yellow, then for each at work, in neon orange, on a
 dark pill in its top right corner (five at most). Each dot is that same
 sphere; those of a Claude at work sparkle eight times a second,
