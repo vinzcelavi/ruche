@@ -335,6 +335,19 @@ fn shimmer_light(x: f32, width: f32, progress: f32) -> f32 {
     (1.0 - (x - middle).abs() / (band / 2.0)).clamp(0.0, 1.0)
 }
 
+/// How a glyph of a working title is drawn, `lit` by the band and faded out
+/// by `fade` at the end of a long title. GPUI lays a highlight's color over
+/// the text's, so a translucent one would change nothing: the color is set
+/// whole, and dimmed by fading it out.
+fn shimmer_style(color: Rgba, lit: f32, fade: f32) -> HighlightStyle {
+    let kept = (1.0 - fade) * (SHIMMER_DIM + (1.0 - SHIMMER_DIM) * lit);
+    HighlightStyle {
+        color: Some(color.into()),
+        fade_out: Some(1.0 - kept),
+        ..HighlightStyle::default()
+    }
+}
+
 /// What a plus button opens: Claude, or a shell with alt, as `cmd-alt-t`.
 fn clicked_kind(event: &ClickEvent) -> SessionKind {
     if event.modifiers().alt {
@@ -1829,18 +1842,7 @@ impl Workspace {
             move |line, progress| {
                 let highlights = glyphs.iter().map(|(range, middle)| {
                     let lit = shimmer_light(*middle, width, progress);
-                    let fade = fade_at(*middle, room);
-                    let style = HighlightStyle {
-                        color: Some(
-                            Rgba {
-                                a: color.a * (SHIMMER_DIM + (1.0 - SHIMMER_DIM) * lit),
-                                ..color
-                            }
-                            .into(),
-                        ),
-                        fade_out: (fade > 0.0).then_some(fade),
-                        ..HighlightStyle::default()
-                    };
+                    let style = shimmer_style(color, lit, fade_at(*middle, room));
                     (range.clone(), style)
                 });
                 line.child(
@@ -2112,6 +2114,24 @@ mod tests {
         assert!(shimmer_light(0.0, width, 0.1) > 0.0);
         // A short title still gets a band a few letters wide.
         assert!(shimmer_light(30.0, 40.0, 0.5) > 0.0);
+    }
+
+    #[test]
+    fn a_working_title_is_dimmed_out_of_the_band() {
+        // As GPUI draws a glyph: the highlight laid over the text's style.
+        let drawn = |lit: f32, fade: f32| {
+            let style = gpui::TextStyle {
+                color: rgb(0xcdd6f4).into(),
+                ..gpui::TextStyle::default()
+            };
+            style
+                .highlight(shimmer_style(rgb(0xcdd6f4), lit, fade))
+                .color
+                .a
+        };
+        assert!((drawn(1.0, 0.0) - 1.0).abs() < 1e-3);
+        assert!((drawn(0.0, 0.0) - SHIMMER_DIM).abs() < 1e-3);
+        assert!(drawn(1.0, 0.5) < 0.51);
     }
 
     #[gpui::test]
