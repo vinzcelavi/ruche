@@ -25,6 +25,7 @@ use super::sidebar::{DropLine, MenuTarget, display_title};
 use super::tab_card::TabCards;
 use super::tab_git::TabGit;
 use super::terminal_view::{TerminalEvent, TerminalView};
+use super::waiting::DockBadge;
 use super::window_state::SavedWindow;
 use crate::client::ConnectionWriter;
 use crate::daemon::DaemonConfig;
@@ -125,8 +126,8 @@ pub struct Workspace {
     pub(super) focused: Option<SessionId>,
     /// The terminal that held it last: where a draft goes.
     pub(super) last_terminal: Option<SessionId>,
-    /// How many waiting tabs the Dock shows.
-    pub(super) dock_badge: usize,
+    /// What the Dock's badge shows.
+    pub(super) dock_badge: DockBadge,
     /// What the shells of the tabs run, when the daemon tells.
     pub(super) processes: Processes,
     /// The tabs whose Claude finished while the user was elsewhere.
@@ -218,7 +219,7 @@ impl Workspace {
             drafts_task: Task::ready(()),
             focused: None,
             last_terminal: None,
-            dock_badge: 0,
+            dock_badge: DockBadge::default(),
             processes: Processes::default(),
             unread: HashSet::new(),
             pending_creates: VecDeque::new(),

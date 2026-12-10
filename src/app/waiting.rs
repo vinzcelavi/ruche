@@ -1,6 +1,6 @@
 //! What reminds the user of a Claude that waits for them: its tab shakes as
 //! long as it waits, Ruche's icon jumps in the Dock until the user comes to
-//! Ruche, and the Dock tells how many are waiting.
+//! Ruche, and the Dock tells how many are waiting, next to how many work.
 
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -106,26 +106,48 @@ pub(super) fn wiggling(mark: Svg, id: impl Into<ElementId>) -> AnimationElement<
     )
 }
 
+/// What the badge on Ruche's icon in the Dock counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct DockBadge {
+    pub working: usize,
+    pub waiting: usize,
+}
+
+impl DockBadge {
+    /// Its text: the Claudes at work, then those that wait after a `!`, such
+    /// as `3 · !1`. None when no Claude does either.
+    fn label(self) -> Option<String> {
+        match (self.working, self.waiting) {
+            (0, 0) => None,
+            (working, 0) => Some(working.to_string()),
+            (0, waiting) => Some(format!("!{waiting}")),
+            (working, waiting) => Some(format!("{working} · !{waiting}")),
+        }
+    }
+}
+
 impl Workspace {
-    /// How many tabs wait for the user.
-    pub(super) fn waiting_tabs(&self) -> usize {
-        let waits = |session| self.tab_claude_state(session) == Some(ClaudeState::Waiting);
+    /// How many tabs have their Claude in `state`.
+    fn tabs_in(&self, state: ClaudeState) -> usize {
         self.sessions
             .iter()
-            .filter(|session| waits(session))
+            .filter(|session| self.tab_claude_state(session) == Some(state))
             .count()
     }
 
-    /// Has the Dock show how many tabs wait, when that changed, and Ruche's
-    /// icon jump when one more does.
+    /// Has the Dock show how many tabs work and wait, when that changed, and
+    /// Ruche's icon jump when one more waits.
     pub(super) fn update_dock_badge(&mut self, cx: &mut Context<Self>) {
-        let waiting = self.waiting_tabs();
-        if waiting != self.dock_badge {
-            let call = dock_call(self.dock_badge, waiting);
-            self.dock_badge = waiting;
+        let badge = DockBadge {
+            working: self.tabs_in(ClaudeState::Working),
+            waiting: self.tabs_in(ClaudeState::Waiting),
+        };
+        if badge != self.dock_badge {
+            let call = dock_call(self.dock_badge.waiting, badge.waiting);
+            self.dock_badge = badge;
             // Out of the drawing under way.
             cx.defer(move |_| {
-                show_on_dock(waiting);
+                show_on_dock(badge.label());
                 if let Some(call) = call {
                     call_from_dock(call);
                 }
@@ -176,12 +198,12 @@ fn call_from_dock(call: bool) {
     }
 }
 
-/// The number on Ruche's icon in the Dock; none for 0.
-fn show_on_dock(count: usize) {
+/// The badge on Ruche's icon in the Dock; `None` removes it.
+fn show_on_dock(label: Option<String>) {
     if cfg!(test) {
         return;
     }
-    let label = (count > 0).then(|| objc2_foundation::NSString::from_str(&count.to_string()));
+    let label = label.map(|label| objc2_foundation::NSString::from_str(&label));
     // SAFETY: plain AppKit calls on the shared application, which GPUI runs,
     // on the main thread; a missing label (nil) removes the badge.
     unsafe {
@@ -259,8 +281,17 @@ mod tests {
         assert_eq!(at(WIGGLE_CYCLE.as_secs_f32() * 0.999), 0.0);
     }
 
+    #[test]
+    fn the_badge_tells_the_working_then_the_waiting() {
+        let badge = |working, waiting| DockBadge { working, waiting }.label();
+        assert_eq!(badge(0, 0), None);
+        assert_eq!(badge(3, 0).as_deref(), Some("3"));
+        assert_eq!(badge(3, 1).as_deref(), Some("3 · !1"));
+        assert_eq!(badge(0, 2).as_deref(), Some("!2"));
+    }
+
     #[gpui::test]
-    fn the_dock_counts_the_waiting_tabs(cx: &mut TestAppContext) {
+    fn the_dock_counts_the_working_and_waiting_tabs(cx: &mut TestAppContext) {
         let (daemon, config) = start_daemon("waiting");
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
@@ -268,17 +299,23 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear());
             workspace.read_with(cx, |workspace, _| workspace.dock_badge)
         };
-        assert_eq!(badge(cx), 0);
+        let counts = |working, waiting| DockBadge { working, waiting };
+        assert_eq!(badge(cx), counts(0, 0));
         workspace.update(cx, |workspace, cx| {
             workspace.sessions[0].claude_state = Some(ClaudeState::Waiting);
             cx.notify();
         });
-        assert_eq!(badge(cx), 1);
+        assert_eq!(badge(cx), counts(0, 1));
         workspace.update(cx, |workspace, cx| {
             workspace.sessions[0].claude_state = Some(ClaudeState::Working);
             cx.notify();
         });
-        assert_eq!(badge(cx), 0);
+        assert_eq!(badge(cx), counts(1, 0));
+        workspace.update(cx, |workspace, cx| {
+            workspace.sessions[0].claude_state = Some(ClaudeState::Done);
+            cx.notify();
+        });
+        assert_eq!(badge(cx), counts(0, 0));
         daemon.shutdown();
     }
 
