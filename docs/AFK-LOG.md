@@ -1013,3 +1013,46 @@ warnings`, `cargo test` (215 + 3 + 35 + 1 tests, all green).
 - Proxy on GPUI's test platform (the screen is still locked): a tick 640 →
   525 µs, a terminal update 410 → 477 µs, a notify of the workspace
   1140 → 1198 µs, against step 1. Not measured on screen.
+
+### End
+
+- End: 2026-12-11 16:57. 2 items done (both steps of
+  `docs/SIDEBAR-ROW-VIEWS.md`), none blocked, on `afk/2026-12-11-1613`
+  (`ac9c319`, `bed8dec`). `cargo build`, `cargo clippy --all-targets -- -D
+  warnings` and `cargo test` green.
+- Not checked on screen, nor measured there: the screen stayed locked.
+
+### À valider
+
+- Step 2 as kept (cached blocks where nothing moves, cached rows in the
+  blocks that move): on the test platform a tick is cheaper than with the
+  blocks alone (640 → 525 µs) but a frame of the terminal costs more
+  (410 → 477 µs). Measure on screen; if it is no better, revert `bed8dec`
+  and keep step 1. Alternative left out: rows only, blocks laid out at every
+  frame (worse on the terminal's frames, 570 µs).
+- No snapshots compared with `PartialEq` for the rows: any notify of the
+  workspace (a hover, the processes every second while one changes, a
+  title) draws every row, as before.
+- The workspace is no longer notified by a terminal's frames, nor by a list
+  of the tabs where only Claude's turning glyph changed. Anything drawn by
+  the workspace from a terminal's frame would now wait for another notify:
+  none found (`render_exited_bar`, the link status and the card read other
+  state).
+- For the tests: `on_link_event`, `sections`, `SECTION_HEIGHT` and `ROW_GAP`
+  are `pub(super)`, `Section` derives `Hash`, and the tests of the sidebar
+  and of the tab card read `debug_bounds` through `drawn_bounds`, which
+  draws the whole window anew first.
+
+### Next steps
+
+- Measure on screen, screen unlocked: `target/tmp/perf/measure.sh
+  target/tmp/perf/ruche-before before` (the starting point), then the same
+  with a release build of each commit (`git checkout ac9c319 && cargo build
+  --release`, copy `target/release/ruche` next to it). The script runs an
+  isolated instance (twenty tabs, tab 1 kept at work by `fake-claude.sh`),
+  then `top` and `sample`, and stops it. Or bundle the branch and measure on
+  the real Ruche, as in the table of the plan.
+- Look at the sidebar once bundled: hovers, the tab card, renaming, dragging
+  tabs and projects, compact mode, folded projects, the waiting animations,
+  a theme change.
+- Merge `afk/2026-12-11-1613` into `main` if it holds.

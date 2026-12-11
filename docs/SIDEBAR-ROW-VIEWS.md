@@ -5,6 +5,11 @@ Asked by the user on 2026-12-10, to run in a session of its own. On
 below), then the rows (step 2). Work on a branch of its own; finish, check and
 commit step 1 before step 2, and measure after each.
 
+Done in AFK on 2026-12-11, on `afk/2026-12-11-1613`: step 1 in `ac9c319`,
+step 2 in `bed8dec`. Measured on GPUI's test platform only, the screen being
+locked: the CPU on screen is still to be measured, before and after each
+step, to decide whether step 2 stays.
+
 ## Why
 
 While a Claude works or waits, or a shell runs something, the sidebar animates
