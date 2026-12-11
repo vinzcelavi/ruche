@@ -1043,15 +1043,16 @@ warnings`, `cargo test` (215 + 3 + 35 + 1 tests, all green).
   and of the tab card read `debug_bounds` through `drawn_bounds`, which
   draws the whole window anew first.
 
+### Measured on screen, after the session
+
+At the user's request, once the screen was unlocked: `measure.sh` on the
+starting point, `ac9c319` and `bed8dec` (release builds), summed up by
+`target/tmp/perf/analyze.py`. CPU 13.9 % → 11.8 % → 10.2 %, main thread
+idle 91 % → 93 % → 94 %, samples drawing the window over 5 s 189 → 134 →
+92. Step 2 stays: the first item of "À valider" is settled.
+
 ### Next steps
 
-- Measure on screen, screen unlocked: `target/tmp/perf/measure.sh
-  target/tmp/perf/ruche-before before` (the starting point), then the same
-  with a release build of each commit (`git checkout ac9c319 && cargo build
-  --release`, copy `target/release/ruche` next to it). The script runs an
-  isolated instance (twenty tabs, tab 1 kept at work by `fake-claude.sh`),
-  then `top` and `sample`, and stops it. Or bundle the branch and measure on
-  the real Ruche, as in the table of the plan.
 - Look at the sidebar once bundled: hovers, the tab card, renaming, dragging
   tabs and projects, compact mode, folded projects, the waiting animations,
   a theme change.

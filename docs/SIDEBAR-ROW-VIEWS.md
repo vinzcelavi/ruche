@@ -6,9 +6,8 @@ below), then the rows (step 2). Work on a branch of its own; finish, check and
 commit step 1 before step 2, and measure after each.
 
 Done in AFK on 2026-12-11, on `afk/2026-12-11-1613`: step 1 in `ac9c319`,
-step 2 in `bed8dec`. Measured on GPUI's test platform only, the screen being
-locked: the CPU on screen is still to be measured, before and after each
-step, to decide whether step 2 stays.
+step 2 in `bed8dec`. Measured on screen once the user was back: each step
+lowers the CPU and the time spent drawing, step 2 stays.
 
 ## Why
 
@@ -24,13 +23,25 @@ Claude at work and about twenty tabs (`top -l 11 -s 2`, then `sample <pid> 5`):
 | Terminals as cached views (`9d30370`) | ~26 % | 47 % | 168 | 518 |
 | Animations at 10 fps (`0e88c6f`) | ~26 % (18 to 38) | 48 % | 302 | 436 |
 
-Step 1 could not be measured on screen: the screen was locked during the AFK
-session of 2026-12-11, and a window nobody sees draws nothing (0.2 % of CPU).
-In its place, the time to draw one frame on GPUI's test platform, with
-twenty tabs, one Claude at work and a release build
-(`target/tmp/perf/bench_sidebar.rs`, as a module of `src/app`). That
-platform shapes no text, so a frame costs less than on screen; compare the
-rows, not the absolute numbers:
+The two steps, measured on screen on 2026-12-11 on an isolated instance, not
+the user's Ruche: twenty saved tabs, tab 1 kept at work by a fake Claude
+that turns its title and redraws a spinner every 120 ms, release builds
+(`target/tmp/perf/measure.sh`, summed up by `analyze.py` next to it). Fewer
+tabs with real content than the table above, so lower numbers; compare the
+rows with each other:
+
+| Step | Ruche's CPU (`top`, 10 × 2 s) | Main thread idle | Drawing the window (samples over 5 s) |
+|---|---|---|---|
+| Start (`8016fac`) | 13.9 % (11 to 16) | 91 % | 189 |
+| Blocks as cached views (step 1, `ac9c319`) | 11.8 % (11 to 12) | 93 % | 134 |
+| Rows as cached views in the blocks that move (step 2, `bed8dec`) | 10.2 % (9 to 11) | 94 % | 92 |
+
+During the AFK session the screen was locked, and a window nobody sees draws
+nothing (0.2 % of CPU): the steps were first compared by the time to draw one
+frame on GPUI's test platform, with twenty tabs, one Claude at work and a
+release build (`target/tmp/perf/bench_sidebar.rs`, as a module of
+`src/app`). That platform shapes no text, and it made step 2 look worse for
+the terminal's frames, which the screen does not confirm:
 
 | Step | Tick of the animations | Update of the terminal on screen | Workspace notified |
 |---|---|---|---|
