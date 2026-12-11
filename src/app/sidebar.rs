@@ -132,6 +132,28 @@ enum TabState {
     Hidden,
 }
 
+/// A row of a block of the list: a section's label, a project, a tab or a
+/// draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockRow {
+    /// "PINNED", "TABS" or "DRAFTS".
+    Label(&'static str),
+    /// "PROJECTS", with the button that adds a project.
+    Projects,
+    /// The project's own row, at the top of its block.
+    Project,
+    /// A tab, at `index` among the tabs of the sidebar.
+    Tab {
+        id: SessionId,
+        index: usize,
+        state: TabState,
+    },
+    Draft {
+        id: SessionId,
+        state: TabState,
+    },
+}
+
 /// Names the hover group of a tab row: hovering the row reveals its close
 /// button.
 const TAB_GROUP: &str = "tab";
@@ -173,6 +195,24 @@ const WORKING_TITLE_PREFIXES: [&str; 2] = ["◐ ", "◑ "];
 
 /// The one it shows once it rests or waits on the user.
 const RESTING_TITLE_PREFIX: &str = "✳ ";
+
+/// Whether a tab shows the same `after` as `before`: nothing changed but the
+/// glyph that turns before Claude's title while it works, which no tab shows.
+pub(super) fn turned_alike(before: &SessionInfo, after: &SessionInfo) -> bool {
+    let turning = |session: &SessionInfo| {
+        WORKING_TITLE_PREFIXES
+            .iter()
+            .find_map(|prefix| session.title.strip_prefix(prefix))
+            .map(str::to_string)
+    };
+    let still = |session: &SessionInfo| SessionInfo {
+        title: String::new(),
+        ..session.clone()
+    };
+    before == after
+        || turning(before).is_some_and(|title| turning(after) == Some(title))
+            && still(before) == still(after)
+}
 
 /// Height of a tab row for a UI font size: a line and some room.
 pub(super) fn tab_height(ui_font_size: f32) -> f32 {
@@ -765,15 +805,11 @@ impl Workspace {
         )
     }
 
-    pub(super) fn render_sidebar(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<gpui::Div> {
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let surfaces = self.surfaces();
         let margin = self.sidebar_margin();
         let floating = self.settings.sidebar.floating;
-        let rows = self.render_rows(window, cx);
+        let rows = self.render_blocks(cx);
         let tabs = div()
             .id("tabs")
             .flex_1()
@@ -955,86 +991,186 @@ impl Workspace {
             )
     }
 
-    /// The list: the pinned tabs, the projects with theirs, then the others.
-    fn render_rows(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let active = self.active_session(cx);
+    /// The sections of the sidebar, from top to bottom, each with the index
+    /// of its first tab among all the tabs, collapsed projects included as
+    /// `move_tab` counts them, and its tabs.
+    fn sections(&self) -> Vec<(Section, usize, Vec<SessionId>)> {
+        let mut first = 0;
+        self.arranged_tabs()
+            .into_iter()
+            .map(|(section, ids)| {
+                let start = first;
+                first += ids.len();
+                (section, start, ids)
+            })
+            .collect()
+    }
+
+    /// The project a section is, if it is one.
+    fn section_project(&self, section: &Section) -> Option<&Project> {
+        match (section, &self.groups) {
+            (Section::Project(path), Some(groups)) => groups.project(path),
+            _ => None,
+        }
+    }
+
+    /// What a section's block shows, from top to bottom: its tabs from
+    /// `first` on, `active` the one with the keyboard.
+    fn block_rows(
+        &self,
+        section: &Section,
+        first: usize,
+        ids: &[SessionId],
+        active: Option<SessionId>,
+    ) -> Vec<BlockRow> {
         let mut rows = Vec::new();
-        // Counts the tabs of collapsed projects too, as `move_tab` does.
-        let mut index = 0;
-        for (section, ids) in self.arranged_tabs() {
-            // The rows of this section.
-            let mut block = Vec::new();
-            let project = match (&section, &self.groups) {
-                (Section::Project(path), Some(groups)) => groups.project(path),
-                _ => None,
-            };
-            if let (Some(project), Some(groups)) = (project, &self.groups) {
-                let label = project_label(&groups.projects, project);
-                let index = groups
-                    .projects
-                    .iter()
-                    .position(|other| other.path == project.path)
-                    .unwrap_or_default();
-                block.push(self.render_project(project, index, label, &ids, window, cx));
-            }
-            let first = index;
-            index += ids.len();
-            if section == Section::Pinned && !ids.is_empty() {
-                block.push(self.section_label("PINNED").into_any_element());
-            }
-            let has_terminals = ids.iter().any(|id| !is_draft(*id));
-            if section == Section::Loose && has_terminals && self.groups.is_some() {
-                block.push(self.section_label("TABS").into_any_element());
-            }
-            if !project.is_some_and(|project| project.collapsed) {
-                let indent = if project.is_some() {
-                    PROJECT_INDENT
+        let project = self.section_project(section);
+        if project.is_some() {
+            rows.push(BlockRow::Project);
+        }
+        if *section == Section::Pinned && !ids.is_empty() {
+            rows.push(BlockRow::Label("PINNED"));
+        }
+        let has_terminals = ids.iter().any(|id| !is_draft(*id));
+        if *section == Section::Loose && has_terminals && self.groups.is_some() {
+            rows.push(BlockRow::Label("TABS"));
+        }
+        if !project.is_some_and(|project| project.collapsed) {
+            for (offset, id) in ids.iter().enumerate() {
+                let state = if active == Some(*id) {
+                    TabState::Focused
+                } else if self.is_on_screen(*id) {
+                    TabState::OnScreen
                 } else {
-                    0.0
+                    TabState::Hidden
                 };
-                for (offset, id) in ids.iter().enumerate() {
-                    let state = if active == Some(*id) {
-                        TabState::Focused
-                    } else if self.is_on_screen(*id) {
-                        TabState::OnScreen
-                    } else {
-                        TabState::Hidden
-                    };
-                    if let Some(draft) = self.draft(*id) {
-                        let is_first = self.drafts[0].id == *id;
-                        if is_first && self.groups.is_some() {
-                            block.push(self.section_label("DRAFTS").into_any_element());
-                        }
-                        block.push(self.render_draft(draft, state, window, cx));
-                        continue;
+                if self.draft(*id).is_some() {
+                    let is_first = self.drafts[0].id == *id;
+                    if is_first && self.groups.is_some() {
+                        rows.push(BlockRow::Label("DRAFTS"));
                     }
-                    let Some(session) = self.sessions.iter().find(|session| session.id == *id)
-                    else {
-                        continue;
-                    };
-                    block.push(self.render_tab(first + offset, session, state, indent, window, cx));
+                    rows.push(BlockRow::Draft { id: *id, state });
+                } else if self.sessions.iter().any(|session| session.id == *id) {
+                    let index = first + offset;
+                    rows.push(BlockRow::Tab {
+                        id: *id,
+                        index,
+                        state,
+                    });
                 }
             }
-            // Between the pinned tabs and the first project, there even when
-            // there is no project yet.
-            if section == Section::Pinned && self.groups.is_some() {
-                let add_project =
-                    self.small_button("add-project", assets::PLUS)
-                        .on_click(cx.listener(|workspace, _, window, cx| {
-                            workspace.choose_project(window, cx);
-                        }));
-                block.push(
-                    self.section_label("PROJECTS")
-                        .child(add_project)
-                        .into_any_element(),
-                );
-            }
-            match section {
-                Section::Project(path) => rows.push(self.render_project_block(path, block, cx)),
-                Section::Pinned | Section::Loose => rows.extend(block),
-            }
+        }
+        // Between the pinned tabs and the first project, there even when
+        // there is no project yet.
+        if *section == Section::Pinned && self.groups.is_some() {
+            rows.push(BlockRow::Projects);
         }
         rows
+    }
+
+    /// How high a row of a block is drawn.
+    fn row_height(&self, row: &BlockRow) -> f32 {
+        let ui_font_size = self.settings.ui_font_size;
+        match row {
+            BlockRow::Label(_) | BlockRow::Projects => SECTION_HEIGHT,
+            BlockRow::Project => ROW_HEIGHT,
+            // Compact, the branch stays out.
+            BlockRow::Tab { id, .. }
+                if !self.settings.sidebar.compact && self.git.contains_key(id) =>
+            {
+                tall_tab_height(ui_font_size)
+            }
+            BlockRow::Tab { .. } | BlockRow::Draft { .. } => tab_height(ui_font_size),
+        }
+    }
+
+    /// The blocks of the sidebar's list, from top to bottom, each with its
+    /// height: a cached view is placed before it is drawn. A section that
+    /// shows no row has none.
+    pub(super) fn blocks(&self) -> Vec<(Section, f32)> {
+        self.sections()
+            .into_iter()
+            .filter_map(|(section, first, ids)| {
+                let rows = self.block_rows(&section, first, &ids, None);
+                let heights = rows.iter().map(|row| self.row_height(row));
+                let gaps = ROW_GAP * rows.len().checked_sub(1)? as f32;
+                Some((section, heights.sum::<f32>() + gaps))
+            })
+            .collect()
+    }
+
+    /// A block of the list: a section's rows, one under the other.
+    pub(super) fn render_block(
+        &self,
+        section: &Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let found = self
+            .sections()
+            .into_iter()
+            .find(|(other, ..)| other == section);
+        let Some((section, first, ids)) = found else {
+            return div().into_any_element();
+        };
+        let project = self.section_project(&section);
+        let indent = match project {
+            Some(_) => PROJECT_INDENT,
+            None => 0.0,
+        };
+        let active = self.active_session(cx);
+        let rows: Vec<AnyElement> = self
+            .block_rows(&section, first, &ids, active)
+            .into_iter()
+            .filter_map(|row| {
+                Some(match row {
+                    BlockRow::Label(label) => self.section_label(label).into_any_element(),
+                    BlockRow::Projects => {
+                        let add_project =
+                            self.small_button("add-project", assets::PLUS)
+                                .on_click(cx.listener(|workspace, _, window, cx| {
+                                    workspace.choose_project(window, cx);
+                                }));
+                        self.section_label("PROJECTS")
+                            .child(add_project)
+                            .into_any_element()
+                    }
+                    BlockRow::Project => {
+                        let project = project?;
+                        let projects = &self.groups.as_ref()?.projects;
+                        let label = project_label(projects, project);
+                        let index = projects
+                            .iter()
+                            .position(|other| other.path == project.path)
+                            .unwrap_or_default();
+                        self.render_project(project, index, label, &ids, window, cx)
+                    }
+                    BlockRow::Tab { id, index, state } => {
+                        let session = self.sessions.iter().find(|session| session.id == id)?;
+                        self.render_tab(index, session, state, indent, window, cx)
+                    }
+                    BlockRow::Draft { id, state } => {
+                        self.render_draft(self.draft(id)?, state, window, cx)
+                    }
+                })
+            })
+            .collect();
+        let name = match &section {
+            Section::Pinned => "block-pinned".to_string(),
+            Section::Project(path) => format!("block-{path}"),
+            Section::Loose => "block-loose".to_string(),
+        };
+        let block = match section {
+            Section::Project(path) => self.render_project_block(path, rows, cx),
+            Section::Pinned | Section::Loose => div()
+                .id("block")
+                .flex()
+                .flex_col()
+                .gap(px(ROW_GAP))
+                .children(rows),
+        };
+        // As wide as the list; as high as its rows, which `blocks` tells.
+        block.w_full().debug_selector(|| name).into_any_element()
     }
 
     /// A project's row and its tabs. Another project dropped anywhere on them
@@ -1044,7 +1180,7 @@ impl Workspace {
         path: String,
         rows: Vec<AnyElement>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<gpui::Div> {
         let target = self.groups.as_ref().and_then(|groups| {
             groups
                 .projects
@@ -1078,7 +1214,6 @@ impl Workspace {
             )
             .children(rows)
             .children(drop_line.map(|line| self.render_drop_line(line.after)))
-            .into_any_element()
     }
 
     /// The color of the sections' labels, and of the app's name.
@@ -2156,7 +2291,7 @@ mod tests {
         wait_for_first_session(&workspace, cx);
         let id = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
         let ui_font_size = Settings::default().ui_font_size;
-        let height = |cx: &mut VisualTestContext| cx.debug_bounds("tab-0").unwrap().size.height;
+        let height = |cx: &mut VisualTestContext| drawn_bounds("tab-0", cx).unwrap().size.height;
         assert_eq!(height(cx), px(tab_height(ui_font_size)));
 
         workspace.update(cx, |workspace, cx| workspace.watch_git(cx));
@@ -2184,7 +2319,7 @@ mod tests {
         // A branch too long for its line slides, only under the pointer.
         let sliding = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear());
-            cx.debug_bounds("sliding-branch").is_some()
+            drawn_bounds("sliding-branch", cx).is_some()
         };
         workspace.update(cx, |workspace, cx| {
             let git = workspace.git.get_mut(&id).unwrap();
@@ -2659,7 +2794,7 @@ mod tests {
         );
         let under = (0..8).any(|index| {
             let name = Box::leak(format!("tab-{index}").into_boxed_str());
-            cx.debug_bounds(name).is_some_and(|tab| tab.contains(&bar))
+            drawn_bounds(name, cx).is_some_and(|tab| tab.contains(&bar))
         });
         assert!(under, "no tab under the bar");
         click(bar, cx);
@@ -2676,7 +2811,7 @@ mod tests {
             ..gpui::ScrollWheelEvent::default()
         });
         cx.update(|window, cx| window.draw(cx).clear());
-        let last = cx.debug_bounds("tab-7").expect("the last tab is drawn");
+        let last = drawn_bounds("tab-7", cx).expect("the last tab is drawn");
         assert!(
             last.bottom() <= sidebar.bottom() - px(BOTTOM_FADE_HEIGHT),
             "{last:?} under the fade of {sidebar:?}"

@@ -19,6 +19,19 @@ Claude at work and about twenty tabs (`top -l 11 -s 2`, then `sample <pid> 5`):
 | Terminals as cached views (`9d30370`) | ~26 % | 47 % | 168 | 518 |
 | Animations at 10 fps (`0e88c6f`) | ~26 % (18 to 38) | 48 % | 302 | 436 |
 
+Step 1 could not be measured on screen: the screen was locked during the AFK
+session of 2026-12-11, and a window nobody sees draws nothing (0.2 % of CPU).
+In its place, the time to draw one frame on GPUI's test platform, with
+twenty tabs, one Claude at work and a release build
+(`target/tmp/perf/bench_sidebar.rs`, as a module of `src/app`). That
+platform shapes no text, so a frame costs less than on screen; compare the
+rows, not the absolute numbers:
+
+| Step | Tick of the animations | Update of the terminal on screen | Workspace notified |
+|---|---|---|---|
+| Start (`8016fac`) | 1830 µs | 1830 µs | 1825 µs |
+| Blocks as cached views (step 1) | 640 µs | 410 µs | 1140 µs |
+
 Halving the animations' rate changed nothing measurable: the window was still
 being drawn 45 % of the time. Most frames come from elsewhere: the terminal on
 screen (here a Claude at work, redrawing its spinner several times a second)
@@ -83,6 +96,23 @@ the drafts. Each becomes a cached view; the rows inside stay as they are.
 - Why not only the moving parts as views: a notify marks the ancestors dirty,
   so the whole sidebar would be laid out again anyway. What does not move must
   be cached views itself.
+
+Done in `src/app/sidebar_blocks.rs`. What it took besides the plan:
+
+- `on_link_event` notified the workspace after every message of the daemon,
+  a terminal's frames included: every block was drawn again at each update of
+  the terminal on screen. Frames now notify only their view, and so does a
+  list of the tabs where only Claude's turning glyph changed (`◐` / `◑`,
+  `turned_alike`), which Claude Code sets while it works.
+- GPUI tells a window of a notify only for the entities it read while drawing,
+  and a cached view drawn from its cache reads only what its last render did.
+  A block created in the frame where it is first drawn is not among them: its
+  notifies were lost after one frame from the cache. `render_blocks` reads
+  each block at every frame.
+- `debug_bounds` in tests: GPUI records them only for what it draws, in one
+  of two frames it takes turns with. A block drawn from its cache leaves them
+  as they were a few frames ago: the tests of the sidebar and of the tab card
+  read them through `drawn_bounds`, which draws the whole window anew first.
 
 ## Step 2: the rows
 

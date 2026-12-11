@@ -20,6 +20,7 @@ mod project_icons;
 mod prompt_history;
 mod settings_panel;
 mod sidebar;
+mod sidebar_blocks;
 mod sidebar_edge;
 mod tab_card;
 mod tab_git;

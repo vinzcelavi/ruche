@@ -21,7 +21,8 @@ use super::notifications::{self, Notification};
 use super::processes::Processes;
 use super::project_icons::ProjectIcon;
 use super::settings_panel::SettingsPanel;
-use super::sidebar::{DropLine, MenuTarget, display_title};
+use super::sidebar::{DropLine, MenuTarget, display_title, turned_alike};
+use super::sidebar_blocks::SidebarBlock;
 use super::tab_card::TabCards;
 use super::tab_git::TabGit;
 use super::terminal_view::{TerminalEvent, TerminalView};
@@ -85,6 +86,24 @@ fn zoomed(mut settings: Settings, zoom: f32) -> Settings {
     settings.buffer_font_size = (settings.buffer_font_size + zoom).max(6.0);
     settings.ui_font_size = (settings.ui_font_size + zoom).max(8.0);
     settings
+}
+
+/// Whether a message from the daemon changes what the workspace draws
+/// itself, `sessions` being the tabs before it. A terminal's frame only
+/// changes its view, which redraws itself; Claude's title turning while it
+/// works (`◐`, `◑`) changes nothing the sidebar shows.
+fn shows_in_workspace(sessions: &[SessionInfo], message: &ServerMessage) -> bool {
+    match message {
+        ServerMessage::Snapshot { .. } | ServerMessage::Update { .. } => false,
+        ServerMessage::Sessions(after) => {
+            sessions.len() != after.len()
+                || !sessions
+                    .iter()
+                    .zip(after)
+                    .all(|(before, after)| turned_alike(before, after))
+        }
+        _ => true,
+    }
 }
 
 enum Link {
@@ -180,6 +199,8 @@ pub struct Workspace {
     pub(super) drop_line: Option<DropLine>,
     /// The card that shows beside it.
     pub(super) tab_cards: TabCards,
+    /// The views of the sidebar's list, a block per section.
+    pub(super) sidebar_blocks: HashMap<Section, Entity<SidebarBlock>>,
     /// What git says of each tab's folder, and what keeps reading it.
     pub(super) git: HashMap<SessionId, TabGit>,
     pub(super) git_task: Task<()>,
@@ -251,6 +272,7 @@ impl Workspace {
             alt_held: false,
             new_tab_hovered: false,
             tab_cards: TabCards::default(),
+            sidebar_blocks: HashMap::new(),
             git: HashMap::new(),
             git_task: Task::ready(()),
             image_tags: HashMap::new(),
@@ -263,6 +285,9 @@ impl Workspace {
             asked_for_first_session: false,
         };
         window.focus(&workspace.focus_handle);
+        // The sidebar's blocks are drawn again only when notified.
+        cx.observe(&cx.entity(), |workspace, _, cx| workspace.notify_blocks(cx))
+            .detach();
         workspace.watch_settings(window, cx);
         workspace.watch_window(window, cx);
         workspace.restore_drafts(window, cx);
@@ -398,7 +423,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn on_link_event(&mut self, event: LinkEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_link_event(
+        &mut self,
+        event: LinkEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             LinkEvent::Connected(writer) => {
                 self.link = Link::Connected(writer);
@@ -406,7 +436,13 @@ impl Workspace {
                 self.send(ClientMessage::GetLayout, cx);
                 self.watch_processes(window, cx);
             }
-            LinkEvent::Message(message) => self.on_message(message, window, cx),
+            LinkEvent::Message(message) => {
+                let shows = shows_in_workspace(&self.sessions, &message);
+                self.on_message(message, window, cx);
+                if !shows {
+                    return;
+                }
+            }
             LinkEvent::Lost(reason) => {
                 self.link = Link::Failed(reason);
                 self.clear_panes();
@@ -1609,6 +1645,9 @@ impl Render for Workspace {
         self.alt_held = window.modifiers().alt;
         self.update_dock_badge(cx);
         self.animate(cx);
+        if self.is_sidebar_shown() {
+            self.sync_sidebar_blocks(cx);
+        }
         let link_status = self.render_link_status(cx);
         let panes = self
             .layout
@@ -1616,9 +1655,7 @@ impl Render for Workspace {
             .map(|layout| self.render_layout(layout, &mut Vec::new(), cx));
         let theme = &self.theme;
         let surfaces = self.surfaces();
-        let sidebar = self
-            .is_sidebar_shown()
-            .then(|| self.render_sidebar(window, cx));
+        let sidebar = self.is_sidebar_shown().then(|| self.render_sidebar(cx));
         let settings_panel = self.render_settings_panel(window, cx);
         let workspace = cx.entity();
         // Under the transparent title bar the system moves the window on a
@@ -1847,6 +1884,22 @@ pub(super) mod test_support {
             assert!(Instant::now() < deadline, "the workspace never got there");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Where the element `debug_selector` names is drawn now. GPUI records
+    /// it only when it draws the element, in one of the two frames it takes
+    /// turns with: a cached view drawn from its cache, such as a block of
+    /// the sidebar, leaves it as it was a few frames ago. So the whole window
+    /// is drawn anew first.
+    pub fn drawn_bounds(
+        selector: &'static str,
+        cx: &mut VisualTestContext,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        cx.debug_bounds(selector)
     }
 
     /// Waits for the first session to be on screen and sized.

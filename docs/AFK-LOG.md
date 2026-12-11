@@ -939,3 +939,48 @@ warnings`, `cargo test` (215 + 3 + 35 + 1 tests, all green).
 - Hover the tab "Worktree explo/creative-print-product-page": the card should
   read `~/pictarine/mobile-mockups` and `creative-print-product-page` in
   orange, and the worktree's branch.
+
+## Session 2026-12-11 16:13
+
+- Branch: `afk/2026-12-11-1613` (the plan asks for a branch of its own: a big
+  change of how the sidebar is drawn).
+- Start: 2026-12-11 16:13
+- Scope: `docs/SIDEBAR-ROW-VIEWS.md`, step 1 (the blocks as cached views),
+  then step 2 (the rows), each checked, measured and committed on its own.
+
+### Items
+
+#### 1. The sidebar's blocks as cached views — done
+
+- `src/app/sidebar_blocks.rs` (new): `SidebarBlock`, one entity per section
+  (pinned, each project, loose), kept in `Workspace::sidebar_blocks` and
+  synced at each render; its `render` asks the workspace for the section's
+  rows. The list places each as `AnyView::cached` with a height computed
+  from `BlockRow`s (`blocks`, `row_height` in `src/app/sidebar.rs`), the same
+  rows `render_block` draws: `render_rows` is gone.
+- The workspace observes its own notifies and notifies every block; the
+  ticker (`src/app/animation.rs`) notifies only the blocks that move
+  (`moves`, `notify_moving_blocks`).
+- Found on the way: `on_link_event` notified the workspace for every
+  terminal frame, which would have drawn every block at each update of the
+  terminal on screen; it no longer does for frames, nor for a session list
+  where only Claude's turning glyph changed (`turned_alike`). And a block
+  created in the frame where it is first drawn was lost to GPUI's tracking
+  after one frame from the cache (two tests caught it): `render_blocks` reads
+  each block at every frame.
+- Tests: `each_block_is_as_high_as_its_rows` (pinned, project folded and
+  not, loose with a draft, compact and not; checked that it fails when a
+  height is off), `a_still_block_is_not_drawn_again_for_an_animation_or_a_terminal`,
+  `only_the_turning_glyph_of_claudes_title_goes_unseen`. The tests of the
+  sidebar and of the tab card read `debug_bounds` through `drawn_bounds`
+  (stale otherwise, see the doc).
+- **Not measured on screen**: the screen is locked (`IOConsoleLocked`, display
+  off since 16:36), and the isolated instance drew nothing (0.2 % of CPU,
+  `target/tmp/perf/run-before-1/`). Proxy on GPUI's test platform, twenty
+  tabs, release: a tick 1830 → 640 µs, a terminal update 1830 → 410 µs, a
+  notify of the workspace 1825 → 1140 µs. The bench and the measuring script
+  are in `target/tmp/perf/` (`bench_sidebar.rs`, `measure.sh`).
+- `cargo test`: `app::link::tests::a_daemon_that_hangs_up_is_an_older_one`
+  failed once in four runs of the whole suite (it passed six runs out of six
+  on its own, on the starting point): a race in its socket test, which
+  touches nothing of the sidebar.

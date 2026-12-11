@@ -607,7 +607,7 @@ mod tests {
             cx.notify();
         });
         draw(cx);
-        let on_first = cx.debug_bounds("tab-0").unwrap().center();
+        let on_first = drawn_bounds("tab-0", cx).unwrap().center();
 
         // Resting on it opens its card.
         cx.simulate_mouse_move(on_first, None, Modifiers::none());
@@ -653,7 +653,7 @@ mod tests {
 
         let none = Modifiers::none();
         let [on_first, on_second] =
-            ["tab-0", "tab-1"].map(|name| cx.debug_bounds(name).unwrap().center());
+            ["tab-0", "tab-1"].map(|name| drawn_bounds(name, cx).unwrap().center());
         let rest = |cx: &mut VisualTestContext| {
             cx.executor().advance_clock(OPEN_DELAY);
             cx.run_until_parked();
@@ -684,10 +684,10 @@ mod tests {
             );
         });
         // Beside the sidebar, level with the tab.
-        let card = cx.debug_bounds("tab-card").unwrap();
+        let card = drawn_bounds("tab-card", cx).unwrap();
         let sidebar = cx.update(|window, cx| workspace.read(cx).sidebar_right(window));
         assert_eq!(card.left(), sidebar + px(CARD_GAP));
-        assert_eq!(card.top(), cx.debug_bounds("tab-0").unwrap().top());
+        assert_eq!(card.top(), drawn_bounds("tab-0", cx).unwrap().top());
 
         // The next one takes its place; a shell has no status line.
         cx.simulate_mouse_move(on_second, None, none);
@@ -753,7 +753,7 @@ mod tests {
         });
         draw(cx);
 
-        let on_tab = cx.debug_bounds("tab-0").unwrap().center();
+        let on_tab = drawn_bounds("tab-0", cx).unwrap().center();
         cx.simulate_mouse_move(on_tab, None, Modifiers::none());
         cx.executor().advance_clock(OPEN_DELAY);
         cx.run_until_parked();
@@ -770,7 +770,7 @@ mod tests {
                 ("fix", &repository)
             );
         });
-        assert!(cx.debug_bounds("worktree").is_some());
+        assert!(drawn_bounds("worktree", cx).is_some());
         daemon.shutdown();
     }
 
@@ -822,7 +822,7 @@ mod tests {
             ids.collect::<Vec<_>>()
         });
         let none = Modifiers::none();
-        let tabs = ["tab-0", "tab-1", "tab-2"].map(|name| cx.debug_bounds(name).unwrap().center());
+        let tabs = ["tab-0", "tab-1", "tab-2"].map(|name| drawn_bounds(name, cx).unwrap().center());
         // In small steps, as the time passes for real: what was planned when
         // a tab was left comes due while the next one is under the pointer.
         let rest = |delay: Duration, cx: &mut VisualTestContext| {
@@ -905,7 +905,7 @@ mod tests {
         draw(cx);
         let none = Modifiers::none();
         let [on_first, on_second] =
-            ["tab-0", "tab-1"].map(|name| cx.debug_bounds(name).unwrap().center());
+            ["tab-0", "tab-1"].map(|name| drawn_bounds(name, cx).unwrap().center());
         let wait = |delay: Duration, cx: &mut VisualTestContext| {
             cx.executor().advance_clock(delay);
             cx.run_until_parked();
@@ -919,12 +919,12 @@ mod tests {
         draw(cx);
 
         // On its way, the pointer crosses the tab below, then the gap.
-        let folder = cx.debug_bounds("copy-folder").unwrap().center();
-        let branch = cx.debug_bounds("copy-branch").unwrap().center();
+        let folder = drawn_bounds("copy-folder", cx).unwrap().center();
+        let branch = drawn_bounds("copy-branch", cx).unwrap().center();
         cx.simulate_mouse_move(on_second, None, none);
         wait(SWITCH_DELAY / 2, cx);
         let gap = point(
-            cx.debug_bounds("tab-card").unwrap().left() - px(4.0),
+            drawn_bounds("tab-card", cx).unwrap().left() - px(4.0),
             folder.y,
         );
         cx.simulate_mouse_move(gap, None, none);
@@ -935,15 +935,15 @@ mod tests {
 
         // The branch is on one line, the folder on as many as it needs; each has
         // its button right after, within the card.
-        let card = cx.debug_bounds("tab-card").unwrap();
+        let card = drawn_bounds("tab-card", cx).unwrap();
         let check_lines = |cx: &mut VisualTestContext| {
             let one_line = px(25.0);
             for (text, button, highest) in [
                 ("branch", "copy-branch", one_line),
                 ("folder", "copy-folder", px(80.0)),
             ] {
-                let text = cx.debug_bounds(text).unwrap();
-                let button = cx.debug_bounds(button).unwrap();
+                let text = drawn_bounds(text, cx).unwrap();
+                let button = drawn_bounds(button, cx).unwrap();
                 assert!(text.size.width > card.size.width * 0.7, "{text:?}");
                 assert!(text.size.height < highest, "{text:?}");
                 assert!(button.left() >= text.right(), "{text:?} {button:?}");
@@ -958,16 +958,16 @@ mod tests {
         // The same once drawn again.
         draw(cx);
         check_lines(cx);
-        assert_eq!(cx.debug_bounds("sliding-branch"), None);
+        assert_eq!(drawn_bounds("sliding-branch", cx), None);
 
         // Under the pointer, the branch starts from its first character. The
         // button does not move.
         cx.simulate_mouse_move(branch, None, none);
         draw(cx);
         check_lines(cx);
-        let sliding = cx.debug_bounds("sliding-branch").unwrap();
-        assert_eq!(sliding.left(), cx.debug_bounds("branch").unwrap().left());
-        assert_eq!(cx.debug_bounds("copy-branch").unwrap().center(), branch);
+        let sliding = drawn_bounds("sliding-branch", cx).unwrap();
+        assert_eq!(sliding.left(), drawn_bounds("branch", cx).unwrap().left());
+        assert_eq!(drawn_bounds("copy-branch", cx).unwrap().center(), branch);
         cx.simulate_mouse_move(folder, None, none);
         draw(cx);
         assert!(!workspace.read_with(cx, |workspace, _| workspace.tab_cards.on_branch));
