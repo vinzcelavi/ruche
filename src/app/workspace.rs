@@ -21,8 +21,8 @@ use super::notifications::{self, Notification};
 use super::processes::Processes;
 use super::project_icons::ProjectIcon;
 use super::settings_panel::SettingsPanel;
-use super::sidebar::{DropLine, MenuTarget, display_title, turned_alike};
-use super::sidebar_blocks::SidebarBlock;
+use super::sidebar::{DropLine, MenuTarget, RowKey, display_title, turned_alike};
+use super::sidebar_views::{SidebarBlock, SidebarRow};
 use super::tab_card::TabCards;
 use super::tab_git::TabGit;
 use super::terminal_view::{TerminalEvent, TerminalView};
@@ -199,8 +199,10 @@ pub struct Workspace {
     pub(super) drop_line: Option<DropLine>,
     /// The card that shows beside it.
     pub(super) tab_cards: TabCards,
-    /// The views of the sidebar's list, a block per section.
+    /// The views of the sidebar's list: a block per section, and in them a
+    /// row per tab, draft and project.
     pub(super) sidebar_blocks: HashMap<Section, Entity<SidebarBlock>>,
+    pub(super) sidebar_rows: HashMap<RowKey, Entity<SidebarRow>>,
     /// What git says of each tab's folder, and what keeps reading it.
     pub(super) git: HashMap<SessionId, TabGit>,
     pub(super) git_task: Task<()>,
@@ -273,6 +275,7 @@ impl Workspace {
             new_tab_hovered: false,
             tab_cards: TabCards::default(),
             sidebar_blocks: HashMap::new(),
+            sidebar_rows: HashMap::new(),
             git: HashMap::new(),
             git_task: Task::ready(()),
             image_tags: HashMap::new(),
@@ -285,9 +288,11 @@ impl Workspace {
             asked_for_first_session: false,
         };
         window.focus(&workspace.focus_handle);
-        // The sidebar's blocks are drawn again only when notified.
-        cx.observe(&cx.entity(), |workspace, _, cx| workspace.notify_blocks(cx))
-            .detach();
+        // The sidebar's views are drawn again only when notified.
+        cx.observe(&cx.entity(), |workspace, _, cx| {
+            workspace.notify_sidebar(cx)
+        })
+        .detach();
         workspace.watch_settings(window, cx);
         workspace.watch_window(window, cx);
         workspace.restore_drafts(window, cx);
@@ -1646,7 +1651,7 @@ impl Render for Workspace {
         self.update_dock_badge(cx);
         self.animate(cx);
         if self.is_sidebar_shown() {
-            self.sync_sidebar_blocks(cx);
+            self.sync_sidebar_views(cx);
         }
         let link_status = self.render_link_status(cx);
         let panes = self

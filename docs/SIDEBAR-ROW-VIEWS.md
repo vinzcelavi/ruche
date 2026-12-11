@@ -31,6 +31,8 @@ rows, not the absolute numbers:
 |---|---|---|---|
 | Start (`8016fac`) | 1830 µs | 1830 µs | 1825 µs |
 | Blocks as cached views (step 1) | 640 µs | 410 µs | 1140 µs |
+| Rows as cached views, blocks laid out at every frame (tried, not kept) | 615 µs | 570 µs | 1235 µs |
+| Rows as cached views in the blocks that move (step 2) | 525 µs | 477 µs | 1198 µs |
 
 Halving the animations' rate changed nothing measurable: the window was still
 being drawn 45 % of the time. Most frames come from elsewhere: the terminal on
@@ -97,7 +99,8 @@ the drafts. Each becomes a cached view; the rows inside stay as they are.
   so the whole sidebar would be laid out again anyway. What does not move must
   be cached views itself.
 
-Done in `src/app/sidebar_blocks.rs`. What it took besides the plan:
+Done in `src/app/sidebar_blocks.rs` (now `sidebar_views.rs`). What it took
+besides the plan:
 
 - `on_link_event` notified the workspace after every message of the daemon,
   a terminal's frames included: every block was drawn again at each update of
@@ -121,6 +124,26 @@ that move, not their whole project. A row's height is fixed (`tab_height` or
 `tall_tab_height`), which makes its cached style simple, but it needs every
 piece of state it shows handed to it, compared with `PartialEq`, and its
 listeners going back to the workspace through a `WeakEntity<Workspace>`.
+
+Done in `src/app/sidebar_views.rs`, without the snapshots: every row is
+notified after any notify of the workspace, as the blocks are, and the
+ticker notifies only the rows that move. What it took:
+
+- GPUI draws every cached view inside a cached view that is drawn again
+  (`AnyView::prepaint` sets `window.refreshing` for its subtree). Rows held
+  in cached blocks were all drawn again with their block, which a row that
+  moves marks dirty as its ancestor: a tick still drew the whole project.
+- With the blocks laid out by the workspace at every frame and only the rows
+  cached, a tick drew one row, but every frame reused twenty rows one by one,
+  which cost more than three blocks: a frame of the terminal went from
+  410 µs to 570 µs (see the table).
+- Kept: a block where nothing moves stays a cached view, as in step 1; a
+  block where something moves (`any_moves`, the same test as the ticker's) is
+  laid out by the workspace at every frame, around its rows, each a cached
+  view: a tick draws only the rows that move. A block switches when a Claude
+  starts or stops working in it, and is drawn anew then, once.
+- A project's tabs are set in by the view that holds them (`ml` in its
+  style), and each row fills its view (`w_full`).
 
 ## Pitfalls
 

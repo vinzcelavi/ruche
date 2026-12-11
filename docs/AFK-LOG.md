@@ -984,3 +984,32 @@ warnings`, `cargo test` (215 + 3 + 35 + 1 tests, all green).
   failed once in four runs of the whole suite (it passed six runs out of six
   on its own, on the starting point): a race in its socket test, which
   touches nothing of the sidebar.
+
+#### 2. The sidebar's rows as cached views — done
+
+- `src/app/sidebar_views.rs` (was `sidebar_blocks.rs`): `SidebarRow`, one
+  entity per tab, draft and project row (`RowKey`), kept in
+  `Workspace::sidebar_rows`; its `render` asks the workspace for the row
+  (`render_row`). A block places its rows as cached views of fixed height,
+  set in by their style within a project; `tab_row` lost its margin, and
+  `render_tab`, `render_draft`, `render_project` return their div, which
+  fills the view.
+- First try, rows inside the cached blocks of step 1: no gain. GPUI draws
+  every cached view inside one that is drawn again, and a row's notify marks
+  its block dirty. Second try, blocks laid out by the workspace at every
+  frame: a tick drew one row, but a frame of the terminal cost more than in
+  step 1 (570 µs against 410). Kept: a block where nothing moves stays a
+  cached view; a block where something moves is laid out at every frame
+  around its cached rows. The ticker notifies the rows that move
+  (`notify_moving_rows`), and a collapsed project's row.
+- No snapshots compared with `PartialEq`, as the plan had it: every row is
+  notified after any notify of the workspace, as the blocks are. Frames from
+  the terminal and the animations, the ones that come several times a
+  second, already leave the still rows alone.
+- Tests: `each_block_and_row_fills_the_view_it_is_given` (each tab as high
+  as its view, as wide as its block, set in within a project; each block as
+  high as `block_height` says; checked that it fails with a wrong row height
+  or a wrong project row height), `only_the_rows_that_move_are_drawn_again_for_an_animation`.
+- Proxy on GPUI's test platform (the screen is still locked): a tick 640 →
+  525 µs, a terminal update 410 → 477 µs, a notify of the workspace
+  1140 → 1198 µs, against step 1. Not measured on screen.

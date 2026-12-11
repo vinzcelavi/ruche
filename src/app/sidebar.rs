@@ -87,7 +87,7 @@ const BRAND_PADDING_X: f32 = 8.0;
 
 /// Height of a section's label ("PINNED", "PROJECTS", "TABS", "DRAFTS"), and the
 /// part of it that keeps the label away from the section above.
-const SECTION_HEIGHT: f32 = 38.0;
+pub(super) const SECTION_HEIGHT: f32 = 38.0;
 const SECTION_GAP: f32 = 10.0;
 
 /// Section labels are smaller than the tabs, relative to the UI font size.
@@ -101,7 +101,7 @@ const SECTION_ALPHA: f32 = 0.8;
 const SMALL_ICON_SIZE: f32 = 14.0;
 
 /// Between two rows of the list.
-const ROW_GAP: f32 = 2.0;
+pub(super) const ROW_GAP: f32 = 2.0;
 
 /// How far a project's tabs are from the left of the list.
 const PROJECT_INDENT: f32 = 12.0;
@@ -152,6 +152,25 @@ enum BlockRow {
         id: SessionId,
         state: TabState,
     },
+}
+
+impl BlockRow {
+    /// Which view draws the row, when it has one of its own.
+    fn key(&self, section: &Section) -> Option<RowKey> {
+        match (self, section) {
+            (BlockRow::Project, Section::Project(path)) => Some(RowKey::Project(path.clone())),
+            (BlockRow::Tab { id, .. } | BlockRow::Draft { id, .. }, _) => Some(RowKey::Tab(*id)),
+            _ => None,
+        }
+    }
+}
+
+/// A row of the list drawn as a view of its own: a tab's or a draft's, by
+/// its id, or a project's, by its path.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum RowKey {
+    Tab(SessionId),
+    Project(String),
 }
 
 /// Names the hover group of a tab row: hovering the row reveals its close
@@ -994,7 +1013,7 @@ impl Workspace {
     /// The sections of the sidebar, from top to bottom, each with the index
     /// of its first tab among all the tabs, collapsed projects included as
     /// `move_tab` counts them, and its tabs.
-    fn sections(&self) -> Vec<(Section, usize, Vec<SessionId>)> {
+    pub(super) fn sections(&self) -> Vec<(Section, usize, Vec<SessionId>)> {
         let mut first = 0;
         self.arranged_tabs()
             .into_iter()
@@ -1084,93 +1103,146 @@ impl Workspace {
         }
     }
 
-    /// The blocks of the sidebar's list, from top to bottom, each with its
-    /// height: a cached view is placed before it is drawn. A section that
-    /// shows no row has none.
-    pub(super) fn blocks(&self) -> Vec<(Section, f32)> {
+    /// How high a section's block is drawn, from its tabs from `first` on:
+    /// a cached view is placed before it is drawn. A section that shows no
+    /// row has no block.
+    pub(super) fn block_height(
+        &self,
+        section: &Section,
+        first: usize,
+        ids: &[SessionId],
+    ) -> Option<f32> {
+        let rows = self.block_rows(section, first, ids, None);
+        let heights = rows.iter().map(|row| self.row_height(row));
+        let gaps = ROW_GAP * rows.len().checked_sub(1)? as f32;
+        Some(heights.sum::<f32>() + gaps)
+    }
+
+    /// The rows of the sidebar drawn as views of their own: its tabs, its
+    /// drafts and its projects, those of collapsed projects left out.
+    pub(super) fn row_keys(&self) -> Vec<RowKey> {
         self.sections()
             .into_iter()
-            .filter_map(|(section, first, ids)| {
+            .flat_map(|(section, first, ids)| {
                 let rows = self.block_rows(&section, first, &ids, None);
-                let heights = rows.iter().map(|row| self.row_height(row));
-                let gaps = ROW_GAP * rows.len().checked_sub(1)? as f32;
-                Some((section, heights.sum::<f32>() + gaps))
+                rows.into_iter()
+                    .filter_map(|row| row.key(&section))
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
 
-    /// A block of the list: a section's rows, one under the other.
+    /// A block of the list: a section's rows, its tabs from `first` on, one
+    /// under the other, each a view of its own but its labels. A section
+    /// that shows no row has none.
     pub(super) fn render_block(
         &self,
         section: &Section,
-        window: &mut Window,
+        first: usize,
+        ids: &[SessionId],
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let found = self
-            .sections()
-            .into_iter()
-            .find(|(other, ..)| other == section);
-        let Some((section, first, ids)) = found else {
-            return div().into_any_element();
-        };
-        let project = self.section_project(&section);
-        let indent = match project {
-            Some(_) => PROJECT_INDENT,
-            None => 0.0,
-        };
+    ) -> Option<AnyElement> {
         let active = self.active_session(cx);
         let rows: Vec<AnyElement> = self
-            .block_rows(&section, first, &ids, active)
+            .block_rows(section, first, ids, active)
             .into_iter()
-            .filter_map(|row| {
-                Some(match row {
-                    BlockRow::Label(label) => self.section_label(label).into_any_element(),
-                    BlockRow::Projects => {
-                        let add_project =
-                            self.small_button("add-project", assets::PLUS)
-                                .on_click(cx.listener(|workspace, _, window, cx| {
-                                    workspace.choose_project(window, cx);
-                                }));
+            .filter_map(|row| match row {
+                BlockRow::Label(label) => Some(self.section_label(label).into_any_element()),
+                BlockRow::Projects => {
+                    let add_project =
+                        self.small_button("add-project", assets::PLUS)
+                            .on_click(cx.listener(|workspace, _, window, cx| {
+                                workspace.choose_project(window, cx);
+                            }));
+                    Some(
                         self.section_label("PROJECTS")
                             .child(add_project)
-                            .into_any_element()
-                    }
-                    BlockRow::Project => {
-                        let project = project?;
-                        let projects = &self.groups.as_ref()?.projects;
-                        let label = project_label(projects, project);
-                        let index = projects
-                            .iter()
-                            .position(|other| other.path == project.path)
-                            .unwrap_or_default();
-                        self.render_project(project, index, label, &ids, window, cx)
-                    }
-                    BlockRow::Tab { id, index, state } => {
-                        let session = self.sessions.iter().find(|session| session.id == id)?;
-                        self.render_tab(index, session, state, indent, window, cx)
-                    }
-                    BlockRow::Draft { id, state } => {
-                        self.render_draft(self.draft(id)?, state, window, cx)
-                    }
-                })
+                            .into_any_element(),
+                    )
+                }
+                BlockRow::Project | BlockRow::Tab { .. } | BlockRow::Draft { .. } => {
+                    // A project's tabs are set in from the list's left.
+                    let indent = match (row, section) {
+                        (BlockRow::Tab { .. }, Section::Project(_)) => PROJECT_INDENT,
+                        _ => 0.0,
+                    };
+                    let key = row.key(section)?;
+                    self.render_row_view(&key, self.row_height(&row), indent)
+                }
             })
             .collect();
-        let name = match &section {
+        if rows.is_empty() {
+            return None;
+        }
+        let name = match section {
             Section::Pinned => "block-pinned".to_string(),
             Section::Project(path) => format!("block-{path}"),
             Section::Loose => "block-loose".to_string(),
         };
         let block = match section {
-            Section::Project(path) => self.render_project_block(path, rows, cx),
+            Section::Project(path) => self.render_project_block(path.clone(), rows, cx),
             Section::Pinned | Section::Loose => div()
-                .id("block")
+                .id(SharedString::from(name.clone()))
                 .flex()
                 .flex_col()
+                .flex_none()
                 .gap(px(ROW_GAP))
                 .children(rows),
         };
-        // As wide as the list; as high as its rows, which `blocks` tells.
-        block.w_full().debug_selector(|| name).into_any_element()
+        // As wide as the list, as high as its rows: `block_height`.
+        Some(block.w_full().debug_selector(|| name).into_any_element())
+    }
+
+    /// A row of the list, found by its key: a project's, a tab's or a
+    /// draft's, filling the bounds its view is given.
+    pub(super) fn render_row(
+        &self,
+        key: &RowKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.active_session(cx);
+        let found = self
+            .sections()
+            .into_iter()
+            .find_map(|(section, first, ids)| {
+                let rows = self.block_rows(&section, first, &ids, active);
+                let row = rows
+                    .into_iter()
+                    .find(|row| row.key(&section).as_ref() == Some(key))?;
+                Some((section, ids, row))
+            });
+        let Some((section, ids, row)) = found else {
+            return div().into_any_element();
+        };
+        let project = self.section_project(&section);
+        let row = match row {
+            BlockRow::Project => project.and_then(|project| {
+                let projects = &self.groups.as_ref()?.projects;
+                let label = project_label(projects, project);
+                let index = projects
+                    .iter()
+                    .position(|other| other.path == project.path)
+                    .unwrap_or_default();
+                Some(self.render_project(project, index, label, &ids, window, cx))
+            }),
+            BlockRow::Tab { id, index, state } => {
+                let indent = match project {
+                    Some(_) => PROJECT_INDENT,
+                    None => 0.0,
+                };
+                let session = self.sessions.iter().find(|session| session.id == id);
+                session.map(|session| self.render_tab(index, session, state, indent, window, cx))
+            }
+            BlockRow::Draft { id, state } => self
+                .draft(id)
+                .map(|draft| self.render_draft(draft, state, window, cx)),
+            BlockRow::Label(_) | BlockRow::Projects => None,
+        };
+        match row {
+            Some(row) => row.w_full().into_any_element(),
+            None => div().into_any_element(),
+        }
     }
 
     /// A project's row and its tabs. Another project dropped anywhere on them
@@ -1270,7 +1342,7 @@ impl Workspace {
         ids: &[SessionId],
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<gpui::Div> {
         let theme = &self.theme;
         let colors = self.row_colors();
         let collapsed = project.collapsed;
@@ -1344,7 +1416,7 @@ impl Workspace {
             workspace.new_session_in(clicked_kind(event), path.clone(), window, cx);
             cx.stop_propagation();
         });
-        let row = div()
+        div()
             .id(SharedString::from(format!("project-{}", project.path)))
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| dragged.ghost.clone())
@@ -1414,8 +1486,7 @@ impl Workspace {
                     self.small_button("new-project-tab", new_tab_icon(self.alt_held))
                         .on_click(on_new_tab),
                 )
-            });
-        row.into_any_element()
+            })
     }
 
     /// The menu a right click on a tab or a project opens. A click anywhere
@@ -1545,7 +1616,7 @@ impl Workspace {
         indent: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<gpui::Div> {
         let id = session.id;
         let title: SharedString = display_title(session).to_string().into();
         let dragged = DraggedTab {
@@ -1587,8 +1658,7 @@ impl Workspace {
             .filter(|_| !compact);
         let git = git.filter(|_| !compact);
         let ui_font_size = self.settings.ui_font_size;
-        let row = self
-            .tab_row(id, state, indent, cx)
+        self.tab_row(id, state, cx)
             .when(git.is_some(), |row| {
                 row.h(px(tall_tab_height(ui_font_size)))
             })
@@ -1671,8 +1741,7 @@ impl Workspace {
                     ),
             ))
             .children(card)
-            .when(!renaming, |tab| tab.child(self.close_button(id, cx)));
-        row.into_any_element()
+            .when(!renaming, |tab| tab.child(self.close_button(id, cx)))
     }
 
     /// The ghost of a row `height` high and `indent` in from the list's left,
@@ -1850,14 +1919,14 @@ impl Workspace {
         state: TabState,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<gpui::Div> {
         let id = draft.id;
         let title = draft.title(cx);
         let pencil = svg()
             .path(assets::PENCIL)
             .size(px(PENCIL_SIZE))
             .text_color(self.theme.text_muted);
-        self.tab_row(id, state, 0.0, cx)
+        self.tab_row(id, state, cx)
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 workspace.activate(id, window, cx);
             }))
@@ -1874,15 +1943,14 @@ impl Workspace {
                     .child(self.fading_title(id, title.into(), 0.0, window)),
             )
             .child(self.close_button(id, cx))
-            .into_any_element()
     }
 
-    /// What the rows of all tabs have in common.
+    /// What the rows of all tabs have in common. A project's are set in from
+    /// the list's left by the view that holds them.
     fn tab_row(
         &self,
         id: SessionId,
         state: TabState,
-        indent: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let theme = &self.theme;
@@ -1895,7 +1963,6 @@ impl Workspace {
             .items_center()
             .gap(px(ICON_GAP))
             .h(px(tab_height(self.settings.ui_font_size)))
-            .ml(px(indent))
             .px(px(TAB_PADDING_X))
             .rounded(px(TAB_RADIUS))
             .cursor_pointer()
