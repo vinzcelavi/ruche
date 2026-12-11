@@ -1,7 +1,9 @@
-# Sidebar rows as cached views
+# The sidebar as cached views
 
-Asked by the user on 2026-12-10, to run in a session of its own. A big change
-across several files: work on a branch of its own.
+Asked by the user on 2026-12-10, to run in a session of its own; on
+2026-12-11 they chose to start with the blocks (step 1 below), about one to
+two hours, and to go on to the rows (step 2) only if that is not enough.
+Work on a branch of its own.
 
 ## Why
 
@@ -48,27 +50,47 @@ that changed, and reuses every other row as it was.
   refreshing. `src/window.rs`, `mark_view_dirty`: a notify marks the view and
   all its ancestors dirty.
 
-## Design
+## Step 1: the blocks as cached views
 
-- One entity per row: a tab, and a project's header, kept by id in the
-  `Workspace`, created and dropped as tabs and projects come and go.
-- A row draws only what it holds: a snapshot of what it shows (title, branch,
-  author, state, colors, hovered, selected, renaming, unread, drag state, the
-  settings it uses…), compared with `PartialEq`. The workspace hands each row
-  its snapshot, and the row notifies only when it changed. A row's `render`
-  must not read the `Workspace`: everything it shows comes in its snapshot,
-  or its cache goes stale or never holds.
-- Its listeners (click, right click, double click to rename, hover, drag and
-  drop) go back to the workspace through a `WeakEntity<Workspace>`.
-- Each row is placed as `AnyView::cached` with its size: a row's height is
-  `tab_height` or `tall_tab_height`, its width the list's.
-- The ticker notifies only the rows that move (at work, waiting, running,
-  finished), not the `Workspace`. A notify still marks the ancestors dirty, so
-  the `Workspace` renders again, but its tree is then a list of cached views:
-  cheap. Check it in a sample.
+A block is what `render_rows` gathers for a section: the pinned tabs, a
+project (its header and its tabs, `render_project_block`), the loose tabs and
+the drafts. Each becomes a cached view; the rows inside stay as they are.
+
+- One entity per block, kept by its section in the `Workspace`, created and
+  dropped as sections come and go. Its `render` asks the workspace for the
+  block's rows: `workspace.update(cx, |workspace, cx| …)` with the window
+  passed along, so that the existing code (`render_project`, `render_tab`,
+  `cx.listener` and all) is called as it is today.
+- When to draw a block again: GPUI only knows that the block itself was
+  notified. The workspace watches its own notifications (`cx.observe_self`)
+  and, after any of them, notifies every block: whatever changed in the
+  workspace draws the sidebar again, as today. A frame that comes only from
+  a terminal on screen, or from a tick of the animations, then reuses every
+  block but those the ticker notified.
+- The ticker (`Workspace::animate`) notifies the blocks that hold something
+  that moves (a Claude at work or waiting, a shell running or finished), not
+  the `Workspace`: a notify of the workspace would draw every block again. A
+  block's notify still marks the `Workspace` dirty, as its ancestor: it
+  renders again, but its sidebar is then a list of cached views. Check it in
+  a sample.
+- A cached view is laid out from its style alone, before it renders: each
+  block is placed as `AnyView::cached` with the list's width and a height the
+  workspace computes from the constants its rows use (`tab_height`,
+  `tall_tab_height`, the header and section labels, `ROW_GAP`, a folded
+  project). A wrong height cuts a block or leaves a hole: add a test that
+  compares, for each kind of block, compact and not, folded and not, the
+  computed height with the block laid out without the cache.
 - Why not only the moving parts as views: a notify marks the ancestors dirty,
-  so the whole sidebar would be laid out again anyway. The still rows must be
-  cached views themselves.
+  so the whole sidebar would be laid out again anyway. What does not move must
+  be cached views itself.
+
+## Step 2, only if step 1 is not enough: the rows
+
+The same within a block, one entity per row: then a tick draws only the rows
+that move, not their whole project. A row's height is fixed (`tab_height` or
+`tall_tab_height`), which makes its cached style simple, but it needs every
+piece of state it shows handed to it, compared with `PartialEq`, and its
+listeners going back to the workspace through a `WeakEntity<Workspace>`.
 
 ## Pitfalls
 
@@ -76,20 +98,24 @@ that changed, and reuses every other row as it was.
   editor inside a row, drop lines and the drag ghost, the unread dot, compact
   mode, folded projects that show the tab needing the user: each must still
   update. GPUI refreshes the window on focus changes and, for hover styles, on
-  hover changes; anything else must reach the row through its snapshot.
-- The theme and the settings reload live: a row must be told, as the
-  terminals are by `apply_settings`.
+  hover changes. In step 1, whatever changes the workspace notifies it, so
+  every block is drawn again; a view inside a block (the rename editor)
+  dirties the block as its ancestor. In step 2, anything else must reach the
+  row through its snapshot.
+- The theme and the settings reload live: in step 2, a row must be told, as
+  the terminals are by `apply_settings`.
 - A waiting row's content shakes, never the row: a click pressed before a move
   and released after must not be lost
   (`a_waiting_tab_can_be_clicked_whatever_its_animation`).
-- The sidebar's width changes the rows' bounds: their cache must not survive
-  it, which GPUI handles by the bounds.
+- The sidebar's width changes the bounds of the blocks and the rows: their
+  cache must not survive it, which GPUI handles by the bounds.
 
 ## Checks
 
 - `cargo build`, `cargo clippy --all-targets -- -D warnings`, `cargo test`;
   every test of `sidebar.rs` and `sidebar_edge.rs` stays green. Add one that
-  shows a still row is not rendered again on a tick of the animations.
+  shows a still block (a row, in step 2) is not rendered again on a tick of
+  the animations, nor on an update of the terminal on screen.
 - CPU, before (on `main` at the start) and after, on an isolated release
   instance (see "Checking on screen" in `docs/TODO.md`): `cargo build
   --release`, `target/release/ruche` with its own `RUCHE_STATE_DIR` and
