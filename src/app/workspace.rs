@@ -992,8 +992,9 @@ impl Workspace {
     }
 
     /// Moves the tabs whose Claude started working since `before` to the
-    /// top of their project, where they stay once Claude is done: the latest
-    /// runs gather there, and no tab goes back and forth. The first list of a
+    /// top of their project, or of the tabs in none, where they stay once
+    /// Claude is done: the latest runs gather there, and no tab goes back and
+    /// forth. Pinned tabs keep the order given by hand. The first list of a
     /// connection starts nothing.
     pub(super) fn bring_up_started_runs(&mut self, before: &[SessionInfo], cx: &mut Context<Self>) {
         let Some(groups) = self.groups.clone() else {
@@ -1014,7 +1015,7 @@ impl Workspace {
                     .any(|old| old.id == session.id && working(old))
             })
             .map(|session| session.id)
-            .filter(|id| matches!(groups.section(*id), Section::Project(_)))
+            .filter(|id| groups.section(*id) != Section::Pinned)
             .collect();
         if started.is_empty() {
             return;
@@ -2336,6 +2337,11 @@ mod tests {
             workspace.notifier = Box::new(move |notification| sink.borrow_mut().push(notification));
             (workspace.sessions[0].id, workspace.sessions[1].id)
         });
+        // By id: a tab where Claude starts working moves up.
+        let session = |workspace: &Workspace, id: SessionId| {
+            let mut sessions = workspace.sessions.iter();
+            sessions.find(|session| session.id == id).cloned().unwrap()
+        };
         // Claude asks something in tab `id`, then the user answers.
         let ask = |id: SessionId, message: Option<&str>, cx: &mut gpui::VisualTestContext| {
             let message = message.map(str::to_string);
@@ -2350,9 +2356,8 @@ mod tests {
                 };
                 workspace.send(notification, cx);
             });
-            let index = if id == hidden { 0 } else { 1 };
             wait_until(&workspace, cx, move |workspace, _| {
-                workspace.sessions[index].claude_state == Some(ClaudeState::Waiting)
+                session(workspace, id).claude_state == Some(ClaudeState::Waiting)
             });
             workspace.update(cx, |workspace, cx| {
                 let prompt = ClientMessage::Hook {
@@ -2366,7 +2371,7 @@ mod tests {
                 workspace.send(prompt, cx);
             });
             wait_until(&workspace, cx, move |workspace, _| {
-                workspace.sessions[index].claude_state == Some(ClaudeState::Working)
+                session(workspace, id).claude_state == Some(ClaudeState::Working)
             });
         };
 
@@ -2380,7 +2385,7 @@ mod tests {
         // A tab that is not on screen.
         ask(hidden, Some("Claude needs your permission to use Bash"), cx);
         let (title, folder) = workspace.read_with(cx, |workspace, _| {
-            let session = &workspace.sessions[0];
+            let session = session(workspace, hidden);
             let folder = Path::new(&session.cwd).file_name().unwrap_or_default();
             (session.title.clone(), folder.to_string_lossy().into_owned())
         });
@@ -2412,7 +2417,7 @@ mod tests {
             workspace.send(hook, cx);
         });
         wait_until(&workspace, cx, |workspace, _| {
-            workspace.sessions[0].claude_state == Some(ClaudeState::Done)
+            session(workspace, hidden).claude_state == Some(ClaudeState::Done)
         });
         let bodies: Vec<String> = posted.take().into_iter().map(|told| told.body).collect();
         assert_eq!(bodies, ["Claude has finished"]);

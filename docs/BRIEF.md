@@ -128,10 +128,11 @@ hides that title: then the program the shell runs tells, `claude` or a
 binary named after Claude Code's version, and only a still sphere shows
 (settled on 2026-12-09).
 
-Within a project, a tab where Claude starts working moves to the top of the
-project, and stays there once Claude is done (settled on 2026-12-10: a sort by
-what happens in the tabs put them back in place when Claude was done, which
-made them hard to find). The title of a tab where Claude works shimmers.
+Within a project, or among the tabs in none, a tab where Claude starts working
+moves to the top of its section, and stays there once Claude is done (settled
+on 2026-12-10: a sort by what happens in the tabs put them back in place when
+Claude was done, which made them hard to find; the tabs in no project too on
+2026-12-11). Pinned tabs keep the order given by hand. The title of a tab where Claude works shimmers.
 
 ### Settings
 

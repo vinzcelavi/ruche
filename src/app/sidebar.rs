@@ -2279,21 +2279,7 @@ mod tests {
             .read_with(cx, |workspace, _| project(workspace))
             .try_into()
             .unwrap();
-        // The daemon's lists carry no state here: it is set by hand, as the
-        // hooks would.
-        let set = |workspace: &mut Workspace,
-                   id: SessionId,
-                   state: ClaudeState,
-                   cx: &mut Context<Workspace>| {
-            let before = workspace.sessions.clone();
-            for session in &mut workspace.sessions {
-                if session.id == id {
-                    session.claude_state = Some(state);
-                }
-            }
-            workspace.bring_up_started_runs(&before, cx);
-        };
-
+        let set = set_claude_state;
         // Claude starts in the last tab: it goes first.
         workspace.update(cx, |workspace, cx| {
             set(workspace, c, ClaudeState::Working, cx)
@@ -2308,6 +2294,86 @@ mod tests {
         });
         wait_until(&workspace, cx, |workspace, _| {
             project(workspace) == [b, c, a]
+        });
+        daemon.shutdown();
+    }
+
+    /// The daemon's lists carry no state in tests: it is set by hand, as the
+    /// hooks would.
+    fn set_claude_state(
+        workspace: &mut Workspace,
+        id: SessionId,
+        state: ClaudeState,
+        cx: &mut Context<Workspace>,
+    ) {
+        let before = workspace.sessions.clone();
+        for session in &mut workspace.sessions {
+            if session.id == id {
+                session.claude_state = Some(state);
+            }
+        }
+        workspace.bring_up_started_runs(&before, cx);
+    }
+
+    #[gpui::test]
+    fn a_loose_tab_where_claude_starts_working_moves_up_a_pinned_one_does_not(
+        cx: &mut TestAppContext,
+    ) {
+        let (daemon, config) = start_daemon("activity-order-loose");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        for count in 2..=4 {
+            cx.simulate_keystrokes("cmd-t");
+            wait_until(&workspace, cx, |workspace, _| {
+                workspace.sessions.len() == count
+            });
+        }
+        let [a, b, c, d]: [SessionId; 4] = workspace
+            .read_with(cx, |workspace, _| {
+                workspace
+                    .sessions
+                    .iter()
+                    .map(|session| session.id)
+                    .collect::<Vec<_>>()
+            })
+            .try_into()
+            .unwrap();
+        workspace.update(cx, |workspace, cx| {
+            for id in [a, b] {
+                workspace.edit_groups(|groups| groups.place(id, &Section::Pinned), cx);
+            }
+        });
+        let section = |workspace: &Workspace, wanted: Section| {
+            let sections = workspace.arranged_tabs();
+            sections
+                .into_iter()
+                .find(|(section, _)| *section == wanted)
+                .map(|(_, tabs)| tabs)
+                .unwrap_or_default()
+        };
+        wait_until(&workspace, cx, |workspace, _| {
+            section(workspace, Section::Pinned) == [a, b]
+                && section(workspace, Section::Loose) == [c, d]
+        });
+
+        // Claude starts in the last loose tab: it goes first, and stays.
+        workspace.update(cx, |workspace, cx| {
+            set_claude_state(workspace, d, ClaudeState::Working, cx)
+        });
+        wait_until(&workspace, cx, |workspace, _| {
+            section(workspace, Section::Loose) == [d, c]
+        });
+        workspace.update(cx, |workspace, cx| {
+            set_claude_state(workspace, d, ClaudeState::Done, cx)
+        });
+        // A pinned one stays where it was put.
+        workspace.update(cx, |workspace, cx| {
+            set_claude_state(workspace, b, ClaudeState::Working, cx)
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(section(workspace, Section::Pinned), [a, b]);
+            assert_eq!(section(workspace, Section::Loose), [d, c]);
         });
         daemon.shutdown();
     }
