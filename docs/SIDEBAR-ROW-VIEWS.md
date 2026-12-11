@@ -1,9 +1,9 @@
 # The sidebar as cached views
 
-Asked by the user on 2026-12-10, to run in a session of its own; on
-2026-12-11 they chose to start with the blocks (step 1 below), about one to
-two hours, and to go on to the rows (step 2) only if that is not enough.
-Work on a branch of its own.
+Asked by the user on 2026-12-10, to run in a session of its own. On
+2026-12-11 they chose to do both steps in one AFK session: the blocks (step 1
+below), then the rows (step 2). Work on a branch of its own; finish, check and
+commit step 1 before step 2, and measure after each.
 
 ## Why
 
@@ -84,7 +84,7 @@ the drafts. Each becomes a cached view; the rows inside stay as they are.
   so the whole sidebar would be laid out again anyway. What does not move must
   be cached views itself.
 
-## Step 2, only if step 1 is not enough: the rows
+## Step 2: the rows
 
 The same within a block, one entity per row: then a tick draws only the rows
 that move, not their whole project. A row's height is fixed (`tab_height` or
@@ -123,6 +123,6 @@ listeners going back to the workspace through a `WeakEntity<Workspace>`.
   kept at work (`ruche hook UserPromptSubmit` with its `RUCHE_SESSION_ID`, or
   a fake command that sets a title starting with `◐ `). Then `top -l 11 -s 2
   -pid <pid> -stats pid,cpu` and `sample <pid> 5`; give the numbers in the
-  commit message and complete the table above.
+  commit message and complete the table above, after step 1 and after step 2.
 - Never stop or restart the user's own Ruche or its daemon, and never run
   `scripts/bundle.sh`: the user does it, then measures on their own Ruche.
