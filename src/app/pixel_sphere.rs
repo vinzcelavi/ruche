@@ -13,7 +13,7 @@ const PIXEL_GAP: f64 = 0.25;
 /// and how far its shine goes to white.
 const LIGHT: [f32; 3] = [-0.45, 0.55, 0.7];
 const SHADE_FLOOR: f32 = 0.88;
-const SHINE: f32 = 0.9;
+pub(super) const SHINE: f32 = 0.9;
 
 /// How lit a pixel of a Claude at work is at least: a little, its dark
 /// already bright.

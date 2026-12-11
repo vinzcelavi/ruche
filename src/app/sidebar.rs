@@ -397,8 +397,9 @@ const FLASH_LIGHT: f32 = 0.45;
 
 /// A terminal's icon, in that room too: `>_` in pixels on the grid of a
 /// sphere, 5 by 5, so that it is no bigger and its pixels line up with those
-/// of the spheres above and below. Row by row from the top, `#` lit.
-const PROMPT: [&str; 5] = ["#....", ".#...", "..#..", ".#...", "#.###"];
+/// of the spheres above and below. Row by row from the top, `#` lit, `@`
+/// white, as the shine of a sphere at its top left.
+const PROMPT: [&str; 5] = ["@....", ".#...", "..#..", ".#...", "#.###"];
 
 /// `color` as a sphere's pixels take it, `white` of the way to white, its
 /// alpha left out.
@@ -475,16 +476,17 @@ fn paint_sphere(
 
 /// The lit pixels of `PROMPT`: their squares, and how far across the prompt
 /// their middles are, from 0 to 1.
-fn prompt_pixels() -> impl Iterator<Item = ((f64, f64, f64), f32)> {
+fn prompt_pixels() -> impl Iterator<Item = ((f64, f64, f64), f32, bool)> {
     let (width, _) = prompt_size();
     PROMPT.iter().enumerate().flat_map(move |(row, line)| {
         line.chars()
             .enumerate()
-            .filter(|(_, pixel)| *pixel == '#')
-            .map(move |(column, _)| {
+            .filter(|(_, pixel)| *pixel != '.')
+            .map(move |(column, pixel)| {
                 let square = pixel_sphere::square(column, row, f64::from(SPHERE_SIZE));
                 let (left, _, side) = square;
-                (square, ((left + side / 2.0) / f64::from(width)) as f32)
+                let across = ((left + side / 2.0) / f64::from(width)) as f32;
+                (square, across, pixel == '@')
             })
     })
 }
@@ -505,9 +507,17 @@ fn paint_prompt(
     sweep: Option<(u32, f32)>,
     window: &mut Window,
 ) {
+    paint_pixels(bounds, prompt_colors(color, sweep), color.a, window);
+}
+
+/// Each pixel of `PROMPT` and its color, as `paint_prompt` paints them. The
+/// white one stays so, band or not.
+fn prompt_colors(color: Rgba, sweep: Option<(u32, f32)>) -> Vec<((f64, f64, f64), u32)> {
     let dark = sphere_color(color, 0.0);
-    let pixels = prompt_pixels().map(|(square, across)| {
+    let white = sphere_color(color, pixel_sphere::SHINE);
+    let pixels = prompt_pixels().map(|(square, across, shines)| {
         let lit = match sweep {
+            _ if shines => white,
             Some((bright, progress)) => {
                 pixel_sphere::mix(dark, bright, band_light(progress, across))
             }
@@ -515,7 +525,7 @@ fn paint_prompt(
         };
         (square, lit)
     });
-    paint_pixels(bounds, pixels, color.a, window);
+    pixels.collect()
 }
 
 /// The icon at the left of a tab where Claude is: a sphere of pixels in
@@ -1655,7 +1665,8 @@ impl Workspace {
                 .child(super::waiting::shaking(prompt))
                 .into_any_element();
         }
-        let muted = self.theme.text_muted;
+        // The gray of a sphere at rest.
+        let muted = self.theme.icon_muted;
         if !(alive && self.processes.runs(id)) {
             return slot.child(prompt(muted, None)).into_any_element();
         }
@@ -2209,6 +2220,27 @@ mod tests {
         // the columns and rows of the spheres above and below.
         assert_eq!(prompt_size(), (SPHERE_SIZE, SPHERE_SIZE));
         assert!(PROMPT.iter().all(|row| row.len() == PROMPT.len()));
+    }
+
+    #[test]
+    fn a_terminals_prompt_is_gray_with_a_white_pixel_at_its_top_left() {
+        let gray = rgb(0x6c7086);
+        let white = sphere_color(gray, pixel_sphere::SHINE);
+        let colors = prompt_colors(gray, None);
+        let whites: Vec<_> = colors.iter().filter(|(_, color)| *color == white).collect();
+        assert_eq!(whites.len(), 1);
+        assert_eq!(
+            whites[0].0,
+            pixel_sphere::square(0, 0, f64::from(SPHERE_SIZE))
+        );
+        assert!(
+            colors
+                .iter()
+                .all(|(_, color)| [white, 0x6c7086].contains(color))
+        );
+        // A band crossing it leaves the white one white.
+        let swept = prompt_colors(gray, Some((0xffffff, 0.3)));
+        assert_eq!(swept[0], colors[0]);
     }
 
     #[test]

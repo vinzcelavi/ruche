@@ -270,7 +270,8 @@ from `history.jsonl`.
 ## Terminal status
 
 A tab where Claude is not shows a `>_` in pixels, as big as those of Claude's
-sphere. While its shell runs something, a band of light sweeps its pixels every
+sphere and in the gray of a sphere at rest, its top left pixel white as the
+sphere's shine. While its shell runs something, a band of light sweeps its pixels every
 two seconds. When that ends in a tab you are not typing in, they turn yellow
 and shake until you come to the tab or start something else in it. The daemon looks once a
 second, so a command that short may go unseen.
