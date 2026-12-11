@@ -11,9 +11,11 @@ use gpui::Context;
 
 use super::workspace::Workspace;
 
-/// How often the rows where something moves are drawn anew: ten times a
-/// second, enough for pixels that sparkle.
-const FRAME: Duration = Duration::from_millis(100);
+/// How often the rows where something moves are drawn anew: twenty times a
+/// second. Each frame still paints the whole window: with one Claude at work,
+/// measured on screen, 10 fps cost 10 % of a core, 20 fps 14 %, 30 fps 19 %
+/// and 60 fps 28 %.
+const FRAME: Duration = Duration::from_millis(50);
 
 /// The animations' clock, from when the app started.
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);

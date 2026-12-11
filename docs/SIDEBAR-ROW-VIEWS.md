@@ -36,6 +36,16 @@ rows with each other:
 | Blocks as cached views (step 1, `ac9c319`) | 11.8 % (11 to 12) | 93 % | 134 |
 | Rows as cached views in the blocks that move (step 2, `bed8dec`) | 10.2 % (9 to 11) | 94 % | 92 |
 
+With the rows cached, the animations went back to 20 fps, which costs what
+10 fps did before the cache. Measured the same way, after step 2:
+
+| Animations | Ruche's CPU | Main thread idle | Drawing the window (samples over 5 s) |
+|---|---|---|---|
+| 10 fps | 10.1 % (10 to 11) | 93 % | 110 |
+| 20 fps (kept) | 14.3 % (13 to 16) | 92 % | 131 |
+| 30 fps | 18.9 % (17 to 21) | 92 % | 169 |
+| 60 fps | 28.4 % (26 to 31) | 87 % | 233 |
+
 During the AFK session the screen was locked, and a window nobody sees draws
 nothing (0.2 % of CPU): the steps were first compared by the time to draw one
 frame on GPUI's test platform, with twenty tabs, one Claude at work and a
