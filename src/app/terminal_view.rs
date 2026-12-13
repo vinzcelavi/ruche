@@ -2147,7 +2147,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_word_history_opens_the_last_prompts_and_a_click_asks_for_one(cx: &mut TestAppContext) {
+    fn the_word_history_opens_the_last_prompts_to_scroll_to_or_to_copy(cx: &mut TestAppContext) {
         let (view, requests, cx) = focused_view(cx);
         view.update(cx, |view, cx| {
             view.set_runs_claude(true);
@@ -2222,6 +2222,18 @@ mod tests {
                 later,
             };
             assert_eq!(requests.take(), [wanted]);
+            // The button at its right copies it, and only that.
+            let name = ["copy-prompt-6", "copy-prompt-7"][index - 6];
+            let button = cx.debug_bounds(name).unwrap();
+            assert!(button.right() <= popup.right() && button.center().y < row.y);
+            cx.simulate_mouse_move(button.center(), None, none);
+            draw(cx);
+            cx.simulate_click(button.center(), none);
+            assert_eq!(requests.take(), []);
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_ref(), Some(&prompts[index]));
+            let told = view.read_with(cx, |view, _| view.prompt_popup.told());
+            assert_eq!(told, Some((index, Told::Copied)));
         }
         cx.simulate_mouse_down(last.center(), MouseButton::Right, none);
         cx.simulate_mouse_up(last.center(), MouseButton::Right, none);

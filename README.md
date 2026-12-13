@@ -76,7 +76,8 @@ the image). In a Claude tab, hover an `[Image #N]` to see the picture, when it
 was pasted or dropped in Ruche; hover the word `history` in Claude Code's status
 line (see `docs/STATUS-LINE-HISTORY.md`) to see all the prompts of the
 conversation, the latest at the bottom, and click one to scroll to it (see
-[Back to a prompt](#back-to-a-prompt)); `cmd`-click
+[Back to a prompt](#back-to-a-prompt)), or the button at its right to copy it;
+`cmd`-click
 a link, such as the pull request below that line, to open it (Claude Code does,
 in fullscreen mode). In the
 sidebar: click a tab to show it, double click to rename it, drag to reorder,

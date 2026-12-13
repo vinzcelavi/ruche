@@ -7,8 +7,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, ClipboardItem, Context, Deferred, FontWeight, Rgba, SharedString,
-    Stateful, Task, anchored, deferred, div, ease_in_out, font, prelude::*, px, relative, rgb, svg,
+    Animation, AnimationExt, ClipboardItem, Context, Deferred, ElementId, FontWeight, Rgba,
+    SharedString, Stateful, Task, anchored, deferred, div, ease_in_out, font, prelude::*, px,
+    relative, rgb, svg,
 };
 
 use super::assets;
@@ -19,6 +20,7 @@ use super::workspace::Workspace;
 use crate::git_branch;
 use crate::protocol::{ClaudeState, Color, SessionId, SessionInfo, SessionKind};
 use crate::status_line::{self, StatusLine};
+use crate::theme::Theme;
 
 const CARD_WIDTH: f32 = 300.0;
 
@@ -51,7 +53,7 @@ pub(super) const SLIDE_PAUSE: Duration = Duration::from_millis(500);
 pub(super) const SLIDE_SPEED: f32 = 60.0;
 
 /// That button and its icon. It is larger than its place in the line.
-const COPY_BUTTON_SIZE: f32 = 22.0;
+pub(super) const COPY_BUTTON_SIZE: f32 = 22.0;
 const COPY_ICON_SIZE: f32 = 13.0;
 const COPY_OVERFLOW: f32 = 3.0;
 
@@ -494,40 +496,18 @@ impl Workspace {
     /// Copies `text`. Shown while its line is hovered; a check then takes the
     /// place of the icon for a moment.
     fn copy_button(&self, what: Copied, text: String, cx: &Context<Self>) -> Stateful<gpui::Div> {
-        let theme = &self.theme;
         let copied = self.tab_cards.copied == Some(what);
-        let (icon, color) = if copied {
-            (assets::CHECK, theme.success)
-        } else {
-            (assets::COPY, theme.text_muted)
-        };
         let name = match what {
             Copied::Folder => "copy-folder",
             Copied::Branch => "copy-branch",
         };
-        div()
-            .id(name)
+        copy_button(name, DETAIL_GROUP, copied, &self.theme)
             .debug_selector(|| name.to_string())
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(COPY_BUTTON_SIZE))
             .m(px(-COPY_OVERFLOW))
-            .rounded(px(6.0))
-            .when(!copied, |button| {
-                button
-                    .invisible()
-                    .group_hover(DETAIL_GROUP, |style| style.visible())
-            })
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.element_hover))
-            .active(|style| style.bg(theme.element_active))
             .on_click(cx.listener(move |workspace, _, _, cx| {
                 workspace.copy_detail(what, text.clone(), cx);
                 cx.stop_propagation();
             }))
-            .child(svg().path(icon).size(px(COPY_ICON_SIZE)).text_color(color))
     }
 
     /// The account, the model with its effort, and the context.
@@ -576,6 +556,38 @@ impl Workspace {
             .children(model)
             .children(context)
     }
+}
+
+/// A button that copies, shown while its line, the hover group `group`, is
+/// under the pointer. Once it has `copied`, a check takes the icon's place.
+pub(super) fn copy_button(
+    id: impl Into<ElementId>,
+    group: &'static str,
+    copied: bool,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
+    let (icon, color) = if copied {
+        (assets::CHECK, theme.success)
+    } else {
+        (assets::COPY, theme.text_muted)
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(COPY_BUTTON_SIZE))
+        .rounded(px(6.0))
+        .when(!copied, |button| {
+            button
+                .invisible()
+                .group_hover(group, |style| style.visible())
+        })
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.element_hover))
+        .active(|style| style.bg(theme.element_active))
+        .child(svg().path(icon).size(px(COPY_ICON_SIZE)).text_color(color))
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! The popup over the word `history` of Claude Code's status line: the
-//! prompts of the conversation, each a click away in the terminal.
+//! prompts of the conversation, each a click away in the terminal, with a
+//! button that copies it.
 
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use gpui::{
     canvas, deferred, div, fill, point, prelude::*, px, size,
 };
 
+use super::tab_card::{COPY_BUTTON_SIZE, copy_button};
 use super::terminal_view::{LINE_HEIGHT, TerminalView};
 use crate::prompt_search::Needle;
 use crate::selection::CellPoint;
@@ -23,6 +25,10 @@ const POPUP_WIDTH: f32 = 440.0;
 pub(super) const POPUP_MAX_HEIGHT: f32 = 480.0;
 const PANEL_PADDING: f32 = 4.0;
 const ROW_PADDING: f32 = 8.0;
+
+/// What a prompt shows at its right, and the hover group that reveals it.
+const ROW_BUTTON_INSET: f32 = 4.0;
+const ROW_GROUP: &str = "prompt";
 
 /// Between the word and the popup, and between the popup and the window's
 /// edges.
@@ -316,23 +322,43 @@ impl PromptPopup {
                 .into_any_element()
         };
         let width = px(POPUP_WIDTH).min(window.viewport_size().width - px(2.0 * WINDOW_MARGIN));
-        let text_width = width - px(2.0 * (1.0 + PANEL_PADDING + ROW_PADDING));
+        // The text leaves its room to the button.
+        let text_width = width - px(2.0 * (1.0 + PANEL_PADDING + ROW_PADDING) + COPY_BUTTON_SIZE);
         let rows = match open.prompts.as_ref()? {
             Ok(prompts) if prompts.is_empty() => vec![note("No prompt in this conversation yet")],
             Ok(prompts) => prompts
                 .iter()
                 .enumerate()
                 .map(|(index, prompt)| {
-                    let told =
-                        open.told
-                            .filter(|(at, _)| *at == index)
-                            .map(|(_, told)| match told {
-                                Told::Copied => ("Copied", theme.text_accent),
-                                Told::NotFound => ("Not found", theme.warning),
-                            });
+                    let told = open.told.filter(|(at, _)| *at == index);
+                    let told = told.map(|(_, told)| told);
+                    let aside = div()
+                        .absolute()
+                        .top(px(ROW_BUTTON_INSET))
+                        .right(px(ROW_BUTTON_INSET));
+                    let aside = if told == Some(Told::NotFound) {
+                        aside
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(theme.warning)
+                            .text_color(theme.elevated_surface)
+                            .child("Not found")
+                    } else {
+                        let copied = told == Some(Told::Copied);
+                        aside.child(
+                            copy_button(("copy-prompt", index), ROW_GROUP, copied, theme)
+                                .debug_selector(|| format!("copy-prompt-{index}"))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.prompt_popup.copy(index, cx);
+                                    cx.stop_propagation();
+                                })),
+                        )
+                    };
                     div()
                         .id(("prompt", index))
                         .debug_selector(|| format!("prompt-{index}"))
+                        .group(ROW_GROUP)
                         .relative()
                         .flex_none()
                         .px(px(ROW_PADDING))
@@ -351,20 +377,7 @@ impl PromptPopup {
                             font_size,
                             window,
                         ))
-                        .when_some(told, |row, (text, color)| {
-                            row.child(
-                                div()
-                                    .absolute()
-                                    .top(px(4.0))
-                                    .right(px(4.0))
-                                    .px(px(8.0))
-                                    .py(px(2.0))
-                                    .rounded(px(6.0))
-                                    .bg(color)
-                                    .text_color(theme.elevated_surface)
-                                    .child(text),
-                            )
-                        })
+                        .child(aside)
                         .into_any_element()
                 })
                 .collect(),

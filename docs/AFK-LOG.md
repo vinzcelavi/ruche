@@ -1093,3 +1093,42 @@ idle 91 % → 93 % → 94 %, samples drawing the window over 5 s 189 → 134 →
     `in_fullscreen_mode_claude_is_scrolled_up_to_the_prompt` (a fake Claude
     that keeps writing), and `prompt_search`'s. Each checked to fail with the
     code broken on purpose.
+- **The copy is a button on the hovered row — done, not checked visually.**
+  `src/app/prompt_history.rs`, `src/app/tab_card.rs`, README. The tab card's
+  button is now a function that both use, `copy_button`. It shows at the top
+  right of the row under the pointer, then a check for a moment. The prompts'
+  text is 22 px narrower, so that the button never covers it. The "Copied" label
+  is gone, the check says it. Test:
+  `the_word_history_opens_the_last_prompts_to_scroll_to_or_to_copy`.
+
+### End
+
+- End: 2026-12-13 01:32. 2 items done, none blocked, one commit each on
+  `main`, not pushed. `cargo build`, `cargo clippy --all-targets -- -D
+  warnings` and `cargo test` green.
+- Not checked visually: the screen was locked. Not tried with the real Claude
+  Code either.
+
+### À valider
+
+- Fullscreen mode: Ruche sends Claude Code `ctrl-end` then `page up`s, and the
+  screen is seen going up, half a screen at a time. Left out: clicking Claude
+  Code's first row, which jumps to the prompt above (faster, but it counts on a
+  history that matches the screen exactly), and the transcript mode's `{`, which
+  would leave the user in that mode.
+- There, the prompt lands in the upper half of the screen, not two rows below the
+  top as in the classic mode: Claude Code's keys are no finer.
+- "Not found" in fullscreen goes back to the bottom, even when the view was
+  further up before the click.
+- Not found for a prompt that starts with a long paste if Claude Code shows the
+  pasted text: the history only has `[Pasted text #1 +20 lines]`.
+- An older daemon (classic mode only): the click still copies, as before, without
+  saying that a newer daemon would scroll.
+
+### Next steps
+
+- Rebuild the app (`scripts/bundle.sh`) and open it again: enough for
+  fullscreen mode. The classic mode also takes a "Quit and Stop All Sessions".
+- Try a recent prompt, one far above, one sent several times ("oui"), and a key
+  pressed on the way. If Claude Code redraws slower than 500 ms after a `page
+  up`, raise `PAGE_TIMEOUT` in `src/app/prompt_jump.rs`.
