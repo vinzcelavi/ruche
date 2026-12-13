@@ -32,10 +32,12 @@ pub(super) fn progress(cycle: Duration) -> f32 {
 }
 
 impl Workspace {
-    /// Whether something moves in the sidebar: a Claude at work or that
-    /// waits, a shell that runs something or has finished it.
+    /// Whether something moves in the sidebar, or in the list of the Claudes
+    /// when it is open: a Claude at work or that waits, a shell that runs
+    /// something or has finished it.
     fn animates(&self) -> bool {
-        self.is_sidebar_shown() && self.sessions.iter().any(|session| self.moves(session))
+        (self.is_sidebar_shown() || self.picker.is_some())
+            && self.sessions.iter().any(|session| self.moves(session))
     }
 
     /// Draws the rows where something moves anew every `FRAME`, while
@@ -52,6 +54,10 @@ impl Workspace {
                     workspace.animating = workspace.animates();
                     if workspace.animating {
                         workspace.notify_moving_rows(cx);
+                        // Over the window, it is no row of the sidebar's.
+                        if workspace.picker.is_some() {
+                            cx.notify();
+                        }
                     }
                     workspace.animating
                 });

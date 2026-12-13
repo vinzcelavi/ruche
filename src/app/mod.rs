@@ -4,6 +4,7 @@ mod about;
 mod animation;
 mod assets;
 mod bundle_notifications;
+mod claude_switcher;
 mod command_palette;
 mod commands;
 mod dock_tile;
@@ -16,6 +17,7 @@ mod name_editor;
 mod notifications;
 mod opacity_slider;
 mod pasteboard;
+mod picker;
 mod pixel_sphere;
 mod processes;
 mod project_icons;
@@ -116,7 +118,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-,", workspace::ToggleSettings, None),
-        KeyBinding::new("cmd-k", workspace::TogglePalette, None),
+        KeyBinding::new("cmd-k", workspace::GoToClaude, None),
+        KeyBinding::new("cmd-shift-p", workspace::TogglePalette, None),
         KeyBinding::new("cmd-s", workspace::ToggleSidebar, None),
         KeyBinding::new("cmd-=", workspace::ZoomIn, None),
         KeyBinding::new("cmd-+", workspace::ZoomIn, None),
@@ -218,6 +221,7 @@ pub fn run() {
                 Menu {
                     name: "View".into(),
                     items: vec![
+                        commands::item(workspace::GoToClaude),
                         commands::item(workspace::TogglePalette),
                         commands::item(workspace::ToggleSidebar),
                         commands::item(terminal_view::Find),

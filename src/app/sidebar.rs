@@ -252,12 +252,12 @@ const UNREAD_COLOR: u32 = 0xf09a39;
 const UNREAD_DOT_SIZE: f32 = 7.0;
 const UNREAD_ROOM: f32 = UNREAD_DOT_SIZE + ICON_GAP;
 
-fn unread_dot(color: Rgba) -> gpui::Div {
+pub(super) fn unread_dot() -> gpui::Div {
     div()
         .flex_none()
         .size(px(UNREAD_DOT_SIZE))
         .rounded_full()
-        .bg(color)
+        .bg(rgb(UNREAD_COLOR))
 }
 
 /// The picture of the last commit's author, as a badge on the tab's icon: its
@@ -292,7 +292,7 @@ pub(super) fn display_title(session: &SessionInfo) -> &str {
 /// `process` is Claude Code's, or anything under a title with its glyphs:
 /// the name the user gave the tab hides the title, and a title the shell
 /// never resets outlives Claude.
-fn has_claude(session: &SessionInfo, process: Option<&str>) -> bool {
+pub(super) fn has_claude(session: &SessionInfo, process: Option<&str>) -> bool {
     let titled = |prefixes: &[&str]| {
         prefixes
             .iter()
@@ -1471,7 +1471,7 @@ impl Workspace {
                             .whitespace_nowrap()
                             .child(name),
                     )
-                    .children(unread.then(|| unread_dot(rgb(UNREAD_COLOR))))
+                    .children(unread.then(unread_dot))
                     // In the column of the tabs' dots, its middle on theirs.
                     .children(shown.map(|session| {
                         div()
@@ -1733,7 +1733,7 @@ impl Workspace {
                                     // The close button takes its place
                                     // on the same hover that shows it.
                                     .children(self.unread.contains(&id).then(|| {
-                                        unread_dot(rgb(UNREAD_COLOR))
+                                        unread_dot()
                                             .group_hover(TAB_GROUP, |style| style.invisible())
                                     })),
                             )
@@ -1892,6 +1892,12 @@ impl Workspace {
     pub(super) fn calls_for_user(&self, session: &SessionInfo) -> bool {
         self.tab_claude_state(session) == Some(ClaudeState::Waiting)
             && self.focused != Some(session.id)
+    }
+
+    /// What Claude is doing in a tab, if it is still there, as an icon.
+    pub(super) fn render_status_of(&self, id: SessionId) -> Option<AnyElement> {
+        let session = self.sessions.iter().find(|session| session.id == id)?;
+        Some(self.render_status(session))
     }
 
     /// What Claude is doing in a tab, as an icon.

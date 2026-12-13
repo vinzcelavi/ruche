@@ -52,7 +52,8 @@ impl Groups {
         self.projects.iter().find(|project| project.path == path)
     }
 
-    fn project_of(&self, id: SessionId) -> Option<&Project> {
+    /// The project a tab is filed in, pinned or not.
+    pub fn project_of(&self, id: SessionId) -> Option<&Project> {
         self.projects
             .iter()
             .find(|project| project.sessions.contains(&id))

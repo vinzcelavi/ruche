@@ -12,13 +12,13 @@ use gpui::{
     Window, actions, canvas, div, prelude::*, px, relative,
 };
 
-use super::command_palette::Palette;
 use super::drafts::{Draft, is_draft};
 use super::drag::Drag;
 use super::image_tags::ImageTags;
 use super::link::{self, LinkEvent, PromptScroll};
 use super::name_editor::{NameEditor, NameEditorEvent};
 use super::notifications::{self, Notification};
+use super::picker::Picker;
 use super::processes::Processes;
 use super::project_icons::ProjectIcon;
 use super::prompt_history::Told;
@@ -47,6 +47,7 @@ actions!(
     [
         QuitAndStopAll,
         ToggleSettings,
+        GoToClaude,
         TogglePalette,
         ToggleSidebar,
         ZoomIn,
@@ -187,9 +188,12 @@ pub struct Workspace {
     pub(super) menu: Option<(MenuTarget, gpui::Point<Pixels>)>,
     /// The settings panel, while it is open.
     pub(super) settings_panel: Option<SettingsPanel>,
-    pub(super) palette: Option<Palette>,
+    /// The command palette, or the list of the Claudes, while it is open.
+    pub(super) picker: Option<Picker>,
     /// The names of the commands run from the palette, the latest first.
-    pub(super) recent_commands: Vec<&'static str>,
+    pub(super) recent_commands: Vec<String>,
+    /// The terminals that held the keyboard, the latest first.
+    pub(super) recent_tabs: Vec<SessionId>,
     /// Whether `cmd-s` (or a drag of its edge) put the sidebar away. Not
     /// saved: a relaunch shows it.
     pub(super) sidebar_hidden: bool,
@@ -272,8 +276,9 @@ impl Workspace {
             project_icons: HashMap::new(),
             menu: None,
             settings_panel: None,
-            palette: None,
+            picker: None,
             recent_commands: Vec::new(),
+            recent_tabs: Vec::new(),
             sidebar_hidden: false,
             drag: None,
             hovered_tab: None,
@@ -695,6 +700,8 @@ impl Workspace {
         self.unread.remove(&id);
         if !is_draft(id) {
             self.last_terminal = Some(id);
+            self.recent_tabs.retain(|recent| *recent != id);
+            self.recent_tabs.insert(0, id);
         }
     }
 
@@ -1739,7 +1746,7 @@ impl Render for Workspace {
         let surfaces = self.surfaces();
         let sidebar = self.is_sidebar_shown().then(|| self.render_sidebar(cx));
         let settings_panel = self.render_settings_panel(window, cx);
-        let palette = self.render_palette(window, cx);
+        let picker = self.render_picker(window, cx);
         let workspace = cx.entity();
         // Under the transparent title bar the system moves the window on a
         // drag; a terminal there would start selecting text as well. The
@@ -1806,6 +1813,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|workspace, _: &ToggleSettings, window, cx| {
                 workspace.toggle_settings(window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &GoToClaude, window, cx| {
+                workspace.toggle_claudes(window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &TogglePalette, window, cx| {
                 workspace.toggle_palette(window, cx);
@@ -1897,7 +1907,7 @@ impl Render for Workspace {
             .child(main_area)
             .children(self.render_sidebar_edge(window, cx))
             .children(settings_panel)
-            .children(palette)
+            .children(picker)
             .children(self.render_drag_cover())
     }
 }
@@ -1987,6 +1997,18 @@ pub(super) mod test_support {
             window.draw(cx).clear();
         });
         cx.debug_bounds(selector)
+    }
+
+    /// What the open list shows, the palette or the Claudes, from the top.
+    /// `None` while there is none.
+    pub fn picker_names(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Option<Vec<String>> {
+        cx.update(|window, cx| window.draw(cx).clear());
+        workspace.read_with(cx, |workspace, _| {
+            workspace.picker.as_ref().map(|picker| picker.names())
+        })
     }
 
     /// Waits for the first session to be on screen and sized.

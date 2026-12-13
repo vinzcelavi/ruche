@@ -13,6 +13,7 @@ pub(super) fn all() -> Vec<(&'static str, Box<dyn Action>)> {
         (name, Box::new(action))
     }
     vec![
+        named("Go to Claude…", GoToClaude),
         named("New Claude Tab", NewClaudeTab),
         named("New Claude Tab, Other Account", NewAccountTab),
         named("New Shell Tab", NewShellTab),
