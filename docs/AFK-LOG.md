@@ -1184,7 +1184,9 @@ idle 91 % → 93 % → 94 %, samples drawing the window over 5 s 189 → 134 →
   says "2 of 5 on screen". The README points to Claude Code's own search
   (`ctrl-o`, then `/`). Two leads, not built: have the previous match page Claude
   Code up until one shows, as M16 does for prompts; or have `cmd-f` open Claude
-  Code's own search in such a tab.
+  Code's own search in such a tab. **Settled by the user on 2026-12-13**: the first
+  one, both ways. Tried on a fake fullscreen Claude in a real terminal, 2,500 rows:
+  50 ms a page in release, 20 of them the fake's own drawing.
 - The search starts at the match nearest to the bottom of the screen, and `enter`
   goes down, as settled: from the latest match, the first `enter` goes around to
   the oldest one. `shift-enter` goes up. Left out: `enter` upwards, as in iTerm.

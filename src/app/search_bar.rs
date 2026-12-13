@@ -5,14 +5,16 @@
 //! tells the terminal what to highlight and where to scroll.
 
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui::{Context, Entity, Subscription, Task, div, prelude::*, px, svg};
 
 use super::assets;
+use super::claude_pager::{END_DELAY, PAGE_TIMEOUT, Pager, TO_BOTTOM};
 use super::name_editor::NameEditor;
 use super::sidebar::LABEL_SCALE;
 use super::terminal_view::{CellMetrics, PADDING, TerminalView};
-use crate::protocol::{HistoryPoint, Match};
+use crate::protocol::{HistoryPoint, Line, Match};
 use crate::screen::Screen;
 use crate::theme::Theme;
 
@@ -38,6 +40,31 @@ pub(super) struct Highlight {
     pub(super) current: bool,
 }
 
+/// Goes from page to page of Claude Code's conversation, to the next match.
+pub(super) struct Walk {
+    pub(super) pager: Pager,
+    /// Whether it starts again from the other end once at this one.
+    goes_around: bool,
+}
+
+impl Walk {
+    /// From the latest message up, through the whole conversation.
+    pub(super) fn from_bottom() -> Walk {
+        Walk {
+            pager: Pager::new(true),
+            goes_around: false,
+        }
+    }
+
+    /// From what is on screen, up or down, then around.
+    pub(super) fn from_here(up: bool) -> Walk {
+        Walk {
+            pager: Pager::new(up),
+            goes_around: true,
+        }
+    }
+}
+
 pub(super) struct SearchBar {
     pub(super) editor: Entity<NameEditor>,
     /// What to look for: the text of the editor, as last seen.
@@ -57,6 +84,15 @@ pub(super) struct SearchBar {
     pub(super) ask_again: bool,
     /// Searches again soon: the screen changed.
     pub(super) refresh: Option<Task<()>>,
+    /// Goes through Claude Code's conversation in a moment, unless more is
+    /// typed: what is typed is not on screen.
+    pub(super) walk_soon: Option<Task<()>>,
+    /// The way to a match that is not on screen, while Claude Code scrolls.
+    pub(super) walk: Option<Walk>,
+    /// Whether Claude Code was scrolled: closing the bar takes it back.
+    pub(super) walked: bool,
+    /// The whole conversation was gone through, for nothing.
+    nowhere: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -80,6 +116,10 @@ impl SearchBar {
             asking: false,
             ask_again: false,
             refresh: None,
+            walk_soon: None,
+            walk: None,
+            walked: false,
+            nowhere: false,
             _subscriptions: subscriptions,
         }
     }
@@ -96,6 +136,60 @@ impl SearchBar {
             .partition_point(|found| found.start <= self.anchor);
         self.current = (!self.matches.is_empty()).then(|| before.saturating_sub(1));
         self.answered.replace(query) != self.answered
+    }
+
+    /// What is typed changed: what was under way is for nothing.
+    pub(super) fn set_query(&mut self, query: String) {
+        self.query = query;
+        self.walk_soon = None;
+        self.walk = None;
+        self.nowhere = false;
+    }
+
+    /// Whether there is a match after the current one, or before it, without
+    /// going around.
+    pub(super) fn has_next(&self, forward: bool) -> bool {
+        match self.current {
+            Some(current) if forward => current + 1 < self.matches.len(),
+            Some(current) => current > 0,
+            None => false,
+        }
+    }
+
+    pub(super) fn has_current(&self) -> bool {
+        self.current.is_some()
+    }
+
+    /// Looks for a match on what the last key brought on Claude Code's screen,
+    /// which `lines` is, and the matches are those of. The walk ends with the
+    /// match it finds, then the current one.
+    pub(super) fn look(&mut self, lines: &[Line], cols: usize) -> Option<(&'static str, Duration)> {
+        let walk = self.walk.as_mut()?;
+        let new = walk.pager.new_rows(lines, cols);
+        let is_new = |found: &Match| {
+            let row = found.start.row as usize;
+            new.as_ref().is_some_and(|new| new.contains(&row))
+        };
+        // The nearest to where the walk comes from.
+        let found = match walk.pager.is_up() {
+            true => self.matches.iter().rposition(is_new),
+            false => self.matches.iter().position(is_new),
+        };
+        if let Some(index) = found {
+            self.current = Some(index);
+            self.anchor = self.matches[index].start;
+            self.walk = None;
+            return None;
+        }
+        if new.is_some() && !walk.pager.is_at_bottom(lines, cols) {
+            return Some((walk.pager.page_key(lines), PAGE_TIMEOUT));
+        }
+        if std::mem::take(&mut walk.goes_around) {
+            return Some((walk.pager.start_key(), END_DELAY));
+        }
+        self.walk = None;
+        self.nowhere = true;
+        Some((TO_BOTTOM, END_DELAY))
     }
 
     /// Forgets the matches: there is nothing to look for.
@@ -152,7 +246,7 @@ impl SearchBar {
                     } else {
                         screen.cols as usize
                     },
-                    current: self.current == Some(from + index),
+                    current: self.walk.is_none() && self.current == Some(from + index),
                 })
             })
             .collect()
@@ -162,6 +256,12 @@ impl SearchBar {
     pub(super) fn status(&self, alt_screen: bool) -> String {
         if let Some(error) = &self.error {
             return error.clone();
+        }
+        if self.walk.is_some() || self.walk_soon.is_some() {
+            return "Searching…".to_string();
+        }
+        if self.nowhere && self.current.is_none() {
+            return "No matches".to_string();
         }
         // Programs such as vim, or Claude Code in fullscreen mode, scroll by
         // themselves: the terminal has only their screen.

@@ -16,18 +16,18 @@ use gpui::{
     size,
 };
 
+use super::claude_pager::{END_DELAY, PAGE_TIMEOUT, SETTLE_DELAY, TO_BOTTOM, conversation};
 use super::image_tags::{ImageTags, tags_in};
 use super::name_editor::{NameEditor, NameEditorEvent};
 use super::prompt_history::{PromptPopup, Told, word_at};
-use super::prompt_jump::{
-    BOTTOM_DELAY, PAGE_TIMEOUT, PAGE_UP, PromptJump, SETTLE_DELAY, Step, TO_BOTTOM,
-};
-use super::search_bar::{Highlight, SearchBar, covered_rows};
+use super::prompt_jump::{PromptJump, Step};
+use super::search_bar::{Highlight, SearchBar, Walk, covered_rows};
 use crate::keys::{encode_keystroke, encode_paste};
 use crate::mouse::{Button, MouseAction, MouseModifiers, encode_mouse, reports_mouse};
 use crate::prompt_box;
 use crate::protocol::{ClientMessage, Cursor, CursorShape, Frame, Line, Match, SessionId};
 use crate::screen::Screen;
+use crate::screen_search;
 use crate::selection::{CellPoint, Granularity, Selection, exposed_corners};
 use crate::settings::Settings;
 use crate::spans::{TextSpan, TextStyle, layout_line};
@@ -59,6 +59,9 @@ pub enum TerminalEvent {
 
 /// How long the search waits to follow what changes on screen.
 const SEARCH_INTERVAL: Duration = Duration::from_millis(200);
+
+/// How long one stops typing before Claude Code's conversation is gone through.
+const TYPING_DELAY: Duration = Duration::from_millis(400);
 
 /// How long the thumbnail of a pasted image stays, unless the prompt is sent
 /// first.
@@ -337,11 +340,16 @@ impl TerminalView {
         }
         let cols = self.screen.cols as usize;
         if let Some(jump) = &mut self.prompt_jump
-            && jump.just_moved(&self.screen.lines, cols)
+            && jump.pager.just_moved(&self.screen.lines, cols)
         {
             self.look_for_prompt_in(SETTLE_DELAY, cx);
         }
         self.search_again_soon(cx);
+        if let Some(walk) = self.search.as_mut().and_then(|bar| bar.walk.as_mut())
+            && walk.pager.just_moved(&self.screen.lines, cols)
+        {
+            self.look_for_match_in(SETTLE_DELAY, cx);
+        }
         // The status line went elsewhere.
         if let Some(word) = self.prompt_popup.watched_word()
             && self.history_word(word) != Some(word)
@@ -456,9 +464,12 @@ impl TerminalView {
             return;
         };
         if self.screen.mode.alt_screen {
-            self.prompt_jump = Some(PromptJump::new(index, prompt, later));
-            self.input(TO_BOTTOM.into(), cx);
-            self.look_for_prompt_in(BOTTOM_DELAY, cx);
+            let mut jump = PromptJump::new(index, prompt, later);
+            let key = jump.pager.start_key();
+            self.stop_paging();
+            self.prompt_jump = Some(jump);
+            self.input(key.into(), cx);
+            self.look_for_prompt_in(END_DELAY, cx);
         } else {
             cx.emit(TerminalEvent::PromptWanted {
                 index,
@@ -468,9 +479,19 @@ impl TerminalView {
         }
     }
 
+    /// Claude Code is no longer scrolled, to a prompt or to a match: the user
+    /// does it, or something else is looked for.
+    fn stop_paging(&mut self) {
+        self.prompt_jump = None;
+        if let Some(bar) = &mut self.search {
+            bar.walk = None;
+            bar.walk_soon = None;
+        }
+    }
+
     fn look_for_prompt_in(&mut self, delay: Duration, cx: &mut Context<Self>) {
         if let Some(jump) = &mut self.prompt_jump {
-            jump.next = cx.spawn(async move |view, cx| {
+            jump.pager.next = cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(delay).await;
                 let _ = view.update(cx, Self::look_for_prompt);
             });
@@ -484,8 +505,8 @@ impl TerminalView {
         };
         let index = jump.index;
         match jump.look(&self.screen.lines, cols) {
-            Step::PageUp => {
-                self.input(PAGE_UP.into(), cx);
+            Step::Press(key) => {
+                self.input(key.into(), cx);
                 self.look_for_prompt_in(PAGE_TIMEOUT, cx);
             }
             Step::Found => {
@@ -656,7 +677,7 @@ impl TerminalView {
         let (lines, count) = (lines as i32, lines.abs() as usize);
         let mode = self.screen.mode;
         // The user scrolls: Ruche no longer does.
-        self.prompt_jump = None;
+        self.stop_paging();
 
         if self.mouse_goes_to_program(&event.modifiers) {
             let Some(cell) = self.cell_at(event.position) else {
@@ -776,7 +797,7 @@ impl TerminalView {
             cx.notify();
         }
         // The user takes over.
-        self.prompt_jump = None;
+        self.stop_paging();
         let encoded = encode_keystroke(&event.keystroke, &self.screen.mode, self.option_as_meta);
         if let Some(bytes) = encoded {
             let deletes = matches!(event.keystroke.key.as_str(), "backspace" | "delete");
@@ -927,7 +948,9 @@ impl TerminalView {
 
     /// Closes the bar and goes back to the latest output.
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search = None;
+        if self.search.take().is_some_and(|bar| bar.walked) {
+            self.input(TO_BOTTOM.into(), cx);
+        }
         self.scroll_by(-(self.screen.display_offset as i32), cx);
         window.focus(&self.focus_handle);
         cx.notify();
@@ -939,17 +962,89 @@ impl TerminalView {
         };
         let typed = bar.editor.read(cx).text();
         if bar.query != typed {
-            bar.query = typed.to_string();
+            bar.set_query(typed.to_string());
             self.ask_for_matches(cx);
         }
     }
 
+    /// Whether Claude Code is in its fullscreen mode, where it scrolls by
+    /// itself.
+    fn claude_scrolls(&self) -> bool {
+        self.runs_claude && self.screen.mode.alt_screen
+    }
+
+    /// Where `query` is on the screen of a program that has no history. Of
+    /// Claude Code's, only the conversation counts.
+    fn matches_on_screen(&self, query: &str) -> Vec<Match> {
+        let lines = &self.screen.lines;
+        let mut matches = screen_search::find(lines, query);
+        if self.claude_scrolls() {
+            let rows = conversation(lines, self.screen.cols as usize);
+            matches.retain(|found| rows.contains(&(found.start.row as usize)));
+        }
+        matches
+    }
+
+    /// Goes through Claude Code's conversation to the next match, which is not
+    /// on screen.
+    fn walk(&mut self, mut walk: Walk, from_here: bool, cx: &mut Context<Self>) {
+        self.stop_paging();
+        let Some(bar) = &mut self.search else {
+            return;
+        };
+        let (key, delay) = match from_here {
+            true => (walk.pager.page_key(&self.screen.lines), PAGE_TIMEOUT),
+            false => (walk.pager.start_key(), END_DELAY),
+        };
+        bar.walk = Some(walk);
+        bar.walked = true;
+        self.input(key.into(), cx);
+        self.look_for_match_in(delay, cx);
+        cx.notify();
+    }
+
+    fn look_for_match_in(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        if let Some(walk) = self.search.as_mut().and_then(|bar| bar.walk.as_mut()) {
+            walk.pager.next = cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = view.update(cx, |view, cx| {
+                    let cols = view.screen.cols as usize;
+                    let bar = view.search.as_mut();
+                    if let Some((key, delay)) =
+                        bar.and_then(|bar| bar.look(&view.screen.lines, cols))
+                    {
+                        view.input(key.into(), cx);
+                        view.look_for_match_in(delay, cx);
+                    }
+                    cx.notify();
+                });
+            });
+        }
+    }
+
     fn ask_for_matches(&mut self, cx: &mut Context<Self>) {
+        let Some(bar) = &self.search else {
+            return;
+        };
+        let alt_screen = self.screen.mode.alt_screen;
+        let on_screen = alt_screen.then(|| self.matches_on_screen(&bar.query));
+        let claude_scrolls = self.claude_scrolls();
         let Some(bar) = &mut self.search else {
             return;
         };
         if bar.query.is_empty() {
             bar.clear();
+            cx.notify();
+        } else if let Some(matches) = on_screen {
+            let is_new = bar.answer(bar.query.clone(), Ok(matches));
+            if is_new && claude_scrolls && !bar.has_current() {
+                bar.walk_soon = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(TYPING_DELAY).await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.walk(Walk::from_bottom(), false, cx);
+                    });
+                }));
+            }
             cx.notify();
         } else if bar.asking {
             bar.ask_again = true;
@@ -961,6 +1056,11 @@ impl TerminalView {
 
     /// What changes on screen may be a match, or no longer be one.
     fn search_again_soon(&mut self, cx: &mut Context<Self>) {
+        // A screen is searched at once.
+        if self.screen.mode.alt_screen {
+            self.ask_for_matches(cx);
+            return;
+        }
         if let Some(bar) = &mut self.search
             && bar.refresh.is_none()
             && !bar.query.is_empty()
@@ -1000,7 +1100,18 @@ impl TerminalView {
     }
 
     pub(super) fn go_to_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let claude_scrolls = self.claude_scrolls();
         if let Some(bar) = &mut self.search {
+            if claude_scrolls && !bar.has_next(forward) {
+                if bar.query.is_empty() || bar.walk.is_some() {
+                    return;
+                }
+                match bar.has_current() {
+                    true => self.walk(Walk::from_here(!forward), true, cx),
+                    false => self.walk(Walk::from_bottom(), false, cx),
+                }
+                return;
+            }
             bar.go(forward);
             self.show_match(cx);
             cx.notify();
@@ -1553,6 +1664,7 @@ impl Grid {
 mod tests {
     use gpui::TestAppContext;
 
+    use super::super::claude_pager::{PAGE_DOWN, PAGE_UP, TO_TOP};
     use super::super::prompt_history::{CLOSE_DELAY, GAP, POPUP_MAX_HEIGHT};
     use super::*;
     use crate::protocol::{Cell, Color, flags};
@@ -2459,9 +2571,9 @@ mod tests {
         assert!(!is_open(cx));
     }
 
-    /// Claude Code in fullscreen mode, 40 columns by 24 rows: a conversation
+    /// Claude Code in fullscreen mode, 40 columns by 26 rows: a conversation
     /// that its keys scroll above the prompt box, with a first row that repeats
-    /// the prompt further up.
+    /// the prompt further up, and a blank one after it.
     struct FullscreenClaude {
         conversation: Vec<Line>,
         /// How many rows of the conversation are below the screen.
@@ -2503,6 +2615,8 @@ mod tests {
             let highest = self.conversation.len() - Self::VIEWPORT;
             self.below = match key {
                 PAGE_UP => (self.below + Self::VIEWPORT / 2).min(highest),
+                PAGE_DOWN => self.below.saturating_sub(Self::VIEWPORT / 2),
+                TO_TOP => highest,
                 TO_BOTTOM => 0,
                 _ => panic!("{key:?} reached Claude"),
             };
@@ -2522,13 +2636,16 @@ mod tests {
             let above = self.conversation[..top].iter().rfind(is_prompt);
             if let Some(prompt) = above.filter(|_| self.below > 0) {
                 lines[0] = prompt.clone();
+                lines[1] = text_line("");
             }
             let rule = "─".repeat(40);
             let spinner = format!("✻ Thinking… {}", self.ticks);
             lines.extend(
                 [
+                    "",
                     &spinner,
                     "  a task",
+                    "",
                     &rule,
                     "❯ merge",
                     &rule,
@@ -2547,6 +2664,153 @@ mod tests {
                 ..Frame::default()
             }
         }
+    }
+
+    impl FullscreenClaude {
+        /// Answers the keys it gets until there are no more and `done` holds.
+        fn play(
+            &mut self,
+            view: &gpui::Entity<TerminalView>,
+            requests: &std::cell::RefCell<Vec<ClientMessage>>,
+            cx: &mut gpui::VisualTestContext,
+            done: impl Fn(&TerminalView) -> bool,
+        ) {
+            let mut keys = 0;
+            loop {
+                cx.run_until_parked();
+                for request in requests.take() {
+                    if let ClientMessage::Input { bytes, .. } = request {
+                        keys += 1;
+                        self.press(std::str::from_utf8(&bytes).unwrap());
+                    }
+                }
+                // Frames come whether it scrolled or not.
+                for _ in 0..2 {
+                    view.update(cx, |view, cx| view.apply(self.frame(), cx));
+                    cx.executor().advance_clock(SETTLE_DELAY);
+                    cx.run_until_parked();
+                }
+                if requests.borrow().is_empty() {
+                    if view.read_with(cx, |view, _| done(view)) {
+                        return;
+                    }
+                    cx.executor().advance_clock(END_DELAY);
+                }
+                assert!(keys < 200, "Claude is scrolled for ever");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn in_fullscreen_mode_the_search_goes_through_claudes_conversation(cx: &mut TestAppContext) {
+        let (view, requests, cx) = focused_view(cx);
+        let mut claude = FullscreenClaude::new(&["first", "merge", "second", "merge", "third"]);
+        view.update(cx, |view, cx| {
+            view.set_runs_claude(true);
+            view.apply(claude.frame(), cx);
+        });
+        let rested = |view: &TerminalView| {
+            let bar = view.search.as_ref().unwrap();
+            bar.walk.is_none() && bar.walk_soon.is_none()
+        };
+        let status = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| view.search.as_ref().unwrap().status(true))
+        };
+        // Which row of the conversation the current match is on.
+        let current = |claude: &FullscreenClaude, cx: &mut gpui::VisualTestContext| {
+            let row = view.read_with(cx, |view, _| {
+                let highlights = view.search.as_ref().unwrap().highlights(&view.screen);
+                highlights.iter().find(|found| found.current).unwrap().row
+            });
+            claude.top() + row
+        };
+        // Prompts are 32 rows apart, from the third row on.
+        let prompt = |number: usize| 2 + number * 32;
+        let answer = |number: usize, row: usize| prompt(number) + 2 + row;
+        cx.simulate_keystrokes("cmd-f");
+        requests.take();
+
+        // Not on screen: nothing moves while one types, then Claude goes up to
+        // the latest one.
+        cx.simulate_input("ROW 7");
+        assert_eq!(status(cx), "Searching…");
+        assert_eq!(requests.take(), []);
+        claude.play(&view, &requests, cx, rested);
+        assert_eq!(current(&claude, cx), answer(4, 7));
+
+        // Each in turn, up, then around; then down, and around again.
+        for number in [3, 2, 1, 0, 4, 3] {
+            view.update(cx, |view, cx| view.go_to_match(false, cx));
+            claude.play(&view, &requests, cx, rested);
+            assert_eq!(current(&claude, cx), answer(number, 7));
+        }
+        for number in [4, 0, 1, 2, 3, 4] {
+            view.update(cx, |view, cx| view.go_to_match(true, cx));
+            claude.play(&view, &requests, cx, rested);
+            assert_eq!(current(&claude, cx), answer(number, 7));
+        }
+        assert!(status(cx).ends_with(" on screen"));
+
+        // Neither the prompt box nor the first row, which repeats a prompt,
+        // count: both say `merge`.
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("merge");
+        claude.play(&view, &requests, cx, rested);
+        for number in [3, 1, 3, 1] {
+            assert_eq!(current(&claude, cx), prompt(number));
+            view.update(cx, |view, cx| view.go_to_match(false, cx));
+            claude.play(&view, &requests, cx, rested);
+        }
+
+        // No row is skipped from one page to the next, whichever way.
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("answer 2");
+        claude.play(&view, &requests, cx, rested);
+        let rows: Vec<usize> = (0..30).filter(|row| row % 5 != 4).collect();
+        let mut visited = vec![current(&claude, cx)];
+        for forward in [false, true] {
+            for _ in 1..rows.len() {
+                view.update(cx, |view, cx| view.go_to_match(forward, cx));
+                claude.play(&view, &requests, cx, rested);
+                visited.push(current(&claude, cx));
+            }
+        }
+        let up = rows.iter().rev();
+        let expected: Vec<usize> = up.chain(&rows[1..]).map(|row| answer(2, *row)).collect();
+        assert_eq!(visited, expected);
+
+        // What does not scroll is there at every page: that is no news. Down
+        // from the top, only the way around comes back to it.
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("a task");
+        for _ in 0..2 {
+            view.update(cx, |view, cx| view.go_to_match(true, cx));
+            claude.play(&view, &requests, cx, rested);
+            assert_eq!(claude.top(), 0);
+        }
+
+        // Nowhere: back to the bottom. What is typed then is looked for anew.
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("lost");
+        claude.play(&view, &requests, cx, rested);
+        assert_eq!(status(cx), "No matches");
+        assert_eq!(claude.below, 0);
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("first");
+        claude.play(&view, &requests, cx, rested);
+        assert_eq!(current(&claude, cx), prompt(0));
+
+        // Typing stops a walk, and escape takes Claude back.
+        view.update(cx, |view, cx| view.go_to_match(false, cx));
+        requests.take();
+        cx.simulate_input("!");
+        cx.executor().advance_clock(TYPING_DELAY / 2);
+        cx.run_until_parked();
+        assert_eq!(requests.take(), []);
+        cx.simulate_keystrokes("escape");
+        cx.executor().advance_clock(TYPING_DELAY);
+        cx.run_until_parked();
+        assert_eq!(requests.take(), [input(TO_BOTTOM)]);
     }
 
     #[gpui::test]
@@ -2569,42 +2833,13 @@ mod tests {
         // Clicks a prompt, then plays Claude until it gets no more keys.
         let mut go_to = |index: usize, cx: &mut gpui::VisualTestContext| {
             draw(cx);
-            cx.simulate_mouse_move(cell_center(&view, 23, 8, cx), None, Modifiers::none());
+            cx.simulate_mouse_move(cell_center(&view, 25, 8, cx), None, Modifiers::none());
             view.update(cx, |view, cx| {
                 view.prompt_popup.set_prompts(Ok(history.clone()), cx);
             });
             requests.take();
             view.update(cx, |view, cx| view.go_to_prompt(index, cx));
-            let mut keys = 0;
-            loop {
-                cx.run_until_parked();
-                for request in requests.take() {
-                    let ClientMessage::Input { bytes, .. } = request else {
-                        continue;
-                    };
-                    keys += 1;
-                    claude.press(std::str::from_utf8(&bytes).unwrap());
-                }
-                // Frames come whether it scrolled or not.
-                for _ in 0..2 {
-                    view.update(cx, |view, cx| view.apply(claude.frame(), cx));
-                    cx.executor().advance_clock(SETTLE_DELAY);
-                    cx.run_until_parked();
-                }
-                if view.read_with(cx, |view, _| view.prompt_jump.is_none()) {
-                    break;
-                }
-                if requests.borrow().is_empty() {
-                    cx.executor().advance_clock(BOTTOM_DELAY);
-                }
-                assert!(keys < 100, "Claude is scrolled for ever");
-            }
-            // What is asked last, such as the way back to the bottom.
-            for request in requests.take() {
-                if let ClientMessage::Input { bytes, .. } = request {
-                    claude.press(std::str::from_utf8(&bytes).unwrap());
-                }
-            }
+            claude.play(&view, &requests, cx, |view| view.prompt_jump.is_none());
             let popup = &view.read_with(cx, |view, _| {
                 let popup = &view.prompt_popup;
                 (popup.is_open(), popup.told())
@@ -2640,7 +2875,7 @@ mod tests {
         requests.take();
         view.update(cx, |view, cx| view.go_to_prompt(1, cx));
         cx.simulate_keystrokes("escape");
-        cx.executor().advance_clock(BOTTOM_DELAY + PAGE_TIMEOUT);
+        cx.executor().advance_clock(END_DELAY + PAGE_TIMEOUT);
         cx.run_until_parked();
         assert_eq!(requests.take(), [input(TO_BOTTOM), input("\x1b")]);
     }

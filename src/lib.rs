@@ -21,6 +21,7 @@ pub mod prompt_search;
 pub mod protocol;
 pub mod reflow;
 pub mod screen;
+pub mod screen_search;
 pub mod selection;
 pub mod settings;
 pub mod spans;

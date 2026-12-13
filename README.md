@@ -281,9 +281,13 @@ on as new output comes. `enter` goes to the next match, downwards, and
 closes the bar and goes back to the latest output. Only the last 10,000 matches
 count.
 
-A program that draws on the whole screen (vim, less, Claude Code in its fullscreen
-mode) has no scrollback: there, the search covers what is on screen. To search a
-whole conversation in that mode, use Claude Code's own search: `ctrl-o`, then `/`.
+A program that draws on the whole screen (vim, less) has no scrollback: there, the
+search covers what is on screen. Claude Code in its fullscreen mode has none
+either, but Ruche has it scroll, with its own keys: a match that is not on screen
+is looked for page by page, a conversation of a thousand rows in a few seconds, up
+from the latest message once you stop typing, then up or down with `shift-enter`
+and `enter`, and around. The bar counts the matches on screen only. Typing, the
+wheel or `escape` stops it.
 
 The daemon searches: after an update, that takes a "Quit and Stop All Sessions".
 Until then, the bar says so.

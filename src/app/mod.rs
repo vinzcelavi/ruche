@@ -4,6 +4,7 @@ mod about;
 mod animation;
 mod assets;
 mod bundle_notifications;
+mod claude_pager;
 mod claude_switcher;
 mod command_palette;
 mod commands;
