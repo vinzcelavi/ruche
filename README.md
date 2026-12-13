@@ -273,11 +273,12 @@ from `history.jsonl`.
 
 ## Search
 
-`cmd-f` opens a bar at the top of the focused terminal. It looks for what you type
+`cmd-f` opens a bar over the bottom of the focused terminal. It looks for what you type
 as plain text, whatever its case, in the scrollback and on the screen, and goes
 on as new output comes. `enter` goes to the next match, downwards, and
-`shift-enter` to the previous one, as the two buttons do; `escape` closes the bar
-and goes back to the latest output. Only the last 10,000 matches count.
+`shift-enter` to the previous one, as the two arrows do; `escape` or the cross
+closes the bar and goes back to the latest output. Only the last 10,000 matches
+count.
 
 A program that draws on the whole screen (vim, less, Claude Code in its fullscreen
 mode) has no scrollback: there, the search covers what is on screen. To search a

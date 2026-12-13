@@ -1,4 +1,6 @@
-//! The bar at the top of a terminal that searches its history and its screen.
+//! The bar that searches a terminal's history and its screen. It floats over the
+//! bottom right corner, where a terminal has the least text: taking its room
+//! from the grid would resize the program, which would redraw.
 //! The daemon finds the text; the bar keeps which match is the current one, and
 //! tells the terminal what to highlight and where to scroll.
 
@@ -8,15 +10,20 @@ use gpui::{Context, Entity, Subscription, Task, div, prelude::*, px, svg};
 
 use super::assets;
 use super::name_editor::NameEditor;
-use super::terminal_view::{PADDING, TerminalView};
+use super::sidebar::LABEL_SCALE;
+use super::terminal_view::{CellMetrics, PADDING, TerminalView};
 use crate::protocol::{HistoryPoint, Match};
 use crate::screen::Screen;
 use crate::theme::Theme;
 
-const HEIGHT: f32 = 38.0;
-const FIELD_HEIGHT: f32 = 26.0;
+const WIDTH: f32 = 380.0;
+const HEIGHT: f32 = 40.0;
+/// Between the bar and the edges of the pane.
+const MARGIN: f32 = 12.0;
 /// In a narrow pane, what the bar says is cut first.
 const FIELD_MIN_WIDTH: f32 = 80.0;
+/// What the bar says, relative to the UI font size: smaller than the query.
+const STATUS_SCALE: f32 = 0.75;
 const BUTTON_SIZE: f32 = 22.0;
 const ICON_SIZE: f32 = 13.0;
 
@@ -111,11 +118,12 @@ impl SearchBar {
     }
 
     /// How far to scroll, as `ClientMessage::Scroll` counts it, for the current
-    /// match to be on screen: in its middle, unless it is there already.
-    pub(super) fn scroll_to_current(&self, screen: &Screen) -> Option<i32> {
+    /// match to be on screen, above the last `covered` rows: in the middle,
+    /// unless it is there already.
+    pub(super) fn scroll_to_current(&self, screen: &Screen, covered: u32) -> Option<i32> {
         let row = self.matches[self.current?].start.row;
         let (first, rows) = (first_row(screen), u32::from(screen.rows));
-        if (first..first + rows).contains(&row) {
+        if (first..first + rows.saturating_sub(covered)).contains(&row) {
             return None;
         }
         let middle = row.saturating_sub(rows / 2).min(screen.history_size);
@@ -169,10 +177,11 @@ impl SearchBar {
     pub(super) fn render(
         &self,
         alt_screen: bool,
+        ui_font_size: f32,
         theme: &Theme,
         cx: &mut Context<TerminalView>,
     ) -> gpui::Div {
-        let button = |name: &'static str, icon: &'static str, forward: bool| {
+        let button = |name: &'static str, icon: &'static str| {
             div()
                 .id(name)
                 .debug_selector(|| name.to_string())
@@ -185,7 +194,6 @@ impl SearchBar {
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.element_hover))
                 .active(|style| style.bg(theme.element_active))
-                .on_click(cx.listener(move |view, _, _, cx| view.go_to_match(forward, cx)))
                 .child(
                     svg()
                         .path(icon)
@@ -193,35 +201,36 @@ impl SearchBar {
                         .text_color(theme.text_muted),
                 )
         };
-        div()
+        // The margins are the wrapper's: the bar shrinks in a narrow pane.
+        let bar = div()
             .debug_selector(|| "search-bar".to_string())
+            .occlude()
             .flex()
-            .flex_none()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(2.0))
+            .w_full()
+            .max_w(px(WIDTH))
             .h(px(HEIGHT))
-            .px(px(PADDING))
-            .border_b_1()
+            .pl(px(14.0))
+            .pr(px(8.0))
+            .rounded(px(10.0))
+            .border_1()
             .border_color(theme.border)
+            .bg(theme.elevated_surface)
+            .shadow_lg()
             .text_color(theme.text)
+            .text_size(px(ui_font_size * LABEL_SCALE))
             .child(
                 div()
-                    .flex()
-                    .items_center()
                     .flex_1()
                     .min_w(px(FIELD_MIN_WIDTH))
-                    .h(px(FIELD_HEIGHT))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.border)
                     .child(self.editor.clone()),
             )
             .child(
                 div()
-                    .debug_selector(|| "search-status".to_string())
                     .px(px(6.0))
                     .truncate()
+                    .text_size(px(ui_font_size * STATUS_SCALE))
                     .text_color(if self.error.is_some() {
                         theme.warning
                     } else {
@@ -229,9 +238,32 @@ impl SearchBar {
                     })
                     .child(self.status(alt_screen)),
             )
-            .child(button("previous-match", assets::CARET_UP, false))
-            .child(button("next-match", assets::CARET_DOWN, true))
+            .child(
+                button("previous-match", assets::CARET_UP)
+                    .on_click(cx.listener(|view, _, _, cx| view.go_to_match(false, cx))),
+            )
+            .child(
+                button("next-match", assets::CARET_DOWN)
+                    .on_click(cx.listener(|view, _, _, cx| view.go_to_match(true, cx))),
+            )
+            .child(
+                button("close-search", assets::CLOSE)
+                    .on_click(cx.listener(|view, _, window, cx| view.close_search(window, cx))),
+            );
+        div()
+            .absolute()
+            .bottom(px(MARGIN))
+            .left(px(MARGIN))
+            .right(px(MARGIN))
+            .flex()
+            .justify_end()
+            .child(bar)
     }
+}
+
+/// How many rows at the bottom of the grid the bar lies over.
+pub(super) fn covered_rows(metrics: CellMetrics) -> u32 {
+    (px(MARGIN + HEIGHT - PADDING) / metrics.height).ceil() as u32
 }
 
 /// The first row on screen, counted from the top of the history.
@@ -283,14 +315,14 @@ mod tests {
         assert!(bar.answer("abc".to_string(), Ok(matches.clone())));
         assert_eq!(bar.status(false), "2 of 3");
         // Row 30 in the middle: from row 25 on, 25 further up.
-        assert_eq!(bar.scroll_to_current(&screen), Some(25));
+        assert_eq!(bar.scroll_to_current(&screen, 2), Some(25));
         bar.go(true);
         assert_eq!(bar.status(false), "3 of 3");
-        assert_eq!(bar.scroll_to_current(&screen), Some(-25));
+        assert_eq!(bar.scroll_to_current(&screen, 2), Some(-25));
         bar.go(true);
         assert_eq!(bar.status(false), "1 of 3");
         // No further than the top.
-        assert_eq!(bar.scroll_to_current(&screen), Some(50));
+        assert_eq!(bar.scroll_to_current(&screen, 2), Some(50));
         bar.go(false);
         bar.go(false);
         assert_eq!(bar.status(false), "2 of 3");
@@ -305,7 +337,7 @@ mod tests {
 
         assert!(bar.answer("abcd".to_string(), Ok(Vec::new())));
         assert_eq!(bar.status(true), "No matches on screen");
-        assert_eq!(bar.scroll_to_current(&screen), None);
+        assert_eq!(bar.scroll_to_current(&screen, 2), None);
         bar.go(true);
         let many = vec![found((1, 0), (1, 0)); MAX_MATCHES];
         bar.answer("a".to_string(), Ok(many));
@@ -341,6 +373,8 @@ mod tests {
                 highlight(9, 19..20, true),
             ]
         );
-        assert_eq!(bar.scroll_to_current(&screen), None);
+        // On the last row, under the bar.
+        assert_eq!(bar.scroll_to_current(&screen, 0), None);
+        assert_eq!(bar.scroll_to_current(&screen, 2), Some(-4));
     }
 }

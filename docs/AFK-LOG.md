@@ -1189,7 +1189,10 @@ idle 91 % → 93 % → 94 %, samples drawing the window over 5 s 189 → 134 →
   goes down, as settled: from the latest match, the first `enter` goes around to
   the oldest one. `shift-enter` goes up. Left out: `enter` upwards, as in iTerm.
 - Opening and closing the bar resizes the terminal by two rows: full-screen
-  programs redraw.
+  programs redraw. **Settled by the user on 2026-12-13**: that flickers, so the bar
+  now floats over the bottom right corner and the terminal keeps its size. Seen on
+  screen. What it covers there can only be read by closing it, or by scrolling when
+  there is something to scroll.
 - The defaults of the TODO as they were: plain text, whatever the case, followed
   as output comes.
 - The current match has the theme's color twice as strong and an outline of it.

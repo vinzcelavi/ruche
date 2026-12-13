@@ -22,7 +22,7 @@ use super::prompt_history::{PromptPopup, Told, word_at};
 use super::prompt_jump::{
     BOTTOM_DELAY, PAGE_TIMEOUT, PAGE_UP, PromptJump, SETTLE_DELAY, Step, TO_BOTTOM,
 };
-use super::search_bar::{Highlight, SearchBar};
+use super::search_bar::{Highlight, SearchBar, covered_rows};
 use crate::keys::{encode_keystroke, encode_paste};
 use crate::mouse::{Button, MouseAction, MouseModifiers, encode_mouse, reports_mouse};
 use crate::prompt_box;
@@ -146,6 +146,8 @@ pub struct TerminalView {
     theme: Theme,
     font: Font,
     font_size: Pixels,
+    /// Of the search bar, which is not in the terminal's font.
+    ui_font_size: f32,
     option_as_meta: bool,
     focus_handle: FocusHandle,
     /// Text being composed (dead key, input method), shown at the cursor
@@ -218,6 +220,7 @@ impl TerminalView {
             theme: theme.clone(),
             font: font(SharedString::from(settings.buffer_font_family.clone())),
             font_size: px(settings.buffer_font_size),
+            ui_font_size: settings.ui_font_size,
             option_as_meta: settings.terminal.option_as_meta,
             focus_handle: cx.focus_handle(),
             marked_text: None,
@@ -255,6 +258,7 @@ impl TerminalView {
         self.theme = theme.clone();
         self.font = font(SharedString::from(settings.buffer_font_family.clone()));
         self.font_size = px(settings.buffer_font_size);
+        self.ui_font_size = settings.ui_font_size;
         self.option_as_meta = settings.terminal.option_as_meta;
         cx.notify();
     }
@@ -922,7 +926,7 @@ impl TerminalView {
     }
 
     /// Closes the bar and goes back to the latest output.
-    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search = None;
         self.scroll_by(-(self.screen.display_offset as i32), cx);
         window.focus(&self.focus_handle);
@@ -1004,8 +1008,9 @@ impl TerminalView {
     }
 
     fn show_match(&mut self, cx: &mut Context<Self>) {
+        let covered = self.layout.map_or(0, |(_, metrics)| covered_rows(metrics));
         let bar = self.search.as_ref();
-        if let Some(delta) = bar.and_then(|bar| bar.scroll_to_current(&self.screen)) {
+        if let Some(delta) = bar.and_then(|bar| bar.scroll_to_current(&self.screen, covered)) {
             self.scroll_by(delta, cx);
         }
     }
@@ -1221,8 +1226,7 @@ impl Render for TerminalView {
                     cx.notify();
                 }
             }))
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .p(px(PADDING))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -1267,16 +1271,14 @@ impl Render for TerminalView {
         let search = self
             .search
             .as_ref()
-            .map(|bar| bar.render(alt_screen, &self.theme, cx));
+            .map(|bar| bar.render(alt_screen, self.ui_font_size, &self.theme, cx));
         div()
             .relative()
             .size_full()
-            .flex()
-            .flex_col()
             .on_action(cx.listener(Self::find))
-            .children(search)
             .child(grid_area)
             .children(preview)
+            .children(search)
             .children(hovered)
             .children(prompts)
     }
@@ -2710,18 +2712,14 @@ mod tests {
             view.read_with(cx, |view, _| view.search.as_ref().unwrap().status(false))
         };
 
-        // The bar takes its room from the grid.
+        // The bar lies over the bottom of the grid, which keeps its size: the
+        // program has nothing to redraw.
         cx.simulate_keystrokes("cmd-f");
         draw(cx);
         let bar = cx.debug_bounds("search-bar").unwrap();
-        let first_cell = cell_center(&view, 0, 0, cx);
-        assert!(bar.bottom() < first_cell.y && bar.size.width > px(100.0));
-        let rows = view.read_with(cx, |view, _| view.grid_size().unwrap().1);
-        assert!(rows < full.1);
-        assert!(matches!(
-            requests.take()[..],
-            [ClientMessage::Resize { .. }]
-        ));
+        let last_row = cell_center(&view, usize::from(full.1) - 1, 0, cx);
+        assert!(bar.top() < last_row.y && bar.left() > last_row.x);
+        assert_eq!(requests.take(), []);
 
         // Nothing typed reaches the program. One search at a time: what is
         // typed meanwhile is looked for next, and the late answer is dropped.
@@ -2775,14 +2773,20 @@ mod tests {
         // Escape: back to the bottom, and to the program.
         cx.simulate_keystrokes("escape");
         draw(cx);
-        assert_eq!(requests.take()[0], scroll(-95));
+        assert_eq!(requests.take(), [scroll(-95)]);
         assert!(view.read_with(cx, |view, _| view.search.is_none()));
-        assert_eq!(
-            view.read_with(cx, |view, _| view.grid_size().unwrap()),
-            full
-        );
         cx.simulate_input("x");
         assert_eq!(requests.take(), [input("x")]);
+
+        // So does its cross.
+        cx.simulate_keystrokes("cmd-f");
+        draw(cx);
+        let cross = cx.debug_bounds("close-search").unwrap().center();
+        cx.simulate_click(cross, Modifiers::none());
+        assert!(view.read_with(cx, |view, _| view.search.is_none()));
+        requests.take();
+        cx.simulate_input("y");
+        assert_eq!(requests.take(), [input("y")]);
     }
 
     #[gpui::test]
