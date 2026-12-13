@@ -12,6 +12,7 @@ use gpui::{
     Window, actions, canvas, div, prelude::*, px, relative,
 };
 
+use super::command_palette::Palette;
 use super::drafts::{Draft, is_draft};
 use super::drag::Drag;
 use super::image_tags::ImageTags;
@@ -46,6 +47,7 @@ actions!(
     [
         QuitAndStopAll,
         ToggleSettings,
+        TogglePalette,
         ToggleSidebar,
         ZoomIn,
         ZoomOut,
@@ -185,6 +187,9 @@ pub struct Workspace {
     pub(super) menu: Option<(MenuTarget, gpui::Point<Pixels>)>,
     /// The settings panel, while it is open.
     pub(super) settings_panel: Option<SettingsPanel>,
+    pub(super) palette: Option<Palette>,
+    /// The names of the commands run from the palette, the latest first.
+    pub(super) recent_commands: Vec<&'static str>,
     /// Whether `cmd-s` (or a drag of its edge) put the sidebar away. Not
     /// saved: a relaunch shows it.
     pub(super) sidebar_hidden: bool,
@@ -219,7 +224,7 @@ pub struct Workspace {
     pub(super) notifier: Box<dyn Fn(Notification)>,
     /// Holds the keyboard when no terminal does, so that shortcuts still
     /// reach the workspace.
-    focus_handle: FocusHandle,
+    pub(super) focus_handle: FocusHandle,
     /// Whether this connection already asked for a first session, so that an
     /// empty daemon gets exactly one.
     asked_for_first_session: bool,
@@ -267,6 +272,8 @@ impl Workspace {
             project_icons: HashMap::new(),
             menu: None,
             settings_panel: None,
+            palette: None,
+            recent_commands: Vec::new(),
             sidebar_hidden: false,
             drag: None,
             hovered_tab: None,
@@ -1732,6 +1739,7 @@ impl Render for Workspace {
         let surfaces = self.surfaces();
         let sidebar = self.is_sidebar_shown().then(|| self.render_sidebar(cx));
         let settings_panel = self.render_settings_panel(window, cx);
+        let palette = self.render_palette(window, cx);
         let workspace = cx.entity();
         // Under the transparent title bar the system moves the window on a
         // drag; a terminal there would start selecting text as well. The
@@ -1798,6 +1806,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|workspace, _: &ToggleSettings, window, cx| {
                 workspace.toggle_settings(window, cx);
+            }))
+            .on_action(cx.listener(|workspace, _: &TogglePalette, window, cx| {
+                workspace.toggle_palette(window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &ToggleSidebar, window, cx| {
                 workspace.toggle_sidebar(window, cx);
@@ -1886,6 +1897,7 @@ impl Render for Workspace {
             .child(main_area)
             .children(self.render_sidebar_edge(window, cx))
             .children(settings_panel)
+            .children(palette)
             .children(self.render_drag_cover())
     }
 }

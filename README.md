@@ -56,7 +56,8 @@ understand each other.
 | `cmd-+` / `cmd--` / `cmd-0` | Bigger / smaller text (terminal and sidebar) / back to the settings' sizes. Not saved |
 | `cmd-s` | Hide the sidebar, or show it again. A relaunch always shows it |
 | `cmd-,` | Settings panel |
-| `cmd-k` | Clear the screen and the scrollback |
+| `cmd-k` | Command palette: every command that can run from where the keyboard is, by its name, with its shortcut. Type a few letters of it (`nst` for New Shell Tab), the arrows move, `enter` runs it, `escape` closes. The ones run last come first |
+| `cmd-shift-k` | Clear the screen and the scrollback |
 | `cmd-f` | Search the terminal and its scrollback (see [Search](#search)) |
 | `cmd-h` / `cmd-alt-h` | Hide Ruche / the other apps |
 | `cmd-q` | Quit the app; sessions keep running |

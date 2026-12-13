@@ -1579,7 +1579,7 @@ mod tests {
             cx.bind_keys([
                 gpui::KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-v", Paste, Some(KEY_CONTEXT)),
-                gpui::KeyBinding::new("cmd-k", Clear, Some(KEY_CONTEXT)),
+                gpui::KeyBinding::new("cmd-shift-k", Clear, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-a", SelectAll, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-f", Find, None),
             ]);
@@ -1649,7 +1649,7 @@ mod tests {
         assert_eq!(requests.take(), [input("\x1bOA")]);
 
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("two\nlines".to_string()));
-        cx.simulate_keystrokes("cmd-v cmd-k");
+        cx.simulate_keystrokes("cmd-v cmd-shift-k");
         assert_eq!(
             requests.take(),
             [

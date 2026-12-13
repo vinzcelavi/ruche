@@ -4,6 +4,8 @@ mod about;
 mod animation;
 mod assets;
 mod bundle_notifications;
+mod command_palette;
+mod commands;
 mod dock_tile;
 mod draft_editor;
 mod drafts;
@@ -114,6 +116,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-,", workspace::ToggleSettings, None),
+        KeyBinding::new("cmd-k", workspace::TogglePalette, None),
         KeyBinding::new("cmd-s", workspace::ToggleSidebar, None),
         KeyBinding::new("cmd-=", workspace::ZoomIn, None),
         KeyBinding::new("cmd-+", workspace::ZoomIn, None),
@@ -148,7 +151,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-9", workspace::ActivateTab9, None),
         KeyBinding::new("cmd-c", terminal_view::Copy, terminal),
         KeyBinding::new("cmd-v", terminal_view::Paste, terminal),
-        KeyBinding::new("cmd-k", terminal_view::Clear, terminal),
+        KeyBinding::new("cmd-shift-k", terminal_view::Clear, terminal),
         // From the search bar too, which is not the terminal itself.
         KeyBinding::new("cmd-f", terminal_view::Find, None),
         KeyBinding::new("cmd-a", terminal_view::SelectAll, terminal),
@@ -182,41 +185,42 @@ pub fn run() {
                 Menu {
                     name: "Ruche".into(),
                     items: vec![
-                        MenuItem::action("About Ruche", About),
+                        commands::item(About),
                         MenuItem::separator(),
-                        MenuItem::action("Settings…", workspace::ToggleSettings),
+                        commands::item(workspace::ToggleSettings),
                         MenuItem::separator(),
-                        MenuItem::action("Hide Ruche", Hide),
-                        MenuItem::action("Hide Others", HideOthers),
-                        MenuItem::action("Show All", ShowAll),
+                        commands::item(Hide),
+                        commands::item(HideOthers),
+                        commands::item(ShowAll),
                         MenuItem::separator(),
                         // The plain quit last, where macOS puts it.
-                        MenuItem::action("Quit and Stop All Sessions", workspace::QuitAndStopAll),
-                        MenuItem::action("Quit Ruche", Quit),
+                        commands::item(workspace::QuitAndStopAll),
+                        commands::item(Quit),
                     ],
                 },
                 Menu {
                     name: "File".into(),
                     items: vec![
-                        MenuItem::action("New Claude Tab", workspace::NewClaudeTab),
-                        MenuItem::action("New Claude Tab, Other Account", workspace::NewAccountTab),
-                        MenuItem::action("New Shell Tab", workspace::NewShellTab),
-                        MenuItem::action("New Draft", workspace::NewDraft),
+                        commands::item(workspace::NewClaudeTab),
+                        commands::item(workspace::NewAccountTab),
+                        commands::item(workspace::NewShellTab),
+                        commands::item(workspace::NewDraft),
                         MenuItem::separator(),
-                        MenuItem::action("Save Draft As…", draft_editor::SaveAs),
-                        MenuItem::action("Close Tab", workspace::CloseTab),
+                        commands::item(draft_editor::SaveAs),
+                        commands::item(workspace::CloseTab),
                         MenuItem::separator(),
-                        MenuItem::action("Split Right", workspace::SplitRight),
-                        MenuItem::action("Split Down", workspace::SplitDown),
-                        MenuItem::action("Next Tab", workspace::NextTab),
-                        MenuItem::action("Previous Tab", workspace::PreviousTab),
+                        commands::item(workspace::SplitRight),
+                        commands::item(workspace::SplitDown),
+                        commands::item(workspace::NextTab),
+                        commands::item(workspace::PreviousTab),
                     ],
                 },
                 Menu {
                     name: "View".into(),
                     items: vec![
-                        MenuItem::action("Toggle Sidebar", workspace::ToggleSidebar),
-                        MenuItem::action("Find in Terminal", terminal_view::Find),
+                        commands::item(workspace::TogglePalette),
+                        commands::item(workspace::ToggleSidebar),
+                        commands::item(terminal_view::Find),
                     ],
                 },
             ]);

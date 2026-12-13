@@ -1203,3 +1203,59 @@ idle 91 % → 93 % → 94 %, samples drawing the window over 5 s 189 → 134 →
 - Rebuild (`scripts/bundle.sh`), then "Quit and Stop All Sessions" once: the
   search is the daemon's. Until then the bar says so.
 - Look at the bar: in a narrow pane, with the sidebar hidden, in a light theme.
+
+## Session 2026-12-13 05:20
+
+- Branch: `main`, as asked (no AFK branch). Not pushed.
+- Start: 2026-12-13 05:20
+- Scope: M12, the command palette on `cmd-k`; clearing the terminal moves to
+  `cmd-shift-k`.
+
+### Items
+
+- **Command palette — done, not checked visually.** `src/app/command_palette.rs`,
+  `src/app/commands.rs`, `src/app/mod.rs`, `src/app/workspace.rs`,
+  `src/app/terminal_view.rs` (the shortcut its test presses), README.
+  - `commands.rs` is the one table of names: the menus take theirs from it too. A
+    test fails when an action is added without a name there.
+  - The list is what `Window::available_actions` says when the palette opens, so a
+    draft's commands show in a draft only, the terminal's in a terminal only. The
+    palette leaves itself out.
+  - A command runs once the keyboard is back where it was: "Clear Terminal" clears
+    the terminal one was in. Going elsewhere, to another tab for instance, closes
+    the palette; the window losing the keyboard does not.
+  - The fuzzy match is ours, some 40 lines: the letters in order, those at the
+    starts of words first, then those in a row. Zed's is GPL, and a crate would be
+    a lot for 40 names.
+  - Tests: `commands_run_from_where_the_keyboard_was`,
+    `the_palette_gives_the_keyboard_back_to_what_had_it`,
+    `what_is_typed_matches_the_starts_of_words_and_runs_of_letters_first`,
+    `shortcuts_read_as_in_the_menus`, `every_action_has_a_name_of_its_own`.
+    Checked to fail with the code broken on purpose.
+
+### End
+
+- End: 2026-12-13 05:25. 1 item done, none blocked, one commit on `main`, not
+  pushed. `cargo build`, `cargo clippy --all-targets -- -D warnings` and `cargo
+  test` green.
+- Not checked visually: the screen was locked.
+
+### À valider
+
+- The commands run last come first while the field is empty, and break ties once
+  something is typed; forgotten when Ruche quits (the TODO's default).
+- The rest is in the order of the menus, not by name.
+- Every command that can run is listed, even one with nothing to do at the moment:
+  "Go to Tab 7" with three tabs, "Go to Left Pane" without a split.
+- Names made up for what the menus did not have: "Clear Terminal", "Go to Tab 1",
+  "Go to Left Pane", "Go to Pane Above", "Reset Zoom", "Select All" (the prompt, in
+  a Claude tab).
+- Shortcuts show as macOS's menus write them (⇧⌘K). A command with several shows
+  one: `ctrl-tab` for Next Tab, `cmd-+` for Zoom In.
+
+### Next steps
+
+- Rebuild (`scripts/bundle.sh`) and open Ruche again: the palette is the app's, it
+  needs no new daemon.
+- Look at the palette: the hint in the empty field, the colors of the letters that
+  match, a light theme, a small window.
