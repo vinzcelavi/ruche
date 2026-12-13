@@ -129,17 +129,6 @@ the terminal, on `cmd-k` until then, moves to `cmd-shift-k`.
 - [ ] `cmd-k` opens, from anywhere, a terminal or a draft included, a palette in Zed's look: a field over a list, centered near the top of the window, about 500 px wide. It lists every action the user can run from where the focus is (`Window::available_actions`), named as in the menus ("New Claude Tab", not `workspace::NewClaudeTab`: one table of labels shared with `cx.set_menus`, rather than names made up from the identifiers), each with its shortcut. Typing filters with a fuzzy match, best first; arrows move, `enter` runs the action on the element that had the focus before the palette opened, `escape` closes. *Default*: the actions run most recently come first while the field is empty, kept in memory only. Add it to the View menu and to the README
   - `terminal_view::Clear` goes from `cmd-k` to `cmd-shift-k` in `bind_keys` (`src/app/mod.rs`), in the terminal's test that presses `cmd-k`, and in the README's shortcuts; the palette lists it with its new shortcut. In a draft, `cmd-shift-k` still deletes the line
 
-## M13 — Daemon at login
-
-Asked by the user on 2026-12-07 (was under "Later"): after the Mac restarts,
-the daemon and the tabs' processes come back on their own, without waiting
-for Ruche to be opened. Never write to the user's real `~/Library/LaunchAgents`
-nor run `launchctl` for real in tests or in AFK: take the folder from an
-environment variable, as `RUCHE_STATE_DIR` does, and test against a folder
-under `target/tmp`.
-
-- [ ] A `daemon.start_at_login` setting, off by default, with a switch in the settings panel. On: the app writes `~/Library/LaunchAgents/dev.ruche.Ruche.daemon.plist` (`ProgramArguments`: the bundle's binary and `daemon`, `RunAtLoad` true) and loads it with `launchctl bootstrap gui/<uid>`; off: `launchctl bootout`, and the file is removed. The app keeps starting a daemon itself when none answers, as today (`client::spawn_daemon`). `KeepAlive` must not bring back a daemon stopped on purpose by "Quit and Stop All Sessions": *default*, no `KeepAlive` at all. A daemon started by launchd gets launchd's bare environment (no `LANG`, a short `PATH`), unlike one started from the app: the tabs must come out the same either way (compare `env` in a tab of each). The plist points at the bundle where it was built: say in the README that moving or rebuilding `Ruche.app` elsewhere needs the switch turned off and on again. *Default*: `SMAppService` (macOS 13, needs the plist inside the bundle) is left aside for this simpler file
-
 ## M14 — Worktrees
 
 Asked by the user on 2026-12-08, in these words: "gérer les worktrees
