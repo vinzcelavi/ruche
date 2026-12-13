@@ -1132,3 +1132,74 @@ idle 91 % → 93 % → 94 %, samples drawing the window over 5 s 189 → 134 →
 - Try a recent prompt, one far above, one sent several times ("oui"), and a key
   pressed on the way. If Claude Code redraws slower than 500 ms after a `page
   up`, raise `PAGE_TIMEOUT` in `src/app/prompt_jump.rs`.
+
+## Session 2026-12-13 03:21
+
+- Branch: `main`, as asked (no AFK branch). Not pushed.
+- Start: 2026-12-13 03:21
+- Scope: the first point of M11, the search with `cmd-f`. Neither the links nor
+  the ligatures; M12 has its own session.
+
+### Items
+
+- **Search with `cmd-f` — done, not checked visually.** `src/app/search_bar.rs`,
+  `src/app/terminal_view.rs`, `src/app/workspace.rs`, `src/app/link.rs`,
+  `src/app/mod.rs`, `src/app/assets.rs` (two Phosphor carets),
+  `src/daemon/{session,server}.rs`, `src/protocol.rs`, `src/theme.rs`, README.
+  - The daemon only finds the text (`Session::search`, `alacritty_terminal`'s
+    `RegexIter` on the escaped query, from the bottom up) and answers with every
+    match, 10,000 at most. The app keeps which one is current, draws them and
+    scrolls with the `Scroll` there already was. Rows are counted from the top of
+    the history, so a match keeps its place as output comes in.
+  - Nothing was added to the frames: an app and a daemon of different builds
+    would no longer understand each other's screens.
+  - From M16: the request on a connection of its own, which an older daemon
+    refuses without harm, and its version constant. Its prompt matching is of no
+    use here, as it compares whole prompts.
+  - One search at a time; what is typed meanwhile is looked for next. Output
+    starts a new one after 200 ms. A full history (10,000 rows of 152 columns)
+    takes 14 ms in release, 150 ms in debug.
+  - The bar takes its room from the terminal, which is resized, as in Zed: laid
+    over it, it would hide matches that cannot be scrolled out from under it.
+  - Tests: `a_search_finds_what_scrolled_out_of_the_screen` (daemon),
+    `cmd_f_finds_what_scrolled_away_in_the_focused_pane` (app and daemon),
+    `cmd_f_searches_as_one_types_and_scrolls_to_the_matches`, and
+    `search_bar`'s. Checked to fail with the code broken on purpose: query not
+    escaped, searches piling up, a refresh that scrolls, the pane not followed.
+
+### End
+
+- End: 2026-12-13 03:31. 1 item done, none blocked, one commit on `main`, not
+  pushed. `cargo build`, `cargo clippy --all-targets -- -D warnings` and `cargo
+  test` green.
+- Not checked visually: the screen was locked.
+- Left behind: `target/tmp/search-release` (1.4 GB, git-ignored), the build the
+  measure was made with. Deleting it is refused to Claude:
+  `! rm -rf target/tmp/search-release`.
+
+### À valider
+
+- **Claude tabs.** In fullscreen mode, which the user runs, the search covers the
+  screen only, as the TODO says of programs on the alternate screen; the bar then
+  says "2 of 5 on screen". The README points to Claude Code's own search
+  (`ctrl-o`, then `/`). Two leads, not built: have the previous match page Claude
+  Code up until one shows, as M16 does for prompts; or have `cmd-f` open Claude
+  Code's own search in such a tab.
+- The search starts at the match nearest to the bottom of the screen, and `enter`
+  goes down, as settled: from the latest match, the first `enter` goes around to
+  the oldest one. `shift-enter` goes up. Left out: `enter` upwards, as in iTerm.
+- Opening and closing the bar resizes the terminal by two rows: full-screen
+  programs redraw.
+- The defaults of the TODO as they were: plain text, whatever the case, followed
+  as output comes.
+- The current match has the theme's color twice as strong and an outline of it.
+  Themes without `search.match_background` (all but the Catppuccin Blur ones) get
+  their warning color at 30 %.
+- A word that Claude Code itself cut over two rows is not found; one the terminal
+  wrapped is.
+
+### Next steps
+
+- Rebuild (`scripts/bundle.sh`), then "Quit and Stop All Sessions" once: the
+  search is the daemon's. Until then the bar says so.
+- Look at the bar: in a narrow pane, with the sidebar hidden, in a light theme.

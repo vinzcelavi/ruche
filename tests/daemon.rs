@@ -1416,6 +1416,61 @@ cat
     daemon.shutdown();
 }
 
+#[test]
+fn a_search_finds_what_scrolled_out_of_the_screen() {
+    let (daemon, config) = start("search", "cat");
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Shell);
+    let mut viewer = Viewer::attach(&config, id);
+    viewer.type_text("PS1=; clear; for i in $(seq 200); do echo \"line $i (a+b)\"; done\n");
+    viewer.wait_for_text("line 200 (a+b)");
+    // 80 columns: a word across two rows, then another past a wide character.
+    viewer.type_text("printf '%79sWrapped\\n漢Wide\\n' ''\n");
+    viewer.wait_for_text("\n漢 Wide\n");
+    let mut search = |query: &str| {
+        connection
+            .send(&ClientMessage::Search {
+                id,
+                query: query.to_string(),
+            })
+            .unwrap();
+        recv_until(&mut connection, |message| match message {
+            ServerMessage::Matches { matches, .. } => Some(matches),
+            _ => None,
+        })
+    };
+
+    let found = search("LINE 42 (A+B)");
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (start, end) = (found[0].start, found[0].end);
+    assert_eq!((start.column, end.column, end.row), (0, 12, start.row));
+    // Where it says: scrolled so that this row is the first one.
+    let top = viewer.screen.history_size - viewer.screen.display_offset;
+    viewer.send(ClientMessage::Scroll {
+        id,
+        delta: (top - start.row) as i32,
+    });
+    viewer.wait_for(|viewer| viewer.screen.text().starts_with("line 42 (a+b)\n"));
+
+    // From the top, the rows as they follow.
+    let found = search("(a+b)");
+    let rows: Vec<u32> = found.iter().map(|found| found.start.row).collect();
+    let first = start.row - 41;
+    // One more for the command, which may be cleared before it is echoed.
+    assert!(rows.ends_with(&(first..first + 200).collect::<Vec<u32>>()));
+    // Nothing is a regular expression.
+    assert_eq!(search("line 4."), []);
+    assert_eq!(search("\\d<>_-/~%"), []);
+    assert_eq!(search(""), []);
+
+    let wrapped = search("wrapped").pop().unwrap();
+    assert_eq!((wrapped.start.column, wrapped.end.column), (79, 5));
+    assert_eq!(wrapped.end.row, wrapped.start.row + 1);
+    let wide = search("漢wide").pop().unwrap();
+    assert_eq!((wide.start.column, wide.end.column), (0, 5));
+    daemon.shutdown();
+}
+
 /// Runs the real `ruche hook <event>` as Claude would inside session `id`.
 fn fire_hook(config: &DaemonConfig, id: SessionId, event: &str, payload: &str) {
     fire_hook_from(config, id, event, payload, &config.state_dir);

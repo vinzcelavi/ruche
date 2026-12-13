@@ -57,6 +57,7 @@ understand each other.
 | `cmd-s` | Hide the sidebar, or show it again. A relaunch always shows it |
 | `cmd-,` | Settings panel |
 | `cmd-k` | Clear the screen and the scrollback |
+| `cmd-f` | Search the terminal and its scrollback (see [Search](#search)) |
 | `cmd-h` / `cmd-alt-h` | Hide Ruche / the other apps |
 | `cmd-q` | Quit the app; sessions keep running |
 
@@ -268,6 +269,21 @@ when it waits, and its prompts are not shown over the word `history`. Your
 The hooks also tell where Claude Code keeps its configuration (`~/.claude`, or
 `CLAUDE_CONFIG_DIR`). The prompts shown over the word `history` are read there,
 from `history.jsonl`.
+
+## Search
+
+`cmd-f` opens a bar at the top of the focused terminal. It looks for what you type
+as plain text, whatever its case, in the scrollback and on the screen, and goes
+on as new output comes. `enter` goes to the next match, downwards, and
+`shift-enter` to the previous one, as the two buttons do; `escape` closes the bar
+and goes back to the latest output. Only the last 10,000 matches count.
+
+A program that draws on the whole screen (vim, less, Claude Code in its fullscreen
+mode) has no scrollback: there, the search covers what is on screen. To search a
+whole conversation in that mode, use Claude Code's own search: `ctrl-o`, then `/`.
+
+The daemon searches: after an update, that takes a "Quit and Stop All Sessions".
+Until then, the bar says so.
 
 ## Back to a prompt
 

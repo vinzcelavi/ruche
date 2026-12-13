@@ -10,27 +10,30 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, Bounds, ContentMask, Context, Corner, Corners, ElementInputHandler, EntityInputHandler,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, FontStyle, FontWeight, KeyDownEvent,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
-    SharedString, StrikethroughStyle, TextRun, UTF16Selection, UnderlineStyle, Window, actions,
-    anchored, canvas, deferred, div, fill, font, outline, point, prelude::*, px, size,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
+    ScrollWheelEvent, SharedString, StrikethroughStyle, TextRun, UTF16Selection, UnderlineStyle,
+    Window, actions, anchored, canvas, deferred, div, fill, font, outline, point, prelude::*, px,
+    size,
 };
 
 use super::image_tags::{ImageTags, tags_in};
+use super::name_editor::{NameEditor, NameEditorEvent};
 use super::prompt_history::{PromptPopup, Told, word_at};
 use super::prompt_jump::{
     BOTTOM_DELAY, PAGE_TIMEOUT, PAGE_UP, PromptJump, SETTLE_DELAY, Step, TO_BOTTOM,
 };
+use super::search_bar::{Highlight, SearchBar};
 use crate::keys::{encode_keystroke, encode_paste};
 use crate::mouse::{Button, MouseAction, MouseModifiers, encode_mouse, reports_mouse};
 use crate::prompt_box;
-use crate::protocol::{ClientMessage, Cursor, CursorShape, Frame, Line, SessionId};
+use crate::protocol::{ClientMessage, Cursor, CursorShape, Frame, Line, Match, SessionId};
 use crate::screen::Screen;
 use crate::selection::{CellPoint, Granularity, Selection, exposed_corners};
 use crate::settings::Settings;
 use crate::spans::{TextSpan, TextStyle, layout_line};
 use crate::theme::{TerminalColors, Theme};
 
-actions!(terminal, [Copy, Paste, Clear, SelectAll]);
+actions!(terminal, [Copy, Paste, Clear, SelectAll, Find]);
 
 /// The key context terminal shortcuts are bound in.
 pub const KEY_CONTEXT: &str = "Terminal";
@@ -48,7 +51,14 @@ pub enum TerminalEvent {
         prompt: String,
         later: usize,
     },
+    /// Look for this in the history and on the screen.
+    SearchWanted(String),
+    /// The search bar took the keyboard.
+    SearchFocused,
 }
+
+/// How long the search waits to follow what changes on screen.
+const SEARCH_INTERVAL: Duration = Duration::from_millis(200);
 
 /// How long the thumbnail of a pasted image stays, unless the prompt is sent
 /// first.
@@ -185,6 +195,7 @@ pub struct TerminalView {
     pub(super) prompt_popup: PromptPopup,
     /// The way back to a prompt, while Claude Code scrolls to it.
     prompt_jump: Option<PromptJump>,
+    search: Option<SearchBar>,
     /// Reads the file a Finder copy put on the pasteboard; tests replace it,
     /// so as not to depend on the real pasteboard.
     copied_file: fn() -> Option<PathBuf>,
@@ -228,6 +239,7 @@ impl TerminalView {
             hovered_image: None,
             prompt_popup: PromptPopup::default(),
             prompt_jump: None,
+            search: None,
             copied_file: if cfg!(test) {
                 || None
             } else {
@@ -325,6 +337,7 @@ impl TerminalView {
         {
             self.look_for_prompt_in(SETTLE_DELAY, cx);
         }
+        self.search_again_soon(cx);
         // The status line went elsewhere.
         if let Some(word) = self.prompt_popup.watched_word()
             && self.history_word(word) != Some(word)
@@ -664,10 +677,7 @@ impl TerminalView {
                 self.input(arrow.repeat(count).into_bytes(), cx);
             }
         } else {
-            cx.emit(TerminalEvent::Request(ClientMessage::Scroll {
-                id: self.session,
-                delta: lines,
-            }));
+            self.scroll_by(lines, cx);
         }
     }
 
@@ -887,6 +897,130 @@ impl TerminalView {
     }
 }
 
+/// The search bar.
+impl TerminalView {
+    /// Opens the bar, or goes back to it, its text selected.
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.search.take().map(|bar| bar.query).unwrap_or_default();
+        let (text, selection) = (self.theme.text, self.theme.terminal.selection);
+        let editor = cx.new(|cx| NameEditor::new(query, text, selection, cx));
+        let focus_handle = editor.focus_handle(cx);
+        let subscriptions = vec![
+            cx.observe(&editor, |view, _, cx| view.search_for_typed(cx)),
+            cx.subscribe_in(&editor, window, |view, _, event, window, cx| match event {
+                NameEditorEvent::Commit(_) => view.go_to_match(!window.modifiers().shift, cx),
+                NameEditorEvent::Cancel => view.close_search(window, cx),
+            }),
+            cx.on_focus(&focus_handle, window, |_, _, cx| {
+                cx.emit(TerminalEvent::SearchFocused);
+            }),
+        ];
+        self.search = Some(SearchBar::new(editor, &self.screen, subscriptions));
+        window.focus(&focus_handle);
+        self.search_for_typed(cx);
+        cx.notify();
+    }
+
+    /// Closes the bar and goes back to the latest output.
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search = None;
+        self.scroll_by(-(self.screen.display_offset as i32), cx);
+        window.focus(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn search_for_typed(&mut self, cx: &mut Context<Self>) {
+        let Some(bar) = &mut self.search else {
+            return;
+        };
+        let typed = bar.editor.read(cx).text();
+        if bar.query != typed {
+            bar.query = typed.to_string();
+            self.ask_for_matches(cx);
+        }
+    }
+
+    fn ask_for_matches(&mut self, cx: &mut Context<Self>) {
+        let Some(bar) = &mut self.search else {
+            return;
+        };
+        if bar.query.is_empty() {
+            bar.clear();
+            cx.notify();
+        } else if bar.asking {
+            bar.ask_again = true;
+        } else {
+            bar.asking = true;
+            cx.emit(TerminalEvent::SearchWanted(bar.query.clone()));
+        }
+    }
+
+    /// What changes on screen may be a match, or no longer be one.
+    fn search_again_soon(&mut self, cx: &mut Context<Self>) {
+        if let Some(bar) = &mut self.search
+            && bar.refresh.is_none()
+            && !bar.query.is_empty()
+        {
+            bar.refresh = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(SEARCH_INTERVAL).await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Some(bar) = &mut view.search {
+                        bar.refresh = None;
+                        view.ask_for_matches(cx);
+                    }
+                });
+            }));
+        }
+    }
+
+    /// What the daemon answered to `SearchWanted`.
+    pub(super) fn set_matches(
+        &mut self,
+        query: String,
+        matches: Result<Vec<Match>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bar) = &mut self.search else {
+            return;
+        };
+        bar.asking = false;
+        // The query may have changed in the meantime.
+        let is_new = bar.query == query && bar.answer(query, matches);
+        if std::mem::take(&mut bar.ask_again) {
+            self.ask_for_matches(cx);
+        }
+        if is_new {
+            self.show_match(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn go_to_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(bar) = &mut self.search {
+            bar.go(forward);
+            self.show_match(cx);
+            cx.notify();
+        }
+    }
+
+    fn show_match(&mut self, cx: &mut Context<Self>) {
+        let bar = self.search.as_ref();
+        if let Some(delta) = bar.and_then(|bar| bar.scroll_to_current(&self.screen)) {
+            self.scroll_by(delta, cx);
+        }
+    }
+
+    /// Scrolls the history, towards its top when positive.
+    fn scroll_by(&self, delta: i32, cx: &mut Context<Self>) {
+        if delta != 0 {
+            cx.emit(TerminalEvent::Request(ClientMessage::Scroll {
+                id: self.session,
+                delta,
+            }));
+        }
+    }
+}
+
 fn button(button: MouseButton) -> Option<Button> {
     match button {
         MouseButton::Left => Some(Button::Left),
@@ -1001,6 +1135,11 @@ impl Render for TerminalView {
             cursor: self.screen.cursor,
             marked_text: self.marked_text.clone(),
             selection: self.selection,
+            highlights: self
+                .search
+                .as_ref()
+                .map(|bar| bar.highlights(&self.screen))
+                .unwrap_or_default(),
             cols: self.screen.cols as usize,
             colors: self.theme.terminal.clone(),
             font: self.font.clone(),
@@ -1082,7 +1221,8 @@ impl Render for TerminalView {
                     cx.notify();
                 }
             }))
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .p(px(PADDING))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -1123,9 +1263,18 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             );
+        let alt_screen = self.screen.mode.alt_screen;
+        let search = self
+            .search
+            .as_ref()
+            .map(|bar| bar.render(alt_screen, &self.theme, cx));
         div()
             .relative()
             .size_full()
+            .flex()
+            .flex_col()
+            .on_action(cx.listener(Self::find))
+            .children(search)
             .child(grid_area)
             .children(preview)
             .children(hovered)
@@ -1136,12 +1285,16 @@ impl Render for TerminalView {
 /// Radius of the selection's outer corners.
 const SELECTION_RADIUS: Pixels = px(4.0);
 
+const SEARCH_RADIUS: Pixels = px(2.0);
+
 /// Everything one paint needs, detached from the view.
 struct Grid {
     lines: Vec<Line>,
     cursor: Option<Cursor>,
     marked_text: Option<String>,
     selection: Option<Selection>,
+    /// The text searched for.
+    highlights: Vec<Highlight>,
     cols: usize,
     colors: TerminalColors,
     font: Font,
@@ -1176,6 +1329,13 @@ impl Grid {
                         Bounds::new(cell_origin(row, span.start), size(width, metrics.height)),
                         span.color,
                     ));
+                }
+                for highlight in self.highlights.iter().filter(|found| found.row == row) {
+                    let columns = &highlight.columns;
+                    let width = metrics.width * columns.len() as f32;
+                    let bounds =
+                        Bounds::new(cell_origin(row, columns.start), size(width, metrics.height));
+                    window.paint_quad(self.search_quad(bounds, highlight.current));
                 }
                 if let Some(index) = highlights.iter().position(|(other, _)| *other == row) {
                     // Neighbors only count when they are the adjacent rows.
@@ -1235,6 +1395,23 @@ impl Grid {
                 (None, _) => {}
             }
         });
+    }
+
+    /// What is painted behind a match: the current one stronger, and outlined.
+    fn search_quad(&self, bounds: Bounds<Pixels>, current: bool) -> PaintQuad {
+        let color = self.colors.search_match;
+        let quad = fill(bounds, color).corner_radii(SEARCH_RADIUS);
+        if !current {
+            return quad;
+        }
+        let stronger = gpui::Rgba {
+            a: (color.a * 2.0).min(0.5).max(color.a),
+            ..color
+        };
+        fill(bounds, stronger)
+            .corner_radii(SEARCH_RADIUS)
+            .border_widths(px(1.0))
+            .border_color(gpui::Rgba { a: 1.0, ..color })
     }
 
     /// Unadorned text of the given color.
@@ -1404,6 +1581,7 @@ mod tests {
                 gpui::KeyBinding::new("cmd-v", Paste, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-k", Clear, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-a", SelectAll, Some(KEY_CONTEXT)),
+                gpui::KeyBinding::new("cmd-f", Find, None),
             ]);
             cx.subscribe(&view, move |_, event: &TerminalEvent, _| match event {
                 TerminalEvent::Request(message) => sink.borrow_mut().push(message.clone()),
@@ -1416,6 +1594,13 @@ mod tests {
                         later: *later as u32,
                     });
                 }
+                TerminalEvent::SearchWanted(query) => {
+                    sink.borrow_mut().push(ClientMessage::Search {
+                        id: 7,
+                        query: query.clone(),
+                    });
+                }
+                TerminalEvent::SearchFocused => {}
             })
             .detach();
             window.focus(&view.focus_handle(cx));
@@ -2483,6 +2668,121 @@ mod tests {
         let last = cx.debug_bounds("prompt-39").unwrap();
         assert!(last.bottom() <= popup.bottom() && last.top() > popup.top());
         assert!(cx.debug_bounds("prompt-0").unwrap().bottom() < popup.top());
+    }
+
+    #[gpui::test]
+    fn cmd_f_searches_as_one_types_and_scrolls_to_the_matches(cx: &mut TestAppContext) {
+        use crate::protocol::HistoryPoint;
+        let (view, requests, cx) = focused_view(cx);
+        let frame = |display_offset| Frame {
+            cols: 20,
+            rows: 10,
+            lines: vec![(4, text_line("a row to find"))],
+            display_offset,
+            history_size: 100,
+            ..Frame::default()
+        };
+        view.update(cx, |view, cx| view.apply(frame(0), cx));
+        let full = view.read_with(cx, |view, _| view.grid_size().unwrap());
+        requests.take();
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear());
+        };
+        let search = |query: &str| ClientMessage::Search {
+            id: 7,
+            query: query.to_string(),
+        };
+        let scroll = |delta| ClientMessage::Scroll { id: 7, delta };
+        let at = |row| {
+            let point = |column| HistoryPoint { row, column };
+            Match {
+                start: point(2),
+                end: point(4),
+            }
+        };
+        let answer = |query: &str, rows: &[u32], cx: &mut gpui::VisualTestContext| {
+            let matches = rows.iter().map(|row| at(*row)).collect();
+            view.update(cx, |view, cx| {
+                view.set_matches(query.to_string(), Ok(matches), cx);
+            });
+        };
+        let status = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| view.search.as_ref().unwrap().status(false))
+        };
+
+        // The bar takes its room from the grid.
+        cx.simulate_keystrokes("cmd-f");
+        draw(cx);
+        let bar = cx.debug_bounds("search-bar").unwrap();
+        let first_cell = cell_center(&view, 0, 0, cx);
+        assert!(bar.bottom() < first_cell.y && bar.size.width > px(100.0));
+        let rows = view.read_with(cx, |view, _| view.grid_size().unwrap().1);
+        assert!(rows < full.1);
+        assert!(matches!(
+            requests.take()[..],
+            [ClientMessage::Resize { .. }]
+        ));
+
+        // Nothing typed reaches the program. One search at a time: what is
+        // typed meanwhile is looked for next, and the late answer is dropped.
+        cx.simulate_input("row");
+        assert_eq!(requests.take(), [search("r")]);
+        answer("r", &[1, 2, 3], cx);
+        assert_eq!(status(cx), "");
+        assert_eq!(requests.take(), [search("row")]);
+        answer("row", &[10, 50, 104], cx);
+        assert_eq!(status(cx), "3 of 3");
+        assert_eq!(requests.take(), []);
+
+        // Enter goes down, and around; shift-enter and the buttons too.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(status(cx), "1 of 3");
+        assert_eq!(requests.take(), [scroll(95)]);
+        view.update(cx, |view, cx| view.apply(frame(95), cx));
+        cx.simulate_modifiers_change(Modifiers::shift());
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_modifiers_change(Modifiers::none());
+        assert_eq!(status(cx), "3 of 3");
+        assert_eq!(requests.take(), [scroll(-94)]);
+        draw(cx);
+        for (button, expected) in [("previous-match", "2 of 3"), ("next-match", "3 of 3")] {
+            let button = cx.debug_bounds(button).unwrap().center();
+            cx.simulate_click(button, Modifiers::none());
+            assert_eq!(status(cx), expected);
+        }
+        requests.take();
+
+        // New output is searched too, not at each frame, and moves nothing.
+        for _ in 0..3 {
+            view.update(cx, |view, cx| view.apply(frame(95), cx));
+        }
+        cx.executor().advance_clock(SEARCH_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(requests.take(), [search("row")]);
+        answer("row", &[10, 50, 104, 120], cx);
+        assert_eq!(status(cx), "3 of 4");
+        assert_eq!(requests.take(), []);
+
+        // Again: the text is kept, selected.
+        cx.simulate_keystrokes("cmd-f");
+        assert_eq!(requests.take(), [search("row")]);
+        answer("row", &[], cx);
+        assert_eq!(status(cx), "No matches");
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(status(cx), "");
+        assert_eq!(requests.take(), []);
+
+        // Escape: back to the bottom, and to the program.
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!(requests.take()[0], scroll(-95));
+        assert!(view.read_with(cx, |view, _| view.search.is_none()));
+        assert_eq!(
+            view.read_with(cx, |view, _| view.grid_size().unwrap()),
+            full
+        );
+        cx.simulate_input("x");
+        assert_eq!(requests.take(), [input("x")]);
     }
 
     #[gpui::test]

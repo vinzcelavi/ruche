@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Direction, Line, Point};
+use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, Term, TermDamage};
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, Options, Pty, Shell};
 use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
@@ -23,7 +24,7 @@ use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 use super::screen;
 use crate::prompt_search::{self, Needle};
 pub use crate::protocol::SessionId;
-use crate::protocol::{ClaudeState, ServerMessage, SessionKind};
+use crate::protocol::{ClaudeState, HistoryPoint, Match, ServerMessage, SessionKind};
 
 /// Identifies a subscriber; the server uses its client ids.
 pub type SubscriberId = u64;
@@ -34,6 +35,9 @@ const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long the reader waits for the child's exit status after the PTY
 /// reached end of file.
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How many matches a search tells at most.
+pub const MAX_MATCHES: usize = 10_000;
 
 /// How many rows are left above a prompt that was scrolled to.
 const ROWS_ABOVE_PROMPT: usize = 2;
@@ -374,6 +378,36 @@ impl Session {
         true
     }
 
+    /// Where `query` is, in the history and on the screen: as plain text,
+    /// whatever its case. Only the last `MAX_MATCHES`, from the top.
+    pub fn search(&self, query: &str) -> Vec<Match> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        // Only a text far too long is refused: it is nowhere.
+        let Ok(mut regex) = RegexSearch::new(&literal(query)) else {
+            return Vec::new();
+        };
+        let state = self.state();
+        let term = &state.term;
+        let top = Point::new(term.topmost_line(), Column(0));
+        let bottom = Point::new(term.bottommost_line(), term.last_column());
+        let point = |point: &Point| HistoryPoint {
+            row: (point.line - top.line).0 as u32,
+            column: point.column.0 as u16,
+        };
+        let mut matches: Vec<Match> =
+            RegexIter::new(bottom, top, Direction::Left, term, &mut regex)
+                .take(MAX_MATCHES)
+                .map(|found| Match {
+                    start: point(found.start()),
+                    end: point(found.end()),
+                })
+                .collect();
+        matches.reverse();
+        matches
+    }
+
     /// Empties the screen and the scrollback, then sends a form feed so that
     /// the shell redraws its prompt at the top.
     pub fn clear(&self) -> io::Result<()> {
@@ -510,6 +544,19 @@ impl Shared {
         unsafe { libc::kill(-(self.pid as libc::pid_t), signal) };
         true
     }
+}
+
+/// The regular expression of a text as it is, whatever its case.
+fn literal(text: &str) -> String {
+    let mut regex = String::from("(?i)");
+    for c in text.chars() {
+        // `\<` and `\>` are not the characters.
+        if c.is_ascii_punctuation() && !matches!(c, '<' | '>') {
+            regex.push('\\');
+        }
+        regex.push(c);
+    }
+    regex
 }
 
 /// The working directory of a process, from the kernel's process table.

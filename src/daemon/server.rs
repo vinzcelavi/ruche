@@ -506,6 +506,10 @@ impl Inner {
                 let found = session(id)?.scroll_to_prompt(&prompt, later as usize);
                 let _ = sender.send(ServerMessage::ScrolledToPrompt { id, found });
             }
+            ClientMessage::Search { id, query } => {
+                let matches = session(id)?.search(&query);
+                let _ = sender.send(ServerMessage::Matches { id, matches });
+            }
             ClientMessage::Rename { id, name } => {
                 let session = session(id)?;
                 session.state().name = name

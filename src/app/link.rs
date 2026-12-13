@@ -8,7 +8,9 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
 use crate::client::{Connection, ConnectionWriter};
 use crate::daemon::DaemonConfig;
-use crate::protocol::{ClientMessage, PROMPTS_VERSION, ServerMessage, SessionId};
+use crate::protocol::{
+    ClientMessage, Match, PROMPTS_VERSION, SEARCH_VERSION, ServerMessage, SessionId,
+};
 use crate::screen::Screen;
 
 /// How long the daemon gets to come up before the app shows an error.
@@ -158,6 +160,23 @@ pub fn scroll_to_prompt(
     }
 }
 
+/// Looks for a text in a tab, its history included; the error is for the user
+/// to read. Blocks until the daemon answers.
+pub fn search(config: &DaemonConfig, id: SessionId, query: String) -> Result<Vec<Match>, String> {
+    if version(config) < SEARCH_VERSION {
+        return Err(NO_SEARCH.to_string());
+    }
+    let request = ClientMessage::Search { id, query };
+    let answer = ask(config, &request, |message| match message {
+        ServerMessage::Matches { matches, .. } => Some(matches),
+        _ => None,
+    });
+    match answer {
+        Ok(Some(answer)) => answer,
+        _ => Err("The daemon does not answer".to_string()),
+    }
+}
+
 /// What a tab shows at the moment, on screen or not. Blocks until the daemon
 /// answers.
 pub fn screen(config: &DaemonConfig, id: SessionId) -> Option<Screen> {
@@ -176,6 +195,8 @@ pub fn screen(config: &DaemonConfig, id: SessionId) -> Option<Screen> {
 
 const OLD_DAEMON: &str = "The prompt history needs a newer daemon: use “Quit and Stop All \
      Sessions” in the Ruche menu once, then open Ruche again.";
+
+const NO_SEARCH: &str = "Needs “Quit and Stop All Sessions” once, for a newer daemon";
 
 #[cfg(test)]
 mod tests {
@@ -198,7 +219,7 @@ mod tests {
         // Reads the request, does not understand it, leaves.
         let listener = UnixListener::bind(config.socket_path()).unwrap();
         let daemon = std::thread::spawn(move || {
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let _ = stream.read(&mut [0; 64]);
             }
@@ -207,6 +228,8 @@ mod tests {
         assert_eq!(version(&config), 0);
         let scroll = scroll_to_prompt(&config, 1, "fix it".to_string(), 0);
         assert_eq!(scroll, PromptScroll::OldDaemon);
+        let matches = search(&config, 1, "fix it".to_string());
+        assert_eq!(matches, Err(NO_SEARCH.to_string()));
         daemon.join().unwrap();
         // Nobody there at all.
         let error = prompt_history(&config, 1).unwrap_err();

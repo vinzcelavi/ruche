@@ -63,6 +63,8 @@ pub struct TerminalColors {
     pub cursor: Rgba,
     /// Background of selected text (`players[0].selection`).
     pub selection: Rgba,
+    /// Background of the text searched for (`search.match_background`).
+    pub search_match: Rgba,
 }
 
 impl TerminalColors {
@@ -320,6 +322,7 @@ impl Theme {
             dim_ansi[index] =
                 color(&format!("terminal.ansi.dim_{ansi_name}"))?.unwrap_or(faded(base, 0.7));
         }
+        let warning = color("warning")?.unwrap_or(ansi[3]);
         let player = &style["players"][0];
         // A kind of token whose color cannot be read is left plain, rather
         // than the whole theme refused.
@@ -362,7 +365,7 @@ impl Theme {
             text_muted,
             text_accent,
             icon_muted: color("icon.muted")?.unwrap_or(text_muted),
-            warning: color("warning")?.unwrap_or(ansi[3]),
+            warning,
             error: color("error")?.unwrap_or(ansi[1]),
             success: color("success")?.unwrap_or(ansi[2]),
             terminal: TerminalColors {
@@ -375,6 +378,7 @@ impl Theme {
                 cursor: optional(&player["cursor"], "players[0].cursor")?.unwrap_or(text),
                 selection: optional(&player["selection"], "players[0].selection")?
                     .unwrap_or(faded(text_accent, 0.3)),
+                search_match: color("search.match_background")?.unwrap_or(faded(warning, 0.3)),
             },
             syntax,
         })
@@ -473,6 +477,7 @@ mod tests {
         let colors = Theme::builtin(Theme::DEFAULT).unwrap().terminal;
         assert_eq!(colors.cursor, gpui::rgb(0xf5e0dc));
         assert_eq!(colors.selection, gpui::rgba(0x585b7080));
+        assert_eq!(colors.search_match, gpui::rgba(0x94e2d533));
         assert_eq!(colors.resolve(Color::Foreground), gpui::rgb(0xcdd6f4));
         assert_eq!(colors.resolve(Color::Background), gpui::rgb(0x1e1e2e));
         assert_eq!(colors.resolve(Color::Indexed(4)), gpui::rgb(0x89b4fa));

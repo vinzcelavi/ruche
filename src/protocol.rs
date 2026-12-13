@@ -15,7 +15,7 @@ pub type SessionId = u64;
 
 /// What this build's daemon can do, for `ServerMessage::Version`. Bumped when
 /// the app comes to need something an older daemon does not know.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The first version that opens tabs with an account.
 pub const ACCOUNTS_VERSION: u32 = 1;
@@ -25,6 +25,9 @@ pub const PROCESSES_VERSION: u32 = 2;
 
 /// The first version that finds a prompt in the scrollback (`ScrollToPrompt`).
 pub const PROMPTS_VERSION: u32 = 3;
+
+/// The first version that searches the scrollback (`Search`).
+pub const SEARCH_VERSION: u32 = 4;
 
 /// Upper bound on a frame's payload, to reject garbage lengths early.
 const MAX_FRAME_LEN: u32 = 64 * 1024 * 1024;
@@ -170,6 +173,12 @@ pub enum ClientMessage {
         prompt: String,
         later: u32,
     },
+    /// Looks for a text, whatever its case, in the history and on the screen.
+    /// Answered with `Matches`.
+    Search {
+        id: SessionId,
+        query: String,
+    },
 }
 
 /// What Claude is doing in a tab, as told by its hooks.
@@ -286,6 +295,27 @@ pub enum ServerMessage {
         id: SessionId,
         found: bool,
     },
+    /// Where the text of a `Search` is, from the top.
+    Matches {
+        id: SessionId,
+        matches: Vec<Match>,
+    },
+}
+
+/// A cell of the history or of the screen, rows counted from the top of the
+/// history: a row keeps its number as the output goes on, until the history is
+/// full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct HistoryPoint {
+    pub row: u32,
+    pub column: u16,
+}
+
+/// The first and the last cell of a text that was searched for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Match {
+    pub start: HistoryPoint,
+    pub end: HistoryPoint,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -566,6 +596,10 @@ mod tests {
                 prompt: "fix it".to_string(),
                 later: 2,
             },
+            ClientMessage::Search {
+                id: 1,
+                query: "é".to_string(),
+            },
         ];
         let server = vec![
             ServerMessage::Sessions(vec![SessionInfo {
@@ -617,6 +651,13 @@ mod tests {
             },
             ServerMessage::Processes(vec![(2, "cargo".to_string())]),
             ServerMessage::ScrolledToPrompt { id: 1, found: true },
+            ServerMessage::Matches {
+                id: 1,
+                matches: vec![Match {
+                    start: HistoryPoint { row: 3, column: 79 },
+                    end: HistoryPoint { row: 4, column: 2 },
+                }],
+            },
         ];
 
         let mut wire = Vec::new();

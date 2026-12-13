@@ -19,6 +19,7 @@ mod processes;
 mod project_icons;
 mod prompt_history;
 mod prompt_jump;
+mod search_bar;
 mod settings_panel;
 mod sidebar;
 mod sidebar_edge;
@@ -148,6 +149,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-c", terminal_view::Copy, terminal),
         KeyBinding::new("cmd-v", terminal_view::Paste, terminal),
         KeyBinding::new("cmd-k", terminal_view::Clear, terminal),
+        // From the search bar too, which is not the terminal itself.
+        KeyBinding::new("cmd-f", terminal_view::Find, None),
         KeyBinding::new("cmd-a", terminal_view::SelectAll, terminal),
     ]);
 }
@@ -211,7 +214,10 @@ pub fn run() {
                 },
                 Menu {
                     name: "View".into(),
-                    items: vec![MenuItem::action("Toggle Sidebar", workspace::ToggleSidebar)],
+                    items: vec![
+                        MenuItem::action("Toggle Sidebar", workspace::ToggleSidebar),
+                        MenuItem::action("Find in Terminal", terminal_view::Find),
+                    ],
                 },
             ]);
             // Closing the window quits the app; the sessions live in the daemon.

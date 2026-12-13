@@ -518,7 +518,8 @@ impl Workspace {
             // Asked for on connections of their own (see `link`).
             ServerMessage::PromptHistory { .. }
             | ServerMessage::Version(_)
-            | ServerMessage::ScrolledToPrompt { .. } => {}
+            | ServerMessage::ScrolledToPrompt { .. }
+            | ServerMessage::Matches { .. } => {}
             ServerMessage::EditWanted { id, path } => self.edit_in_draft(id, path, window, cx),
             // For `ruche edit`.
             ServerMessage::EditDone { .. } => {}
@@ -726,6 +727,10 @@ impl Workspace {
                 } => {
                     workspace.scroll_to_prompt(id, &terminal, *index, prompt.clone(), *later, cx);
                 }
+                TerminalEvent::SearchWanted(query) => {
+                    workspace.search(id, &terminal, query.clone(), cx);
+                }
+                TerminalEvent::SearchFocused => workspace.focus_followed(id, cx),
             },
         )
         .detach();
@@ -743,13 +748,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         cx.on_focus_in(handle, window, move |workspace, _, cx| {
-            if workspace.focused != Some(id) && workspace.is_on_screen(id) {
-                workspace.set_focused(id);
-                workspace.save_layout(cx);
-                cx.notify();
-            }
+            workspace.focus_followed(id, cx);
         })
         .detach();
+    }
+
+    /// Something in a pane took the keyboard.
+    fn focus_followed(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if self.focused != Some(id) && self.is_on_screen(id) {
+            self.set_focused(id);
+            self.save_layout(cx);
+            cx.notify();
+        }
     }
 
     /// Gives a view the last prompts of its Claude conversation, once the
@@ -796,6 +806,29 @@ impl Workspace {
                 PromptScroll::Done => terminal.prompt_popup.close(cx),
                 PromptScroll::NotFound => terminal.prompt_popup.tell(index, Told::NotFound, cx),
                 PromptScroll::OldDaemon => terminal.prompt_popup.copy(index, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Has the daemon look for a text in a tab, for its search bar.
+    fn search(
+        &self,
+        id: SessionId,
+        terminal: &Entity<TerminalView>,
+        query: String,
+        cx: &mut Context<Self>,
+    ) {
+        let config = self.daemon.clone();
+        let terminal = terminal.downgrade();
+        let matches = cx.background_executor().spawn({
+            let query = query.clone();
+            async move { link::search(&config, id, query) }
+        });
+        cx.spawn(async move |_, cx| {
+            let matches = matches.await;
+            let _ = terminal.update(cx, |terminal, cx| {
+                terminal.set_matches(query, matches, cx);
             });
         })
         .detach();
@@ -2196,6 +2229,54 @@ mod tests {
         wait_until(&workspace, cx, |workspace, cx| {
             let terminal = workspace.focused_terminal().unwrap().read(cx);
             !terminal.prompt_popup.is_open() && terminal.screen().text().contains("\n> fix it\n")
+        });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn cmd_f_finds_what_scrolled_away_in_the_focused_pane(cx: &mut TestAppContext) {
+        let (daemon, config) = start_daemon("search");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        cx.simulate_keystrokes("cmd-d");
+        wait_until(&workspace, cx, |workspace, _| workspace.panes.len() == 2);
+        cx.simulate_input("seq -f 'row %g.' 200");
+        cx.simulate_keystrokes("enter");
+        let text = |workspace: &Workspace, cx: &gpui::App| {
+            let terminal = workspace.focused_terminal().unwrap().read(cx);
+            terminal.screen().text()
+        };
+        wait_until(&workspace, cx, |workspace, cx| {
+            text(workspace, cx).contains("row 200.\n")
+        });
+        let searched = workspace.read_with(cx, |workspace, _| workspace.focused);
+
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("ROW 42.");
+        wait_until(&workspace, cx, |workspace, cx| {
+            text(workspace, cx).contains("row 42.\n")
+        });
+
+        // The search bar is part of its pane: a click on it goes there. GPUI
+        // tells of the focus in an active window only.
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("cmd-alt-left");
+        assert_ne!(
+            workspace.read_with(cx, |workspace, _| workspace.focused),
+            searched
+        );
+        let bar = drawn_bounds("search-bar", cx).unwrap();
+        let field = gpui::point(bar.left() + gpui::px(40.0), bar.center().y);
+        cx.simulate_click(field, gpui::Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.focused),
+            searched
+        );
+
+        cx.simulate_keystrokes("escape");
+        wait_until(&workspace, cx, |workspace, cx| {
+            text(workspace, cx).contains("row 200.\n")
         });
         daemon.shutdown();
     }
