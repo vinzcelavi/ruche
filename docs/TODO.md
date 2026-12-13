@@ -122,9 +122,12 @@ README that the change needs "Quit and Stop All Sessions".
 ## M12 — Command palette
 
 Asked by the user on 2026-12-07 (was under "Later"). Zed's `command_palette`
-crate is GPL-3.0: reference only, no verbatim copy.
+crate is GPL-3.0: reference only, no verbatim copy. Settled with the user on
+2026-12-13: the palette opens with `cmd-k`, not `cmd-shift-p`, and clearing
+the terminal, on `cmd-k` until then, moves to `cmd-shift-k`.
 
-- [ ] `cmd-shift-p` (check it is free in `bind_keys`, `src/app/mod.rs`) opens a palette in Zed's look: a field over a list, centered near the top of the window, about 500 px wide. It lists every action the user can run from where the focus is (`Window::available_actions`), named as in the menus ("New Claude Tab", not `workspace::NewClaudeTab`: one table of labels shared with `cx.set_menus`, rather than names made up from the identifiers), each with its shortcut. Typing filters with a fuzzy match, best first; arrows move, `enter` runs the action on the element that had the focus before the palette opened, `escape` closes. *Default*: the actions run most recently come first while the field is empty, kept in memory only. Add it to the View menu and to the README
+- [ ] `cmd-k` opens, from anywhere, a terminal or a draft included, a palette in Zed's look: a field over a list, centered near the top of the window, about 500 px wide. It lists every action the user can run from where the focus is (`Window::available_actions`), named as in the menus ("New Claude Tab", not `workspace::NewClaudeTab`: one table of labels shared with `cx.set_menus`, rather than names made up from the identifiers), each with its shortcut. Typing filters with a fuzzy match, best first; arrows move, `enter` runs the action on the element that had the focus before the palette opened, `escape` closes. *Default*: the actions run most recently come first while the field is empty, kept in memory only. Add it to the View menu and to the README
+  - `terminal_view::Clear` goes from `cmd-k` to `cmd-shift-k` in `bind_keys` (`src/app/mod.rs`), in the terminal's test that presses `cmd-k`, and in the README's shortcuts; the palette lists it with its new shortcut. In a draft, `cmd-shift-k` still deletes the line
 
 ## M13 — Daemon at login
 
