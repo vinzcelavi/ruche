@@ -3,7 +3,7 @@
 use gpui::{Action, MenuItem};
 
 use super::draft_editor::SaveAs;
-use super::terminal_view::{Clear, Copy, Find, Paste, SelectAll};
+use super::terminal_view::{Clear, Copy, Find, FindNext, FindPrevious, Paste, SelectAll};
 use super::workspace::*;
 use super::{About, Hide, HideOthers, Quit, ShowAll};
 
@@ -23,6 +23,8 @@ pub(super) fn all() -> Vec<(&'static str, Box<dyn Action>)> {
         named("Split Right", SplitRight),
         named("Split Down", SplitDown),
         named("Find in Terminal", Find),
+        named("Find Next", FindNext),
+        named("Find Previous", FindPrevious),
         named("Clear Terminal", Clear),
         named("Copy", Copy),
         named("Paste", Paste),

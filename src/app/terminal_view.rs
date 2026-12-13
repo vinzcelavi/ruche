@@ -33,7 +33,10 @@ use crate::settings::Settings;
 use crate::spans::{TextSpan, TextStyle, layout_line};
 use crate::theme::{TerminalColors, Theme};
 
-actions!(terminal, [Copy, Paste, Clear, SelectAll, Find]);
+actions!(
+    terminal,
+    [Copy, Paste, Clear, SelectAll, Find, FindNext, FindPrevious]
+);
 
 /// The key context terminal shortcuts are bound in.
 pub const KEY_CONTEXT: &str = "Terminal";
@@ -1387,6 +1390,13 @@ impl Render for TerminalView {
             .relative()
             .size_full()
             .on_action(cx.listener(Self::find))
+            // While there is something to go to, from the terminal too.
+            .when(search.is_some(), |view| {
+                view.on_action(cx.listener(|view, _: &FindNext, _, cx| view.go_to_match(true, cx)))
+                    .on_action(
+                        cx.listener(|view, _: &FindPrevious, _, cx| view.go_to_match(false, cx)),
+                    )
+            })
             .child(grid_area)
             .children(preview)
             .children(search)
@@ -1696,6 +1706,8 @@ mod tests {
                 gpui::KeyBinding::new("cmd-shift-k", Clear, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-a", SelectAll, Some(KEY_CONTEXT)),
                 gpui::KeyBinding::new("cmd-f", Find, None),
+                gpui::KeyBinding::new("cmd-g", FindNext, None),
+                gpui::KeyBinding::new("cmd-shift-g", FindPrevious, None),
             ]);
             cx.subscribe(&view, move |_, event: &TerminalEvent, _| match event {
                 TerminalEvent::Request(message) => sink.borrow_mut().push(message.clone()),
@@ -2983,7 +2995,21 @@ mod tests {
             cx.simulate_click(button, Modifiers::none());
             assert_eq!(status(cx), expected);
         }
-        requests.take();
+        // So do cmd-g and cmd-shift-g, from the terminal as well as from the
+        // bar; the program hears nothing of them.
+        for from_terminal in [false, true] {
+            if from_terminal {
+                cx.update(|window, cx| window.focus(&view.focus_handle(cx)));
+                draw(cx);
+            }
+            requests.take();
+            cx.simulate_keystrokes("cmd-g");
+            assert_eq!(status(cx), "1 of 3");
+            cx.simulate_keystrokes("cmd-shift-g");
+            assert_eq!(status(cx), "3 of 3");
+            let is_input = |request: &ClientMessage| matches!(request, ClientMessage::Input { .. });
+            assert!(!requests.take().iter().any(is_input));
+        }
 
         // New output is searched too, not at each frame, and moves nothing.
         for _ in 0..3 {

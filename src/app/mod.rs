@@ -158,6 +158,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-k", terminal_view::Clear, terminal),
         // From the search bar too, which is not the terminal itself.
         KeyBinding::new("cmd-f", terminal_view::Find, None),
+        KeyBinding::new("cmd-g", terminal_view::FindNext, None),
+        KeyBinding::new("cmd-shift-g", terminal_view::FindPrevious, None),
         KeyBinding::new("cmd-a", terminal_view::SelectAll, terminal),
     ]);
 }
@@ -225,7 +227,10 @@ pub fn run() {
                         commands::item(workspace::GoToClaude),
                         commands::item(workspace::TogglePalette),
                         commands::item(workspace::ToggleSidebar),
+                        MenuItem::separator(),
                         commands::item(terminal_view::Find),
+                        commands::item(terminal_view::FindNext),
+                        commands::item(terminal_view::FindPrevious),
                     ],
                 },
             ]);

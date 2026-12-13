@@ -60,6 +60,7 @@ understand each other.
 | `cmd-shift-p` | Command palette: every command that can run from where the keyboard is, by its name, with its shortcut. Type a few letters of it (`nst` for New Shell Tab), the arrows move, `enter` runs it, `escape` closes. The ones run last come first |
 | `cmd-shift-k` | Clear the screen and the scrollback |
 | `cmd-f` | Search the terminal and its scrollback (see [Search](#search)) |
+| `cmd-g` / `cmd-shift-g` | Next / previous match, while the search bar is open |
 | `cmd-h` / `cmd-alt-h` | Hide Ruche / the other apps |
 | `cmd-q` | Quit the app; sessions keep running |
 
@@ -277,7 +278,8 @@ from `history.jsonl`.
 `cmd-f` opens a bar over the bottom of the focused terminal. It looks for what you type
 as plain text, whatever its case, in the scrollback and on the screen, and goes
 on as new output comes. `enter` goes to the next match, downwards, and
-`shift-enter` to the previous one, as the two arrows do; `escape` or the cross
+`shift-enter` to the previous one, as the two arrows do. So do `cmd-g` and
+`cmd-shift-g`, even with the keyboard back in the terminal. `escape` or the cross
 closes the bar and goes back to the latest output. Only the last 10,000 matches
 count.
 
