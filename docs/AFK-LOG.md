@@ -1057,3 +1057,39 @@ idle 91 % → 93 % → 94 %, samples drawing the window over 5 s 189 → 134 →
   tabs and projects, compact mode, folded projects, the waiting animations,
   a theme change.
 - Merge `afk/2026-12-11-1613` into `main` if it holds.
+
+## Session 2026-12-13 01:20
+
+- Branch: `main`, as asked (no AFK branch). Not pushed.
+- Start: 2026-12-13 01:20
+- Scope: M16, both points. `cmd-f` and M12 have sessions of their own later
+  in the night.
+
+### Items
+
+- **A click on a prompt scrolls to it — done, not tried with the real Claude
+  Code.** `src/prompt_search.rs`, `src/app/prompt_jump.rs`,
+  `src/app/prompt_history.rs`, `src/app/terminal_view.rs`, `src/app/link.rs`,
+  `src/app/workspace.rs`, `src/daemon/{screen,session,server}.rs`,
+  `src/protocol.rs`, README.
+  - Found on the way: the user's Claude Code runs in fullscreen mode (`tui` in
+    their settings), on the alternate screen. The tab this session runs in has
+    0 rows of history: the daemon's search, the plan of the TODO, would have
+    answered "Not found" for nearly every click. Both are built: the daemon's
+    search for the classic mode, and for fullscreen Claude Code's own keys.
+  - How a prompt is told on screen, read from that tab: `❯` and a no-break
+    space at the left edge, on a background across the row; the next rows on
+    the same background, at the left edge too. The prompt box has the sign but
+    no background, so it never counts. Blanks are left out of the comparison,
+    which makes `reflow.rs` unneeded.
+  - Fullscreen: `ctrl-end`, then one `page up` at a time (half a screen, per
+    Claude Code's documentation). Each waits for the conversation to have moved
+    down, told by aligning the two screens, so that a spinner or new output
+    does not count and no prompt is counted twice. No move for 500 ms is the
+    top: back to the bottom, "Not found". The first row never counts: Claude
+    Code repeats there the prompt that is further up.
+  - Tests: `a_prompt_is_scrolled_to_wherever_it_is_in_the_history` (daemon),
+    `the_prompts_shown_over_history_are_a_click_away` (app and daemon),
+    `in_fullscreen_mode_claude_is_scrolled_up_to_the_prompt` (a fake Claude
+    that keeps writing), and `prompt_search`'s. Each checked to fail with the
+    code broken on purpose.

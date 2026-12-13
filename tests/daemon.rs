@@ -1353,6 +1353,69 @@ fn the_last_prompts_come_from_the_claude_that_runs_in_the_tab() {
     daemon.shutdown();
 }
 
+#[test]
+fn a_prompt_is_scrolled_to_wherever_it_is_in_the_history() {
+    use std::os::unix::fs::PermissionsExt;
+    let config = config("scroll-to-prompt");
+    // Prompts on their background, 50 rows after each, one that Claude quotes
+    // and the prompt box at the end.
+    let script = r#"#!/bin/sh
+prompt() { printf '\033[48;5;8m❯ %s \033[0m\n' "$1"; }
+answer() { for row in $(seq 50); do echo "answer $1 row $row"; done; }
+prompt first; answer 1
+prompt merge; answer 2
+prompt 'merge into main'; echo '> first'; answer 3
+prompt merge; answer 4
+printf '❯ merge'
+cat
+"#;
+    let path = config.state_dir.join("fake-claude.sh");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let daemon = start_with_fake_claude(&config, &path);
+    let mut connection = connect(&config);
+    let id = create(&mut connection, SessionKind::Claude);
+    let mut viewer = Viewer::attach(&config, id);
+    viewer.wait_for_text("answer 4 row 50\n❯ merge");
+
+    let mut go_to = |prompt: &str, later: u32| {
+        connection
+            .send(&ClientMessage::ScrollToPrompt {
+                id,
+                prompt: prompt.to_string(),
+                later,
+            })
+            .unwrap();
+        recv_until(&mut connection, |message| match message {
+            ServerMessage::ScrolledToPrompt { found, .. } => Some(found),
+            _ => None,
+        })
+    };
+    // Each comes two rows below the top, from wherever the last one was.
+    for (prompt, later, above, below) in [
+        ("merge", 0, "answer 3 row 50", "answer 4 row 1"),
+        ("merge", 1, "answer 1 row 50", "answer 2 row 1"),
+        ("merge\ninto main", 0, "answer 2 row 50", "> first"),
+    ] {
+        assert!(go_to(prompt, later), "{prompt:?} is not found");
+        viewer.wait_for(|viewer| {
+            let text = viewer.screen.text();
+            let rows: Vec<&str> = text.lines().collect();
+            rows[1] == above && rows[2].starts_with("❯ merge") && rows[3] == below
+        });
+    }
+    // Those that are not there leave the screen alone.
+    let offset = viewer.screen.display_offset;
+    assert!(!go_to("merge", 2));
+    assert!(!go_to("lost", 0));
+    viewer.expect_silence();
+    assert_eq!(viewer.screen.display_offset, offset);
+    // The first one is at the top of the history: nothing is left above it.
+    assert!(go_to("first", 0));
+    viewer.wait_for(|viewer| viewer.screen.text().starts_with("❯ first"));
+    daemon.shutdown();
+}
+
 /// Runs the real `ruche hook <event>` as Claude would inside session `id`.
 fn fire_hook(config: &DaemonConfig, id: SessionId, event: &str, payload: &str) {
     fire_hook_from(config, id, event, payload, &config.state_dir);

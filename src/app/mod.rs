@@ -18,6 +18,7 @@ mod pixel_sphere;
 mod processes;
 mod project_icons;
 mod prompt_history;
+mod prompt_jump;
 mod settings_panel;
 mod sidebar;
 mod sidebar_edge;

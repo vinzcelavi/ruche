@@ -15,11 +15,12 @@ use gpui::{
 use super::drafts::{Draft, is_draft};
 use super::drag::Drag;
 use super::image_tags::ImageTags;
-use super::link::{self, LinkEvent};
+use super::link::{self, LinkEvent, PromptScroll};
 use super::name_editor::{NameEditor, NameEditorEvent};
 use super::notifications::{self, Notification};
 use super::processes::Processes;
 use super::project_icons::ProjectIcon;
+use super::prompt_history::Told;
 use super::settings_panel::SettingsPanel;
 use super::sidebar::{DropLine, MenuTarget, RowKey, display_title, turned_alike};
 use super::sidebar_views::{SidebarBlock, SidebarRow};
@@ -515,7 +516,9 @@ impl Workspace {
             }
             ServerMessage::Exited { .. } | ServerMessage::Status { .. } => {}
             // Asked for on connections of their own (see `link`).
-            ServerMessage::PromptHistory { .. } | ServerMessage::Version(_) => {}
+            ServerMessage::PromptHistory { .. }
+            | ServerMessage::Version(_)
+            | ServerMessage::ScrolledToPrompt { .. } => {}
             ServerMessage::EditWanted { id, path } => self.edit_in_draft(id, path, window, cx),
             // For `ruche edit`.
             ServerMessage::EditDone { .. } => {}
@@ -716,6 +719,13 @@ impl Workspace {
             move |workspace, terminal, event, cx| match event {
                 TerminalEvent::Request(message) => workspace.send(message.clone(), cx),
                 TerminalEvent::PromptHistoryWanted => workspace.fetch_prompts(id, &terminal, cx),
+                TerminalEvent::PromptWanted {
+                    index,
+                    prompt,
+                    later,
+                } => {
+                    workspace.scroll_to_prompt(id, &terminal, *index, prompt.clone(), *later, cx);
+                }
             },
         )
         .detach();
@@ -759,6 +769,33 @@ impl Workspace {
             let prompts = prompts.await;
             let _ = terminal.update(cx, |terminal, cx| {
                 terminal.prompt_popup.set_prompts(prompts, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Has the daemon scroll to a prompt of the popup, which closes once it
+    /// did. A daemon that cannot leaves it to be copied.
+    fn scroll_to_prompt(
+        &self,
+        id: SessionId,
+        terminal: &Entity<TerminalView>,
+        index: usize,
+        prompt: String,
+        later: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let config = self.daemon.clone();
+        let terminal = terminal.downgrade();
+        let scroll = cx
+            .background_executor()
+            .spawn(async move { link::scroll_to_prompt(&config, id, prompt, later) });
+        cx.spawn(async move |_, cx| {
+            let scroll = scroll.await;
+            let _ = terminal.update(cx, |terminal, cx| match scroll {
+                PromptScroll::Done => terminal.prompt_popup.close(cx),
+                PromptScroll::NotFound => terminal.prompt_popup.tell(index, Told::NotFound, cx),
+                PromptScroll::OldDaemon => terminal.prompt_popup.copy(index, cx),
             });
         })
         .detach();
@@ -2093,13 +2130,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn hovering_history_in_a_claude_tab_shows_its_prompts(cx: &mut TestAppContext) {
+    fn the_prompts_shown_over_history_are_a_click_away(cx: &mut TestAppContext) {
         use crate::protocol::HookEvent;
         let (daemon, config) = start_daemon("prompt-history");
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
-        let entry = r#"{"display":"fix it","sessionId":"conv-1"}"#;
-        std::fs::write(config.state_dir.join("history.jsonl"), entry).unwrap();
+        let entries = ["fix it", "lost"]
+            .map(|prompt| format!(r#"{{"display":"{prompt}","sessionId":"conv-1"}}"#));
+        std::fs::write(config.state_dir.join("history.jsonl"), entries.join("\n")).unwrap();
         workspace.update(cx, |workspace, cx| {
             let hook = ClientMessage::Hook {
                 id: workspace.sessions[0].id,
@@ -2115,9 +2153,10 @@ mod tests {
             workspace.sessions[0].claude_state.is_some()
         });
 
-        // A rule across the screen, then the word at the start of a row.
+        // A prompt on its background, far above a rule across the screen, then
+        // the word at the start of a row.
         cx.simulate_input(
-            r"printf '\033[2J\033[H'; printf '─%.0s' $(seq $(stty size | cut -d' ' -f2)); echo history",
+            r"printf '\033[48;5;8m> fix it \033[0m\n'; seq 200; printf '\033[2J\033[H'; printf '─%.0s' $(seq $(stty size | cut -d' ' -f2)); echo history",
         );
         cx.simulate_keystrokes("enter");
         let position = |workspace: &Workspace, cx: &gpui::App| {
@@ -2136,7 +2175,27 @@ mod tests {
         cx.simulate_mouse_move(word, None, gpui::Modifiers::none());
         wait_until(&workspace, cx, |workspace, cx| {
             let terminal = workspace.focused_terminal().unwrap().read(cx);
-            terminal.prompt_popup.prompts() == Some(Ok(vec!["fix it".to_string()]))
+            let prompts = ["fix it", "lost"].map(str::to_string).to_vec();
+            terminal.prompt_popup.prompts() == Some(Ok(prompts))
+        });
+
+        // One that is nowhere says so, the other comes on screen.
+        let go_to = |index: usize, cx: &mut gpui::VisualTestContext| {
+            let terminal =
+                workspace.read_with(cx, |workspace, _| workspace.focused_terminal().cloned());
+            terminal
+                .unwrap()
+                .update(cx, |terminal, cx| terminal.go_to_prompt(index, cx));
+        };
+        go_to(1, cx);
+        wait_until(&workspace, cx, |workspace, cx| {
+            let popup = &workspace.focused_terminal().unwrap().read(cx).prompt_popup;
+            popup.told() == Some((1, Told::NotFound))
+        });
+        go_to(0, cx);
+        wait_until(&workspace, cx, |workspace, cx| {
+            let terminal = workspace.focused_terminal().unwrap().read(cx);
+            !terminal.prompt_popup.is_open() && terminal.screen().text().contains("\n> fix it\n")
         });
         daemon.shutdown();
     }

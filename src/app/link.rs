@@ -8,7 +8,7 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
 use crate::client::{Connection, ConnectionWriter};
 use crate::daemon::DaemonConfig;
-use crate::protocol::{ClientMessage, ServerMessage, SessionId};
+use crate::protocol::{ClientMessage, PROMPTS_VERSION, ServerMessage, SessionId};
 use crate::screen::Screen;
 
 /// How long the daemon gets to come up before the app shows an error.
@@ -123,6 +123,41 @@ pub fn version(config: &DaemonConfig) -> u32 {
     }
 }
 
+/// What became of a request to scroll to a prompt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PromptScroll {
+    Done,
+    NotFound,
+    /// The daemon is from before there was such a request.
+    OldDaemon,
+}
+
+/// Scrolls a tab to the last prompt that reads like `prompt`, `later` of them
+/// left out. Blocks until the daemon answers.
+pub fn scroll_to_prompt(
+    config: &DaemonConfig,
+    id: SessionId,
+    prompt: String,
+    later: usize,
+) -> PromptScroll {
+    if version(config) < PROMPTS_VERSION {
+        return PromptScroll::OldDaemon;
+    }
+    let request = ClientMessage::ScrollToPrompt {
+        id,
+        prompt,
+        later: later as u32,
+    };
+    let answer = ask(config, &request, |message| match message {
+        ServerMessage::ScrolledToPrompt { found, .. } => Some(found),
+        _ => None,
+    });
+    match answer {
+        Ok(Some(Ok(true))) => PromptScroll::Done,
+        _ => PromptScroll::NotFound,
+    }
+}
+
 /// What a tab shows at the moment, on screen or not. Blocks until the daemon
 /// answers.
 pub fn screen(config: &DaemonConfig, id: SessionId) -> Option<Screen> {
@@ -163,13 +198,15 @@ mod tests {
         // Reads the request, does not understand it, leaves.
         let listener = UnixListener::bind(config.socket_path()).unwrap();
         let daemon = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let _ = stream.read(&mut [0; 64]);
             }
         });
         assert_eq!(prompt_history(&config, 1), Err(OLD_DAEMON.to_string()));
         assert_eq!(version(&config), 0);
+        let scroll = scroll_to_prompt(&config, 1, "fix it".to_string(), 0);
+        assert_eq!(scroll, PromptScroll::OldDaemon);
         daemon.join().unwrap();
         // Nobody there at all.
         let error = prompt_history(&config, 1).unwrap_err();

@@ -21,6 +21,7 @@ use alacritty_terminal::tty::{self, ChildEvent, EventedPty, Options, Pty, Shell}
 use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 
 use super::screen;
+use crate::prompt_search::{self, Needle};
 pub use crate::protocol::SessionId;
 use crate::protocol::{ClaudeState, ServerMessage, SessionKind};
 
@@ -33,6 +34,9 @@ const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long the reader waits for the child's exit status after the PTY
 /// reached end of file.
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How many rows are left above a prompt that was scrolled to.
+const ROWS_ABOVE_PROMPT: usize = 2;
 
 /// Changes are gathered for this long before an `Update` goes out, which
 /// caps the rate at one frame per interval.
@@ -344,6 +348,30 @@ impl Session {
         state.generation += 1;
         drop(state);
         self.shared.changed.notify_all();
+    }
+
+    /// Moves the viewport to a prompt of Claude Code's history: the last one
+    /// that reads like `prompt`, `later` of them left out. Returns whether it
+    /// was there.
+    pub fn scroll_to_prompt(&self, prompt: &str, later: usize) -> bool {
+        let mut state = self.state();
+        let term = &state.term;
+        let history = term.grid().history_size();
+        let lines = (0..history + term.screen_lines())
+            .map(|row| screen::line(term, row as i32 - history as i32));
+        let found = prompt_search::find(&Needle::new(prompt), lines);
+        let Some(row) = found.iter().rev().nth(later) else {
+            return false;
+        };
+        let offset = (history + ROWS_ABOVE_PROMPT)
+            .saturating_sub(*row)
+            .min(history);
+        let delta = offset as i32 - term.grid().display_offset() as i32;
+        state.term.scroll_display(Scroll::Delta(delta));
+        state.generation += 1;
+        drop(state);
+        self.shared.changed.notify_all();
+        true
     }
 
     /// Empties the screen and the scrollback, then sends a form feed so that

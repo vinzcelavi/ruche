@@ -16,22 +16,7 @@ pub fn frame<T>(term: &Term<T>, rows: Option<&[usize]>) -> Frame {
     let grid = term.grid();
     let display_offset = grid.display_offset();
     let screen_lines = term.screen_lines();
-    let line_at = |row: usize| {
-        let grid_line = &grid[GridLine(row as i32 - display_offset as i32)];
-        let mut cells: Vec<Cell> = (0..term.columns())
-            .map(|column| convert_cell(&grid_line[Column(column)]))
-            .collect();
-        let blank = Cell::default();
-        while cells.last() == Some(&blank) {
-            cells.pop();
-        }
-        // The terminal marks a soft-wrapped row on its last cell.
-        let wrapped = term.columns() > 0
-            && grid_line[Column(term.columns() - 1)]
-                .flags
-                .contains(Flags::WRAPLINE);
-        (row as u16, Line { cells, wrapped })
-    };
+    let line_at = |row: usize| (row as u16, line(term, row as i32 - display_offset as i32));
     let lines = match rows {
         Some(rows) => rows
             .iter()
@@ -50,6 +35,25 @@ pub fn frame<T>(term: &Term<T>, rows: Option<&[usize]>) -> Frame {
         display_offset: display_offset as u32,
         history_size: grid.history_size() as u32,
     }
+}
+
+/// A row of the grid: 0 is the top of the screen when it is not scrolled, the
+/// history is above.
+pub fn line<T>(term: &Term<T>, row: i32) -> Line {
+    let grid_line = &term.grid()[GridLine(row)];
+    let mut cells: Vec<Cell> = (0..term.columns())
+        .map(|column| convert_cell(&grid_line[Column(column)]))
+        .collect();
+    let blank = Cell::default();
+    while cells.last() == Some(&blank) {
+        cells.pop();
+    }
+    // The terminal marks a soft-wrapped row on its last cell.
+    let wrapped = term.columns() > 0
+        && grid_line[Column(term.columns() - 1)]
+            .flags
+            .contains(Flags::WRAPLINE);
+    Line { cells, wrapped }
 }
 
 fn cursor<T>(term: &Term<T>) -> Option<Cursor> {

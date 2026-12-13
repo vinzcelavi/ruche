@@ -75,7 +75,8 @@ from the Finder to paste their paths (Claude Code turns an image's path into
 the image). In a Claude tab, hover an `[Image #N]` to see the picture, when it
 was pasted or dropped in Ruche; hover the word `history` in Claude Code's status
 line (see `docs/STATUS-LINE-HISTORY.md`) to see all the prompts of the
-conversation, the latest at the bottom, and click one to copy it; `cmd`-click
+conversation, the latest at the bottom, and click one to scroll to it (see
+[Back to a prompt](#back-to-a-prompt)); `cmd`-click
 a link, such as the pull request below that line, to open it (Claude Code does,
 in fullscreen mode). In the
 sidebar: click a tab to show it, double click to rename it, drag to reorder,
@@ -266,6 +267,19 @@ when it waits, and its prompts are not shown over the word `history`. Your
 The hooks also tell where Claude Code keeps its configuration (`~/.claude`, or
 `CLAUDE_CONFIG_DIR`). The prompts shown over the word `history` are read there,
 from `history.jsonl`.
+
+## Back to a prompt
+
+A click on a prompt, in the list shown over the word `history`, scrolls to where
+Claude Code shows it, and the list closes. A prompt sent several times is told
+from the others by its place. One that is no longer there (after `/clear`, or
+past `terminal.scrollback_lines`) says "Not found".
+
+In Claude Code's fullscreen mode, the terminal has no scrollback: Ruche has
+Claude Code itself go up, with its own keys (`ctrl-end`, then `page up` until the
+prompt shows), which takes a moment for one far above; a key or the wheel stops
+it. Otherwise the daemon finds it, if it is recent enough: after an update, that
+takes a "Quit and Stop All Sessions". Until then, a click copies the prompt.
 
 ## Terminal status
 

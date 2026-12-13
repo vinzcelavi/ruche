@@ -1,5 +1,5 @@
 //! The popup over the word `history` of Claude Code's status line: the
-//! prompts of the conversation, each a click away from the clipboard.
+//! prompts of the conversation, each a click away in the terminal.
 
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use super::terminal_view::{LINE_HEIGHT, TerminalView};
+use crate::prompt_search::Needle;
 use crate::selection::CellPoint;
 use crate::status_line::last_rule;
 use crate::theme::Theme;
@@ -32,7 +33,7 @@ const WINDOW_MARGIN: f32 = 8.0;
 /// card waits as long.
 pub(super) const CLOSE_DELAY: Duration = Duration::from_millis(250);
 
-/// How long a prompt says that it was copied.
+/// How long a prompt says that it was copied, or not found.
 pub(super) const COPIED_DURATION: Duration = Duration::from_millis(1500);
 
 /// The scrollbar's thumb, inside the popup's padding: clear of the text.
@@ -129,6 +130,13 @@ fn thumb(panel: Bounds<Pixels>, offset: Pixels, max_offset: Pixels) -> Option<Bo
     ))
 }
 
+/// What a prompt says for a moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Told {
+    Copied,
+    NotFound,
+}
+
 /// The popup while it is open.
 struct Open {
     /// Where the word starts.
@@ -137,8 +145,8 @@ struct Open {
     /// the daemon answers.
     prompts: Option<Result<Vec<String>, String>>,
     has_pointer: bool,
-    /// The prompt just copied.
-    copied: Option<usize>,
+    /// The prompt that says something, and what.
+    told: Option<(usize, Told)>,
     scroll: ScrollHandle,
 }
 
@@ -147,7 +155,7 @@ pub(super) struct PromptPopup {
     open: Option<Open>,
     /// Closes the popup in a moment.
     closing: Option<Task<()>>,
-    copied_task: Option<Task<()>>,
+    told_task: Option<Task<()>>,
 }
 
 impl PromptPopup {
@@ -171,7 +179,7 @@ impl PromptPopup {
             word,
             prompts: None,
             has_pointer: false,
-            copied: None,
+            told: None,
             scroll: ScrollHandle::new(),
         });
         true
@@ -180,6 +188,12 @@ impl PromptPopup {
     #[cfg(test)]
     pub(super) fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// What a prompt of the open popup says.
+    #[cfg(test)]
+    pub(super) fn told(&self) -> Option<(usize, Told)> {
+        self.open.as_ref()?.told
     }
 
     /// The prompts of the open popup.
@@ -241,25 +255,37 @@ impl PromptPopup {
         }
     }
 
-    /// Puts a whole prompt on the clipboard and says so for a moment.
-    fn copy(&mut self, index: usize, cx: &mut Context<TerminalView>) {
+    /// A prompt, and how many of those after it read the same on screen.
+    pub(super) fn prompt(&self, index: usize) -> Option<(&str, usize)> {
+        let prompts = self.open.as_ref()?.prompts.as_ref()?.as_ref().ok()?;
+        let prompt = prompts.get(index)?;
+        let needle = Needle::new(prompt);
+        let later = prompts[index + 1..]
+            .iter()
+            .filter(|later| needle.matches(later))
+            .count();
+        Some((prompt, later))
+    }
+
+    /// Puts a whole prompt on the clipboard and says so.
+    pub(super) fn copy(&mut self, index: usize, cx: &mut Context<TerminalView>) {
+        if let Some((prompt, _)) = self.prompt(index) {
+            cx.write_to_clipboard(ClipboardItem::new_string(prompt.to_string()));
+            self.tell(index, Told::Copied, cx);
+        }
+    }
+
+    /// Has a prompt say something for a moment.
+    pub(super) fn tell(&mut self, index: usize, told: Told, cx: &mut Context<TerminalView>) {
         let Some(open) = &mut self.open else {
             return;
         };
-        let Some(prompt) = open
-            .prompts
-            .as_ref()
-            .and_then(|prompts| prompts.as_ref().ok()?.get(index))
-        else {
-            return;
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(prompt.clone()));
-        open.copied = Some(index);
-        self.copied_task = Some(cx.spawn(async move |view, cx| {
+        open.told = Some((index, told));
+        self.told_task = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(COPIED_DURATION).await;
             let _ = view.update(cx, |view, cx| {
                 if let Some(open) = &mut view.prompt_popup.open {
-                    open.copied = None;
+                    open.told = None;
                     cx.notify();
                 }
             });
@@ -297,7 +323,13 @@ impl PromptPopup {
                 .iter()
                 .enumerate()
                 .map(|(index, prompt)| {
-                    let copied = open.copied == Some(index);
+                    let told =
+                        open.told
+                            .filter(|(at, _)| *at == index)
+                            .map(|(_, told)| match told {
+                                Told::Copied => ("Copied", theme.text_accent),
+                                Told::NotFound => ("Not found", theme.warning),
+                            });
                     div()
                         .id(("prompt", index))
                         .debug_selector(|| format!("prompt-{index}"))
@@ -309,7 +341,7 @@ impl PromptPopup {
                         .cursor_pointer()
                         .hover(|style| style.bg(theme.element_hover))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.prompt_popup.copy(index, cx);
+                            view.go_to_prompt(index, cx);
                         }))
                         .whitespace_nowrap()
                         .children(two_lines(
@@ -319,7 +351,7 @@ impl PromptPopup {
                             font_size,
                             window,
                         ))
-                        .when(copied, |row| {
+                        .when_some(told, |row, (text, color)| {
                             row.child(
                                 div()
                                     .absolute()
@@ -328,9 +360,9 @@ impl PromptPopup {
                                     .px(px(8.0))
                                     .py(px(2.0))
                                     .rounded(px(6.0))
-                                    .bg(theme.text_accent)
+                                    .bg(color)
                                     .text_color(theme.elevated_surface)
-                                    .child("Copied"),
+                                    .child(text),
                             )
                         })
                         .into_any_element()

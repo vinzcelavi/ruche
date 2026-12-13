@@ -502,6 +502,10 @@ impl Inner {
                 session(id)?.resize(cols, rows, cell_width, cell_height)
             }
             ClientMessage::Scroll { id, delta } => session(id)?.scroll(delta),
+            ClientMessage::ScrollToPrompt { id, prompt, later } => {
+                let found = session(id)?.scroll_to_prompt(&prompt, later as usize);
+                let _ = sender.send(ServerMessage::ScrolledToPrompt { id, found });
+            }
             ClientMessage::Rename { id, name } => {
                 let session = session(id)?;
                 session.state().name = name

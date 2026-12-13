@@ -15,13 +15,16 @@ pub type SessionId = u64;
 
 /// What this build's daemon can do, for `ServerMessage::Version`. Bumped when
 /// the app comes to need something an older daemon does not know.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The first version that opens tabs with an account.
 pub const ACCOUNTS_VERSION: u32 = 1;
 
 /// The first version that tells what the shells run (`WatchProcesses`).
 pub const PROCESSES_VERSION: u32 = 2;
+
+/// The first version that finds a prompt in the scrollback (`ScrollToPrompt`).
+pub const PROMPTS_VERSION: u32 = 3;
 
 /// Upper bound on a frame's payload, to reject garbage lengths early.
 const MAX_FRAME_LEN: u32 = 64 * 1024 * 1024;
@@ -159,6 +162,14 @@ pub enum ClientMessage {
     /// Asks for `ServerMessage::Processes`, now and whenever it changes, for
     /// as long as the connection lasts.
     WatchProcesses,
+    /// Scrolls to where Claude Code shows a prompt of its history, whose text
+    /// is `prompt`: the last such prompt, `later` of them left out. Answered
+    /// with `ScrolledToPrompt`.
+    ScrollToPrompt {
+        id: SessionId,
+        prompt: String,
+        later: u32,
+    },
 }
 
 /// What Claude is doing in a tab, as told by its hooks.
@@ -270,6 +281,11 @@ pub enum ServerMessage {
     /// The process each session's shell runs in the foreground, for the
     /// clients that sent `WatchProcesses`. A session left out runs nothing.
     Processes(Vec<(SessionId, String)>),
+    /// Whether the prompt was found, and the viewport moved to it.
+    ScrolledToPrompt {
+        id: SessionId,
+        found: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,6 +561,11 @@ mod tests {
                 path: "/tmp/claude-prompt.md".to_string(),
             },
             ClientMessage::WatchProcesses,
+            ClientMessage::ScrollToPrompt {
+                id: 1,
+                prompt: "fix it".to_string(),
+                later: 2,
+            },
         ];
         let server = vec![
             ServerMessage::Sessions(vec![SessionInfo {
@@ -595,6 +616,7 @@ mod tests {
                 path: "/tmp/claude-prompt.md".to_string(),
             },
             ServerMessage::Processes(vec![(2, "cargo".to_string())]),
+            ServerMessage::ScrolledToPrompt { id: 1, found: true },
         ];
 
         let mut wire = Vec::new();
