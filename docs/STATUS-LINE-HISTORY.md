@@ -10,6 +10,13 @@ Outside Ruche the output is the same to the byte; in Ruche it is one line that
 ends with `history`. The former script is in `~/.claude/hooks/statusline.sh.orig`.
 The steps below are for another machine, or for a script that was reinstalled.
 
+**2026-12-16: the script was rewritten**, at the user's request, in two rows and
+the Catppuccin Macchiato palette, the same in every terminal but for `history`,
+which ends its first row in Ruche (see [What else Ruche reads
+there](#what-else-ruche-reads-there)). No account badge, no row with the last
+prompt. The patch below only applies to the script before that one, kept in
+`~/.claude/hooks/statusline.sh.bak`.
+
 ## What changes
 
 | | In Ruche (`RUCHE_SESSION_ID` is set) | In other terminals |
@@ -24,8 +31,7 @@ The steps below are for another machine, or for a script that was reinstalled.
 - On a row below the prompt box, that is after the last `─` rule as wide as the
   terminal.
 
-Its color does not matter: it is the `134` of the patch (a 256-color code), to change
-at will.
+Its color does not matter, to change at will.
 
 ## The patch
 
@@ -106,12 +112,22 @@ the script again at its next update; nothing has to be restarted.
 ## What else Ruche reads there
 
 The card beside a tab of the sidebar shows the account, the model, the effort and
-the context, read from the same line (`src/status_line.rs`). It expects, on a row
-below the prompt box:
+the context, read from the same line (`src/status_line.rs`). The rows below the
+prompt box are read as one; the current script prints:
 
-- the account first, on a background of its own (the card takes its colors), or an
-  address, or `no login`;
-- then the model, then the effort (`low`, `medium`, `high`, `xhigh`, `max`);
-- then `ctx` and a percentage.
+```
+[ruche]:main · Opus 5.5 / xhigh · history
+ctx ━━━━━━━━━─────────── 47.2% · 5h ━━━─────── 32% · 7d ━━──────── 18%
+```
+
+Ruche expects, in that order:
+
+- the account, on a background of its own (the card takes its colors), or an
+  address, or `no login`; or where Claude is, `[folder]` or `[folder]:branch`.
+  One of them, or the context, tells it is the status line;
+- then the model, up to a `·`, a `/`, `ctx`, `history` or a `[` badge;
+- then the effort (`low`, `medium`, `high`, `xhigh`, `max`), after a `/` or as the
+  model's last word;
+- then `ctx`, a gauge of `━` and `─` maybe, and a percentage, rounded.
 
 What a script does not print is left out of the card.
