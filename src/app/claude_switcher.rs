@@ -1,14 +1,39 @@
-//! The list of the Claudes that are open, to go to one of them: those that wait
-//! for the user first, then the ones used last.
+//! The list of the Claudes that are open, to go to one of them: those at work
+//! first, then the ones that ran last.
 
 use gpui::{Context, Window};
 
 use super::picker::{Choice, Item, PickerKind};
 use super::sidebar::{display_title, has_claude, short_path};
 use super::workspace::Workspace;
-use crate::protocol::SessionInfo;
+use crate::protocol::{ClaudeState, SessionId, SessionInfo};
 
 impl Workspace {
+    /// Puts the tabs whose Claude is at work at the front of `recent_runs`,
+    /// and forgets the tabs that are gone: once one stops, those still at work
+    /// pass it.
+    pub(super) fn note_recent_runs(&mut self) {
+        let at_work: Vec<SessionId> = self
+            .sessions
+            .iter()
+            .filter(|session| self.is_at_work(session))
+            .map(|session| session.id)
+            .collect();
+        let sessions = &self.sessions;
+        self.recent_runs
+            .retain(|id| !at_work.contains(id) && sessions.iter().any(|session| session.id == *id));
+        self.recent_runs.splice(0..0, at_work);
+    }
+
+    /// Whether a tab's Claude is in the middle of a run: working, or waiting
+    /// for the user.
+    fn is_at_work(&self, session: &SessionInfo) -> bool {
+        matches!(
+            self.tab_claude_state(session),
+            Some(ClaudeState::Working | ClaudeState::Waiting)
+        )
+    }
+
     /// `cmd-k`: opens the list, or closes it.
     pub(super) fn toggle_claudes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_picker(
@@ -19,7 +44,8 @@ impl Workspace {
         );
     }
 
-    /// The tab where the user is comes last: they are there already.
+    /// Those waiting for the user, then those working, then the ones whose
+    /// run ended last. The tab where the user is follows the same rule.
     fn claudes(&self) -> Vec<Item> {
         let mut claudes: Vec<&SessionInfo> = self
             .arranged_tabs()
@@ -28,14 +54,20 @@ impl Workspace {
             .filter_map(|id| self.sessions.iter().find(|session| session.id == id))
             .filter(|session| has_claude(session, self.processes.running(session.id)))
             .collect();
-        // Stable: those not used yet keep the order of the sidebar.
+        // Stable: those at work, and those not seen at work since the launch,
+        // keep the order of the sidebar.
         claudes.sort_by_key(|session| {
-            let rank = self.recent_tabs.iter().position(|id| *id == session.id);
-            (
-                self.focused == Some(session.id),
-                !self.calls_for_user(session),
-                rank.unwrap_or(self.recent_tabs.len()),
-            )
+            let at_work = self.is_at_work(session);
+            let waits = self.tab_claude_state(session) == Some(ClaudeState::Waiting);
+            let rank = if at_work {
+                0
+            } else {
+                self.recent_runs
+                    .iter()
+                    .position(|id| *id == session.id)
+                    .unwrap_or(self.recent_runs.len())
+            };
+            (!at_work, !waits, rank)
         });
         claudes
             .into_iter()
@@ -78,11 +110,11 @@ mod tests {
     use crate::protocol::{ClaudeState, ServerMessage, SessionId, SessionKind};
 
     #[gpui::test]
-    fn cmd_k_goes_to_a_claude_those_that_wait_first(cx: &mut TestAppContext) {
+    fn cmd_k_goes_to_a_claude_those_at_work_first(cx: &mut TestAppContext) {
         let (daemon, config) = start_daemon("claudes");
         let (workspace, cx) = open_workspace(&config, cx);
         wait_for_first_session(&workspace, cx);
-        for count in 2..=5 {
+        for count in 2..=6 {
             cx.simulate_keystrokes("cmd-t");
             wait_until(&workspace, cx, |workspace, _| {
                 workspace.sessions.len() == count && workspace.pending_creates.is_empty()
@@ -102,8 +134,18 @@ mod tests {
             workspace.sessions[at].claude_state = state;
         };
         workspace.update(cx, |workspace, _| {
+            // Both at work, then the first one stops, then the other: the
+            // latter ran last.
+            let working = Some(ClaudeState::Working);
+            name(workspace, 0, "◐ Fix the sidebar", working);
+            name(workspace, 4, "◐ Read the logs", working);
+            workspace.note_recent_runs();
             name(workspace, 0, "✳ Fix the sidebar", Some(ClaudeState::Done));
-            name(workspace, 1, "◐ Write the docs", Some(ClaudeState::Working));
+            workspace.note_recent_runs();
+            name(workspace, 4, "✳ Read the logs", Some(ClaudeState::Done));
+            workspace.note_recent_runs();
+
+            name(workspace, 1, "◐ Write the docs", working);
             name(
                 workspace,
                 2,
@@ -112,7 +154,9 @@ mod tests {
             );
             name(workspace, 3, "zsh", None);
             workspace.sessions[3].kind = SessionKind::Shell;
-            name(workspace, 4, "✳ Read the logs", Some(ClaudeState::Done));
+            // Not seen at work since the launch.
+            name(workspace, 5, "✳ Plan the release", Some(ClaudeState::Done));
+            workspace.note_recent_runs();
             workspace.sessions[0].cwd = "/x/honey".to_string();
             let git = TabGit {
                 branch: "hive".to_string(),
@@ -120,18 +164,18 @@ mod tests {
             };
             workspace.git.insert(ids[1], git);
         });
-        for id in [ids[0], ids[1], ids[4]] {
-            workspace.update_in(cx, |workspace, window, cx| {
-                workspace.activate(id, window, cx)
-            });
-        }
+        // Where the user is goes by the same rule.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate(ids[1], window, cx)
+        });
 
-        // Who waits, then the latest ones, then where the user is.
+        // Who waits, who works, then the latest runs.
         let order = [
             "Ship the search",
             "Write the docs",
-            "Fix the sidebar",
             "Read the logs",
+            "Fix the sidebar",
+            "Plan the release",
         ];
         cx.simulate_keystrokes("cmd-k");
         assert_eq!(picker_names(&workspace, cx).unwrap(), order);

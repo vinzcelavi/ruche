@@ -56,7 +56,7 @@ understand each other.
 | `cmd-+` / `cmd--` / `cmd-0` | Bigger / smaller text (terminal and sidebar) / back to the settings' sizes. Not saved |
 | `cmd-s` | Hide the sidebar, or show it again. A relaunch always shows it |
 | `cmd-,` | Settings panel |
-| `cmd-k` | Go to a Claude: the ones that are open, with what each is doing, its project and its branch. Those that wait for you come first, then the ones used last, and the tab you are in at the end: `cmd-k` `enter` goes back to the one before. Type words of the title, the project or the branch, in any order, accents or not |
+| `cmd-k` | Go to a Claude: the ones that are open, with what each is doing, its project and its branch. Those at work come first, the ones that wait for you ahead, then the ones whose run ended last; the tab you are in follows the same rule. Type words of the title, the project or the branch, in any order, accents or not |
 | `cmd-shift-p` | Command palette: every command that can run from where the keyboard is, by its name, with its shortcut. Type a few letters of it (`nst` for New Shell Tab), the arrows move, `enter` runs it, `escape` closes. The ones run last come first |
 | `cmd-shift-k` | Clear the screen and the scrollback |
 | `cmd-f` | Search the terminal and its scrollback (see [Search](#search)) |

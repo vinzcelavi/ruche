@@ -192,8 +192,9 @@ pub struct Workspace {
     pub(super) picker: Option<Picker>,
     /// The names of the commands run from the palette, the latest first.
     pub(super) recent_commands: Vec<String>,
-    /// The terminals that held the keyboard, the latest first.
-    pub(super) recent_tabs: Vec<SessionId>,
+    /// The tabs whose Claude ran, the latest first: those at work in the last
+    /// session list lead. Not saved: a relaunch starts it over.
+    pub(super) recent_runs: Vec<SessionId>,
     /// Whether `cmd-s` (or a drag of its edge) put the sidebar away. Not
     /// saved: a relaunch shows it.
     pub(super) sidebar_hidden: bool,
@@ -278,7 +279,7 @@ impl Workspace {
             settings_panel: None,
             picker: None,
             recent_commands: Vec::new(),
-            recent_tabs: Vec::new(),
+            recent_runs: Vec::new(),
             sidebar_hidden: false,
             drag: None,
             hovered_tab: None,
@@ -501,6 +502,7 @@ impl Workspace {
                     .retain(|id| sessions.iter().any(|session| session.id == id));
                 self.fetch_details_at_work(&before, cx);
                 self.note_finished_runs(&before);
+                self.note_recent_runs();
                 self.bring_up_started_runs(&before, cx);
                 // The saved layout decides what goes on screen first.
                 if self.layout_received {
@@ -700,8 +702,6 @@ impl Workspace {
         self.unread.remove(&id);
         if !is_draft(id) {
             self.last_terminal = Some(id);
-            self.recent_tabs.retain(|recent| *recent != id);
-            self.recent_tabs.insert(0, id);
         }
     }
 
