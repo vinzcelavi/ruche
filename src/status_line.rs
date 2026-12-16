@@ -2,11 +2,11 @@
 //! account, the model, the effort and how full the context is.
 //!
 //! The line comes from the user's own script and looks like two rows,
-//! `[ruche]:main · Opus 5.5 / xhigh · history` over
-//! `ctx ━━━━━━━━━─────────── 47.2% · 5h ━━━─────── 32% · 7d ━━──────── 18%`,
-//! or like ` celavi  Opus 5.5 xhigh ctx 53% history`, the account on a
-//! background of its own. With another script, whatever is not recognized is
-//! left out.
+//! ` Opus 5.5  xhigh   ~/code/ruche   main  ✓  history ` over
+//! `ctx ▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱ 47.2% · $0.42 · 8m 47s`, each of the first row's
+//! words on a background of its own, or like
+//! ` celavi  Opus 5.5 xhigh ctx 53% history`, only the account on one. With
+//! another script, whatever is not recognized is left out.
 
 use crate::protocol::{Cell, Color, Line, flags};
 
@@ -55,10 +55,10 @@ pub fn read(lines: &[Line], cols: usize) -> Option<StatusLine> {
     parse(&cells)
 }
 
-/// A bar of the script's gauges: heavy strokes as far as it is full, light
-/// ones after.
+/// The bar of the script's gauge: full parallelograms as far as the context
+/// goes, empty ones after.
 fn is_gauge(word: &str) -> bool {
-    word.chars().all(|c| matches!(c, '━' | RULE))
+    word.chars().all(|c| matches!(c, '▰' | '▱'))
 }
 
 fn parse(cells: &[Cell]) -> Option<StatusLine> {
@@ -76,8 +76,33 @@ fn parse(cells: &[Cell]) -> Option<StatusLine> {
     };
     let (badge, rest) = cells[start..].split_at(badge_length);
     let badge_name = text(badge).trim().to_string();
+    // A badge that other badges follow is the model's; one that words follow
+    // is the account's.
+    let model_first = !badge_name.is_empty()
+        && rest
+            .iter()
+            .find(|cell| cell.c != ' ' || cell.bg != Color::Background)
+            .is_some_and(|cell| cell.bg != Color::Background);
     let rest = text(rest);
     let mut words: Vec<&str> = rest.split_whitespace().collect();
+
+    // `ctx`, its gauge if it has one, then the percentage.
+    let context = words
+        .iter()
+        .position(|word| *word == "ctx")
+        .and_then(|index| words[index + 1..].iter().find(|word| !is_gauge(word)))
+        .and_then(|word| word.strip_suffix('%')?.parse::<f32>().ok())
+        .map(|percent| percent.round() as u8);
+    if model_first {
+        // The effort's badge is the next one.
+        let effort = words.first().filter(|word| EFFORTS.contains(word));
+        return Some(StatusLine {
+            account: None,
+            model: Some(badge_name),
+            effort: effort.map(|effort| effort.to_string()),
+            context,
+        });
+    }
 
     let mut account = (!badge_name.is_empty()).then(|| Account {
         name: badge_name,
@@ -100,39 +125,22 @@ fn parse(cells: &[Cell]) -> Option<StatusLine> {
         words.drain(..plain);
     }
 
-    // `ctx`, its gauge if it has one, then the percentage.
-    let context = words
-        .iter()
-        .position(|word| *word == "ctx")
-        .and_then(|index| words[index + 1..].iter().find(|word| !is_gauge(word)))
-        .and_then(|word| word.strip_suffix('%')?.parse::<f32>().ok())
-        .map(|percent| percent.round() as u8);
-    // Where Claude is, `[folder]:branch`, comes first.
-    let place = words
-        .first()
-        .is_some_and(|word| word.starts_with('[') && word.contains(']'));
-    if account.is_none() && context.is_none() && !place {
+    if account.is_none() && context.is_none() {
         return None;
     }
-    let words = match &words[usize::from(place)..] {
-        ["·", rest @ ..] => rest,
-        rest => rest,
-    };
-    // The model runs to a separator, the context, the word `history` or a
-    // badge. The effort follows a slash, or ends the model.
+    // The model is what comes before the context, or before a badge.
     let end = words
         .iter()
-        .position(|word| matches!(*word, "·" | "/" | "ctx" | "history") || word.starts_with('['))
+        .position(|word| matches!(*word, "ctx" | "history") || word.starts_with('['))
         .unwrap_or(words.len());
-    let mut model = words[..end].to_vec();
-    let effort = match &words[end..] {
-        ["/", effort, ..] => EFFORTS.contains(effort).then_some(*effort),
-        _ => model.pop_if(|word| EFFORTS.contains(word)),
-    };
+    words.truncate(end);
+    let effort = words
+        .pop_if(|word| EFFORTS.contains(word))
+        .map(str::to_string);
     Some(StatusLine {
         account,
-        model: (!model.is_empty()).then(|| model.join(" ")),
-        effort: effort.map(str::to_string),
+        model: (!words.is_empty()).then(|| words.join(" ")),
+        effort,
         context,
     })
 }
@@ -215,14 +223,41 @@ mod tests {
         );
     }
 
+    /// A row of words, each on its background, `Color::Background` for none.
+    fn boxes(parts: &[(&str, Color)]) -> Line {
+        let cells = parts.iter().flat_map(|(text, bg)| {
+            text.chars().map(|c| Cell {
+                c,
+                bg: *bg,
+                ..Cell::default()
+            })
+        });
+        Line {
+            cells: cells.collect(),
+            wrapped: false,
+        }
+    }
+
     #[test]
     fn both_rows_are_read() {
-        let place = plain("  [ruche]:main · Opus 5.5 / xhigh · history");
-        let gauges =
-            plain("  ctx ━━━━━━━━━─────────── 47.2% · 5h ━━━─────── 32% · 7d ━━──────── 18%");
+        const NONE: Color = Color::Background;
+        let (model, effort) = (Color::Rgb(94, 46, 160), Color::Rgb(58, 28, 102));
+        let (folder, branch) = (Color::Rgb(18, 88, 135), Color::Rgb(52, 82, 20));
+        let first = boxes(&[
+            ("  ", NONE),
+            (" Opus 5.5 ", model),
+            (" xhigh ", effort),
+            (" ", NONE),
+            (" ~/code/ruche ", folder),
+            (" ", NONE),
+            (" main ", branch),
+            (" ✓ ", NONE),
+            (" history ", Color::Indexed(237)),
+        ]);
+        let gauge = plain("  ctx ▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱ 47.2% · $0.42 · 8m 47s");
         let mode = plain("  ⏵⏵ auto mode on (shift+tab to cycle)");
         assert_eq!(
-            read(&screen(vec![place, gauges, mode]), 60),
+            read(&screen(vec![first, gauge, mode]), 60),
             Some(StatusLine {
                 account: None,
                 model: Some("Opus 5.5".to_string()),
@@ -230,12 +265,13 @@ mod tests {
                 context: Some(47),
             })
         );
-        // Before the first answer, the first row alone; outside git, no branch.
-        let first = read(&screen(vec![plain("  [tmp] · Haiku 5.5 · history")]), 60).unwrap();
+        // Before the first answer, no context yet; a model without effort.
+        let first = boxes(&[(" Haiku 5.5 ", model), (" ", NONE), (" /tmp ", folder)]);
+        let first = read(&screen(vec![first, plain("$0.00 · 4s")]), 60).unwrap();
         assert_eq!(first.model.as_deref(), Some("Haiku 5.5"));
         assert_eq!((first.effort, first.context), (None, None));
-        let full = plain("  ctx ━━━━━━━━━━━━━━━━━━━━ 99.6%");
-        let full = read(&screen(vec![plain("  [x]:y · Opus 5.5 / max"), full]), 60).unwrap();
+        let full = boxes(&[(" Opus 5.5 ", model), (" max ", effort)]);
+        let full = read(&screen(vec![full, plain("ctx ▰▰▰▰▰▰▰▰ 99.6%")]), 60).unwrap();
         assert_eq!(
             (full.effort.as_deref(), full.context),
             (Some("max"), Some(100))
