@@ -10,6 +10,7 @@ pub const CLOSE: &str = "icons/close.svg";
 pub const GEAR: &str = "icons/gear-six.svg";
 pub const FOLDER: &str = "icons/folder.svg";
 pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
+pub const FOLDER_PLUS: &str = "icons/folder-plus.svg";
 pub const GIT_BRANCH: &str = "icons/git-branch.svg";
 pub const TERMINAL: &str = "icons/terminal.svg";
 pub const PENCIL: &str = "icons/pencil-simple.svg";
@@ -26,7 +27,7 @@ pub const BEE: &str = "icon/bee.svg";
 /// would not show on a light card.
 pub const BEE_OUTLINED: &str = "icon/bee-outlined.svg";
 
-const ICONS: [(&str, &[u8]); 14] = [
+const ICONS: [(&str, &[u8]); 15] = [
     (PLUS, include_bytes!("../../assets/icons/plus.svg")),
     (CLOSE, include_bytes!("../../assets/icons/close.svg")),
     (GEAR, include_bytes!("../../assets/icons/gear-six.svg")),
@@ -34,6 +35,10 @@ const ICONS: [(&str, &[u8]); 14] = [
     (
         FOLDER_OPEN,
         include_bytes!("../../assets/icons/folder-open.svg"),
+    ),
+    (
+        FOLDER_PLUS,
+        include_bytes!("../../assets/icons/folder-plus.svg"),
     ),
     (
         GIT_BRANCH,
@@ -89,6 +94,7 @@ mod tests {
             GEAR,
             FOLDER,
             FOLDER_OPEN,
+            FOLDER_PLUS,
             GIT_BRANCH,
             TERMINAL,
             PENCIL,
@@ -103,6 +109,6 @@ mod tests {
             assert!(bytes.starts_with(b"<svg"), "{path}");
         }
         assert!(Assets.load("icons/nope.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), 12);
+        assert_eq!(Assets.list("icons/").unwrap().len(), 13);
     }
 }

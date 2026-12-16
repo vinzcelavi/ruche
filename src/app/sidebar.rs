@@ -1149,11 +1149,11 @@ impl Workspace {
             .filter_map(|row| match row {
                 BlockRow::Label(label) => Some(self.section_label(label).into_any_element()),
                 BlockRow::Projects => {
-                    let add_project =
-                        self.small_button("add-project", assets::PLUS)
-                            .on_click(cx.listener(|workspace, _, window, cx| {
-                                workspace.choose_project(window, cx);
-                            }));
+                    let add_project = self
+                        .small_button("add-project", assets::FOLDER_PLUS)
+                        .on_click(cx.listener(|workspace, _, window, cx| {
+                            workspace.choose_project(window, cx);
+                        }));
                     Some(
                         self.section_label("PROJECTS")
                             .child(add_project)
