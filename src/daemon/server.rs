@@ -23,7 +23,7 @@ use crate::groups::Groups;
 use crate::layout::SavedLayout;
 use crate::paths;
 use crate::protocol::{
-    self, ClaudeState, ClientMessage, HookEvent, ServerMessage, SessionId, SessionInfo,
+    self, Activity, ClaudeState, ClientMessage, HookEvent, ServerMessage, SessionId, SessionInfo,
     SessionKind, read_frame, write_frame,
 };
 use crate::settings::{Settings, expand_tilde};
@@ -68,6 +68,8 @@ struct Client {
     stream: UnixStream,
     /// Asked to be told what the shells run.
     watches_processes: bool,
+    /// Asked to be told what Claude does in each session.
+    watches_activity: bool,
 }
 
 #[derive(Default)]
@@ -100,6 +102,34 @@ impl State {
 
     fn broadcast(&self, message: &ServerMessage) {
         for client in self.clients.values() {
+            let _ = client.sender.send(message.clone());
+        }
+    }
+
+    /// What Claude does in each session that tells something.
+    fn activities(&self) -> Vec<Activity> {
+        self.sessions
+            .iter()
+            .filter_map(|session| {
+                let state = session.state();
+                (state.doing.is_some() || state.checklist.is_some()).then(|| Activity {
+                    id: session.id(),
+                    doing: state.doing.clone(),
+                    checklist: state.checklist.clone(),
+                    checklist_edits: state.checklist_edits,
+                })
+            })
+            .collect()
+    }
+
+    /// Tells the clients that watch what Claude does.
+    fn tell_activities(&self) {
+        let message = ServerMessage::Activities(self.activities());
+        for client in self
+            .clients
+            .values()
+            .filter(|client| client.watches_activity)
+        {
             let _ = client.sender.send(message.clone());
         }
     }
@@ -382,6 +412,7 @@ fn serve_client(inner: &Arc<Inner>, stream: UnixStream) -> io::Result<()> {
                 sender: sender.clone(),
                 stream: stream.try_clone()?,
                 watches_processes: false,
+                watches_activity: false,
             },
         );
         id
@@ -541,9 +572,11 @@ impl Inner {
                 message,
                 cwd,
                 config_dir,
+                doing,
+                checklist,
             } => {
                 let session = session(id)?;
-                let (conversation_changed, state_change, cwd_changed) = {
+                let (conversation_changed, state_change, cwd_changed, activity_changed) = {
                     let mut session_state = session.state();
                     // Any hook can tell which conversation the tab holds; it
                     // changes when the user resumes another one or clears.
@@ -571,7 +604,39 @@ impl Inner {
                         }
                         _ => session_state.report_claude_cwd(cwd.map(PathBuf::from)),
                     };
-                    (conversation_changed, state_change, cwd_changed)
+                    let before = (
+                        session_state.doing.clone(),
+                        session_state.checklist.clone(),
+                        session_state.checklist_edits,
+                    );
+                    // Another conversation works through another checklist.
+                    if conversation_changed {
+                        session_state.checklist = None;
+                        session_state.doing = None;
+                    }
+                    match event {
+                        HookEvent::PreToolUse => session_state.doing = doing,
+                        HookEvent::UserPromptSubmit | HookEvent::Stop | HookEvent::SessionEnd => {
+                            session_state.doing = None
+                        }
+                        _ => {}
+                    }
+                    if let Some(checklist) = checklist {
+                        session_state.checklist = Some(checklist);
+                        session_state.checklist_edits += 1;
+                    }
+                    let activity_changed = before
+                        != (
+                            session_state.doing.clone(),
+                            session_state.checklist.clone(),
+                            session_state.checklist_edits,
+                        );
+                    (
+                        conversation_changed,
+                        state_change,
+                        cwd_changed,
+                        activity_changed,
+                    )
                 };
                 let mut state = self.state.lock().unwrap();
                 if let Some(next) = state_change {
@@ -585,6 +650,9 @@ impl Inner {
                     self.announce(&mut state);
                 } else if conversation_changed {
                     self.persist(&mut state);
+                }
+                if activity_changed {
+                    state.tell_activities();
                 }
             }
             ClientMessage::GetPromptHistory { id } => {
@@ -630,6 +698,13 @@ impl Inner {
             }
             ClientMessage::GetVersion => {
                 let _ = sender.send(ServerMessage::Version(protocol::VERSION));
+            }
+            ClientMessage::WatchActivity => {
+                let mut state = self.state.lock().unwrap();
+                if let Some(client) = state.clients.get_mut(&client) {
+                    client.watches_activity = true;
+                }
+                let _ = sender.send(ServerMessage::Activities(state.activities()));
             }
             ClientMessage::WatchProcesses => {
                 let mut state = self.state.lock().unwrap();

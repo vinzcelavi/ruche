@@ -3,9 +3,11 @@
 //! a word on stdout (Claude would read it), never a wait.
 
 use std::io::{IsTerminal, Read};
+use std::path::Path;
 
 use serde_json::Value;
 
+use crate::checklist;
 use crate::client::Connection;
 use crate::daemon::DaemonConfig;
 use crate::paths::home_dir;
@@ -16,6 +18,9 @@ const MAX_PAYLOAD: u64 = 1024 * 1024;
 
 /// A question longer than this is cut, in the notification that asks it.
 const QUESTION_LENGTH: usize = 200;
+
+/// What Claude does is cut past this many characters.
+const DOING_LENGTH: usize = 80;
 
 /// What Ruche keeps of a hook's payload.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -30,6 +35,10 @@ pub struct HookPayload {
     pub idle: bool,
     /// The question Claude's turn ends on, if it ends on one.
     pub question: Option<String>,
+    /// What the tool call does, in a few words.
+    pub doing: Option<String>,
+    /// The Markdown file the tool call writes to.
+    pub markdown: Option<String>,
 }
 
 /// How many lines of text, from the end of a message, may ask the question.
@@ -80,7 +89,83 @@ pub fn parse_payload(stdin: &str) -> HookPayload {
         cwd: text("cwd"),
         idle: json["notification_type"] == "idle_prompt",
         question: text("last_assistant_message").and_then(|message| question(&message)),
+        doing: text("tool_name").map(|tool| doing(&tool, &json["tool_input"])),
+        markdown: text("tool_name").and_then(|tool| markdown(&tool, &json["tool_input"])),
     }
+}
+
+/// What a tool call does, in a few words: the description Claude gives a
+/// command or an agent, else the tool and what it works on.
+fn doing(tool: &str, input: &Value) -> String {
+    let text = |key: &str| {
+        input[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let file = || {
+        text("file_path")
+            .or(text("notebook_path"))
+            .map(|path| path.rsplit('/').next().unwrap_or(path))
+    };
+    let described = match tool {
+        "Bash" => text("description")
+            .map(str::to_string)
+            .or_else(|| text("command").map(|command| format!("Run {command}"))),
+        "Agent" | "Task" => text("description").map(str::to_string),
+        "Edit" | "MultiEdit" | "NotebookEdit" => file().map(|file| format!("Edit {file}")),
+        "Write" => file().map(|file| format!("Write {file}")),
+        "Read" => file().map(|file| format!("Read {file}")),
+        "Grep" => text("pattern").map(|pattern| format!("Search for {pattern}")),
+        "Glob" => text("pattern").map(|pattern| format!("Find {pattern}")),
+        "WebFetch" => text("url").map(|url| {
+            let url = url.split_once("://").map_or(url, |(_, rest)| rest);
+            format!("Fetch {url}")
+        }),
+        "WebSearch" => text("query").map(|query| format!("Search the web for {query}")),
+        "Skill" => text("skill").map(|skill| format!("Use the {skill} skill")),
+        _ => None,
+    };
+    // An MCP tool: `mcp__server__tool_name`.
+    let described = described.unwrap_or_else(|| {
+        match tool
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.split_once("__"))
+        {
+            Some((server, name)) => format!("{} · {server}", name.replace('_', " ")),
+            None => tool.to_string(),
+        }
+    });
+    let words = described.split_whitespace().collect::<Vec<_>>().join(" ");
+    match words.char_indices().nth(DOING_LENGTH) {
+        Some((cut, _)) => format!("{}…", &words[..cut]),
+        None => words,
+    }
+}
+
+/// The Markdown file a tool call writes to, if it does.
+fn markdown(tool: &str, input: &Value) -> Option<String> {
+    if !matches!(tool, "Edit" | "MultiEdit" | "Write") {
+        return None;
+    }
+    let path = input["file_path"].as_str()?;
+    path.to_ascii_lowercase()
+        .ends_with(".md")
+        .then(|| path.to_string())
+}
+
+/// `path`, relative to `cwd` unless absolute.
+fn absolute(path: &str, cwd: Option<&str>) -> String {
+    Path::new(cwd.unwrap_or("/"))
+        .join(path)
+        .display()
+        .to_string()
+}
+
+/// Whether the file at `path` is a checklist that a run goes through.
+fn is_checklist(path: &str) -> bool {
+    std::fs::read_to_string(path)
+        .is_ok_and(|text| checklist::parse(&text).len() >= checklist::MIN_POINTS)
 }
 
 /// The hook events Ruche registers, by the name Claude Code gives them.
@@ -92,6 +177,7 @@ pub fn event_from_name(name: &str) -> Option<HookEvent> {
         "Notification" => HookEvent::Notification,
         "Stop" => HookEvent::Stop,
         "SessionEnd" => HookEvent::SessionEnd,
+        "PreToolUse" => HookEvent::PreToolUse,
         _ => return None,
     })
 }
@@ -126,6 +212,13 @@ pub fn request(
         HookEvent::Notification if payload.idle => return None,
         event => (event, payload.message),
     };
+    let doing = payload.doing.filter(|_| event == HookEvent::PreToolUse);
+    // Edited, so the file is there to read.
+    let checklist = payload
+        .markdown
+        .filter(|_| event == HookEvent::PostToolUse)
+        .map(|path| absolute(&path, payload.cwd.as_deref()))
+        .filter(|path| is_checklist(path));
     Some(ClientMessage::Hook {
         id,
         event,
@@ -133,6 +226,8 @@ pub fn request(
         message,
         cwd: payload.cwd,
         config_dir: Some(config_dir),
+        doing,
+        checklist,
     })
 }
 
@@ -286,6 +381,8 @@ mod tests {
                 message: None,
                 cwd: Some("/Users/someone/code".to_string()),
                 config_dir: config_dir(),
+                doing: None,
+                checklist: None,
             })
         );
         assert_eq!(
@@ -297,6 +394,8 @@ mod tests {
                 message: Some("Claude needs your permission to use Bash".to_string()),
                 cwd: Some("/Users/someone/code".to_string()),
                 config_dir: config_dir(),
+                doing: None,
+                checklist: None,
             })
         );
         // Idle for a minute: nothing new.
@@ -335,8 +434,77 @@ mod tests {
             "Notification",
             "Stop",
             "SessionEnd",
+            "PreToolUse",
         ] {
             assert!(event_from_name(name).is_some());
         }
+    }
+
+    #[test]
+    fn what_claude_does_in_a_few_words() {
+        let doing = |tool: &str, input: &str| doing(tool, &serde_json::from_str(input).unwrap());
+        let described = r#"{"command":"cargo test","description":"Run the tests"}"#;
+        assert_eq!(doing("Bash", described), "Run the tests");
+        assert_eq!(
+            doing("Bash", r#"{"command":"cargo  test\n--lib"}"#),
+            "Run cargo test --lib"
+        );
+        assert_eq!(
+            doing("Edit", r#"{"file_path":"/x/src/app/runs.rs"}"#),
+            "Edit runs.rs"
+        );
+        let fetch = r#"{"url":"https://inspora.design/archive"}"#;
+        assert_eq!(doing("WebFetch", fetch), "Fetch inspora.design/archive");
+        assert_eq!(
+            doing("mcp__claude-artifacts__publish_files", "{}"),
+            "publish files · claude-artifacts"
+        );
+        assert_eq!(doing("TodoWrite", "null"), "TodoWrite");
+        let long = doing(
+            "Agent",
+            &format!(r#"{{"description":"{}"}}"#, "a ".repeat(60)),
+        );
+        assert_eq!(long.chars().count(), DOING_LENGTH + 1);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_checklist_written_by_a_tool_is_told_once_written() {
+        let dir = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp"))
+            .join(format!("hook-checklist-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("docs/TODO.md"), "- [x] one\n- [ ] two\n").unwrap();
+        std::fs::write(dir.join("README.md"), "# Ruche\n- [ ] alone\n").unwrap();
+        let payload = |tool: &str, file: &str| {
+            POST_TOOL_USE
+                .replace("/Users/someone/code", &dir.display().to_string())
+                .replace(
+                    r#""tool_name":"Bash","tool_input":{"command":"ls"}"#,
+                    &format!(r#""tool_name":"{tool}","tool_input":{{"file_path":"{file}"}}"#),
+                )
+        };
+        let hook = |event: &str, stdin: &str| match request(event, Some("7"), stdin, String::new())
+        {
+            Some(ClientMessage::Hook {
+                doing, checklist, ..
+            }) => (doing, checklist),
+            other => panic!("{other:?}"),
+        };
+        let todo = dir.join("docs/TODO.md").display().to_string();
+        let edit = payload("Edit", &todo);
+        assert_eq!(hook("PostToolUse", &edit), (None, Some(todo.clone())));
+        // Relative to Claude's directory, and told whole.
+        let relative = payload("Write", "docs/TODO.md");
+        assert_eq!(hook("PostToolUse", &relative), (None, Some(todo.clone())));
+        // Before the tool runs: only what it is about to do.
+        assert_eq!(
+            hook("PreToolUse", &edit),
+            (Some("Edit TODO.md".to_string()), None)
+        );
+        // One box is no checklist; a read writes nothing.
+        let readme = dir.join("README.md").display().to_string();
+        assert_eq!(hook("PostToolUse", &payload("Edit", &readme)), (None, None));
+        assert_eq!(hook("PostToolUse", &payload("Read", &todo)), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

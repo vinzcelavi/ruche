@@ -10,9 +10,10 @@ use serde_json::{Map, Value, json};
 use super::store::write_atomically;
 
 /// The hook events Ruche listens to.
-pub const HOOK_EVENTS: [&str; 6] = [
+pub const HOOK_EVENTS: [&str; 7] = [
     "SessionStart",
     "UserPromptSubmit",
+    "PreToolUse",
     "PostToolUse",
     "Notification",
     "Stop",

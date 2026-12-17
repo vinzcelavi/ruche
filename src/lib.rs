@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod box_drawing;
+pub mod checklist;
 pub mod client;
 pub mod daemon;
 pub mod edit;

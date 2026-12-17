@@ -105,6 +105,8 @@ sessions only; **never edit the user's `~/.claude/settings.json`**.
 | `UserPromptSubmit` | working |
 | `Notification` | waiting for you (a permission for instance); nothing for the idle reminder |
 | `Stop` | done, or waiting for you when the turn ends on a question |
+| `PreToolUse` | what Claude is about to do: the description it gives a command, else the tool and its file |
+| `PostToolUse` | working again after a permission; the Markdown checklist a tool just wrote, if it has two boxes or more |
 
 The hook reads its JSON on stdin and `RUCHE_SESSION_ID` from the environment.
 It must return fast and never block Claude, even when the daemon is down.

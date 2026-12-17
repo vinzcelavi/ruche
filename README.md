@@ -246,6 +246,19 @@ A tab whose Claude finished while you were elsewhere gets a dot at the end of
 its title, in the honey of Ruche's bee, until you come to it; a collapsed
 project shows the dot of its tabs.
 
+When Claude works through a Markdown checklist, as `/next` and `/afk` do with
+`docs/TODO.md`, its tab fills from the left as far as the run went, with the
+count of points done (`52/71`) beside the title: in Claude's color while it
+works, yellow while it waits for you, green once no point is left, gray when it
+stopped halfway. The checklist is the last Markdown file with two boxes or more
+that Claude wrote in the conversation; sections whose heading starts with
+"Later", "Ideas", "To discuss" (or "Plus tard", "Idées", "À discuter") do not
+count, and a point marked ⛔ is blocked. Rest on the tab: its card shows the
+run, the points done last (with how long ago, when Ruche saw them ticked), the
+point being worked on with what Claude is about to do, the next ones, and the
+blocked ones. Needs the daemon of this version: "Quit and Stop All Sessions"
+once.
+
 While Claude works in a tab, a band of light crosses its title, over and over.
 In a project, or among the tabs in none, a tab where Claude starts working
 moves to the top, and stays there once Claude is done: the latest runs gather

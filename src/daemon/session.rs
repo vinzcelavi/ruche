@@ -130,6 +130,12 @@ pub struct State {
     foreground_cwd: Option<PathBuf>,
     /// What Claude is doing here, as told by its hooks.
     pub claude_state: Option<ClaudeState>,
+    /// What Claude is about to do, while it works: "Run the tests".
+    pub doing: Option<String>,
+    /// The Markdown checklist Claude last edited in this conversation, and
+    /// how many times it did.
+    pub checklist: Option<String>,
+    pub checklist_edits: u32,
     pub size: WindowSize,
     /// `None` while the child runs; then its exit code, itself `None` when it
     /// was killed by a signal or could not be reaped.
@@ -257,6 +263,9 @@ impl Session {
                 hook_cwd: None,
                 foreground_cwd: None,
                 claude_state: None,
+                doing: None,
+                checklist: None,
+                checklist_edits: 0,
                 size,
                 exited: None,
                 generation: 0,
@@ -639,6 +648,7 @@ fn read_loop(shared: &Shared, listener: &Listener, mut reader: File, mut writer:
     let mut state = shared.state.lock().unwrap();
     state.exited = Some(status);
     state.claude_state = None;
+    state.doing = None;
     state.forget_claude_cwd();
     state.generation += 1;
     drop(state);

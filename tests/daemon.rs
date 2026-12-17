@@ -1652,6 +1652,8 @@ fn a_claude_tab_shows_the_directory_its_hooks_report() {
                 message: None,
                 cwd: cwd.map(str::to_string),
                 config_dir: None,
+                doing: None,
+                checklist: None,
             })
             .unwrap();
     };
@@ -1714,6 +1716,8 @@ fn a_claude_tab_follows_claude_into_a_worktree() {
                 message: None,
                 cwd: Some(launch.clone()),
                 config_dir: None,
+                doing: None,
+                checklist: None,
             })
             .unwrap();
     };

@@ -15,8 +15,10 @@ use gpui::{
 use super::assets;
 use super::link;
 use super::prompt_history::{CLOSE_DELAY, COPIED_DURATION};
+use super::runs::Run;
 use super::sidebar::{LABEL_SCALE, display_title, short_path};
 use super::workspace::Workspace;
+use crate::checklist::{Point, PointState};
 use crate::git_branch;
 use crate::protocol::{ClaudeState, Color, SessionId, SessionInfo, SessionKind};
 use crate::status_line::{self, StatusLine};
@@ -71,6 +73,31 @@ const SWITCH_DELAY: Duration = Duration::from_millis(150);
 const CONTEXT_WARNING: u8 = 70;
 const CONTEXT_ERROR: u8 = 85;
 
+/// The run of a checklist: its bar, the space between its parts, and the
+/// track it fills.
+const RUN_BAR_HEIGHT: f32 = 4.0;
+const RUN_BAR_GAP: f32 = 2.0;
+const RUN_TRACK_ALPHA: f32 = 0.08;
+
+/// Its points: how many done ones and next ones show around the one worked
+/// on, their lines, and their marks.
+const DONE_SHOWN: usize = 3;
+const NEXT_SHOWN: usize = 2;
+const BLOCKED_SHOWN: usize = 2;
+const POINT_HEIGHT: f32 = 22.0;
+const POINT_GAP: f32 = 8.0;
+const POINT_MARK_SIZE: f32 = 12.0;
+const NEXT_MARK_SIZE: f32 = 7.0;
+const DONE_MARK_ALPHA: f32 = 0.75;
+
+/// The point worked on stands on the run's color, this strong, wider than the
+/// other lines by its padding.
+const CURRENT_ALPHA: f32 = 0.12;
+const CURRENT_PADDING: f32 = 6.0;
+
+/// The run's smaller text, its counts and times, relative to the UI font size.
+const RUN_SMALL_SCALE: f32 = 0.6875;
+
 /// What the daemon's list does not tell of a tab.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct TabDetails {
@@ -78,6 +105,27 @@ pub(super) struct TabDetails {
     worktree: Option<git_branch::Worktree>,
     /// As last seen: Claude hides it behind its dialogs.
     status: Option<StatusLine>,
+}
+
+/// `parts`, with what `separator` makes between each two.
+fn joined(parts: Vec<gpui::Div>, separator: impl Fn() -> gpui::Div) -> Vec<gpui::Div> {
+    let mut joined = Vec::new();
+    for (index, part) in parts.into_iter().enumerate() {
+        if index > 0 {
+            joined.push(separator());
+        }
+        joined.push(part);
+    }
+    joined
+}
+
+/// How long ago something was seen happen, in a few characters.
+fn ago(elapsed: Duration) -> String {
+    match elapsed.as_secs() / 60 {
+        0 => "<1 min".to_string(),
+        minutes @ 1..60 => format!("{minutes} min"),
+        minutes => format!("{} h {:02}", minutes / 60, minutes % 60),
+    }
 }
 
 /// The last `columns` characters of a name, an ellipsis in place of the first
@@ -442,13 +490,276 @@ impl Workspace {
             )
             .children(branch)
             .children(exited.map(|exited| detail().child(SharedString::from(exited))))
-            .children(chips);
+            .children(chips)
+            .children(
+                self.tab_run(session)
+                    .map(|run| self.run_section(session, run)),
+            );
         deferred(
             anchored()
                 .snap_to_window_with_margin(px(WINDOW_MARGIN))
                 .child(card),
         )
         .with_priority(1)
+    }
+
+    /// The checklist Claude works through: how far it is, the points done
+    /// last, the one worked on with what Claude is about to do, the next ones,
+    /// and those that are blocked.
+    fn run_section(&self, session: &SessionInfo, run: &Run) -> gpui::Div {
+        let theme = &self.theme;
+        let small = px(self.settings.ui_font_size * RUN_SMALL_SCALE);
+        let color = self.run_color(session, run);
+        let now = Instant::now();
+        let total = run.points.len();
+        let done = run.count(PointState::Done);
+        let blocked = run.count(PointState::Blocked);
+        let to_go = total - done - blocked;
+        let share = |count: usize| relative(count as f32 / total as f32);
+
+        // The checklist, from the tab's folder when it is in there.
+        let home = crate::paths::home_dir().display().to_string();
+        let path = match Path::new(&run.path).strip_prefix(&session.cwd) {
+            Ok(inside) => inside.display().to_string(),
+            Err(_) => short_path(&run.path, &home),
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(POINT_GAP))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(self.settings.buffer_font_family.clone())
+                    .text_size(small)
+                    .text_color(theme.text_faint())
+                    .child(path),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(done.to_string())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(theme.text_muted)
+                            .child(format!(" / {total}")),
+                    ),
+            );
+        let part = |count: usize, color: Rgba| {
+            div()
+                .flex_none()
+                .h_full()
+                .w(share(count))
+                .rounded(px(RUN_BAR_HEIGHT / 2.0))
+                .bg(color)
+        };
+        let bar = div()
+            .flex()
+            .gap(px(RUN_BAR_GAP))
+            .h(px(RUN_BAR_HEIGHT))
+            .rounded(px(RUN_BAR_HEIGHT / 2.0))
+            .overflow_hidden()
+            .bg(Rgba {
+                a: RUN_TRACK_ALPHA,
+                ..theme.text
+            })
+            .when(done > 0, |bar| bar.child(part(done, color)))
+            .when(blocked > 0, |bar| bar.child(part(blocked, theme.error)));
+        let mut counts = Vec::new();
+        if blocked > 0 {
+            counts.push(
+                div()
+                    .text_color(theme.error)
+                    .child(format!("{blocked} blocked")),
+            );
+        }
+        counts.push(div().child(match to_go {
+            0 => "All done".to_string(),
+            _ => format!("{to_go} to go"),
+        }));
+        let counts = div()
+            .flex()
+            .gap(px(DETAIL_GAP))
+            .text_size(small)
+            .text_color(theme.text_muted)
+            .children(joined(counts, || div().child("·")));
+
+        // Around the point worked on, in the checklist's order.
+        let current = run
+            .points
+            .iter()
+            .position(|point| point.state == PointState::Open);
+        let before = &run.points[..current.unwrap_or(total)];
+        let mut done_last: Vec<&Point> = before
+            .iter()
+            .filter(|point| point.state == PointState::Done)
+            .rev()
+            .take(DONE_SHOWN)
+            .collect();
+        done_last.reverse();
+        let next: Vec<&Point> = current
+            .map(|at| {
+                run.points[at + 1..]
+                    .iter()
+                    .filter(|point| point.state == PointState::Open)
+                    .take(NEXT_SHOWN)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let line = || {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(POINT_GAP))
+                .h(px(POINT_HEIGHT))
+        };
+        let label = |point: &Point| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(point.label.clone())
+        };
+        let time = |elapsed: Duration| div().flex_none().text_size(small).child(ago(elapsed));
+        let mark = || {
+            div()
+                .flex_none()
+                .size(px(POINT_MARK_SIZE))
+                .flex()
+                .items_center()
+                .justify_center()
+        };
+        let done_lines = done_last.into_iter().map(|point| {
+            line()
+                .text_color(theme.text_faint())
+                .child(
+                    svg()
+                        .flex_none()
+                        .path(assets::CHECK)
+                        .size(px(POINT_MARK_SIZE))
+                        .text_color(Rgba {
+                            a: DONE_MARK_ALPHA,
+                            ..theme.success
+                        }),
+                )
+                .child(label(point))
+                .children(
+                    run.ticked_at
+                        .get(&point.label)
+                        .map(|ticked| time(now - *ticked)),
+                )
+        });
+        let current_block = current.map(|at| {
+            let doing = self.doing(session.id).map(str::to_string);
+            div()
+                .debug_selector(|| "run-current".to_string())
+                .flex()
+                .flex_col()
+                .mx(px(-CURRENT_PADDING))
+                .px(px(CURRENT_PADDING))
+                .rounded(px(8.0))
+                .bg(Rgba {
+                    a: CURRENT_ALPHA,
+                    ..color
+                })
+                .child(
+                    line()
+                        .child(mark().children(self.render_status_of(session.id)))
+                        .child(label(&run.points[at]).font_weight(FontWeight::SEMIBOLD))
+                        .children(
+                            run.current_since()
+                                .map(|since| time(now - since).text_color(color)),
+                        ),
+                )
+                .children(doing.map(|doing| {
+                    div()
+                        .pl(px(POINT_MARK_SIZE + POINT_GAP))
+                        .pb(px(CURRENT_PADDING))
+                        .min_w_0()
+                        .truncate()
+                        .font_family(self.settings.buffer_font_family.clone())
+                        .text_size(small)
+                        .text_color(theme.text_muted)
+                        .child(doing)
+                }))
+        });
+        let next_lines = next.into_iter().map(|point| {
+            line()
+                .text_color(theme.text_muted)
+                .child(
+                    mark().child(
+                        div()
+                            .size(px(NEXT_MARK_SIZE))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.icon_muted),
+                    ),
+                )
+                .child(label(point))
+        });
+        let blocked_points: Vec<&Point> = run
+            .points
+            .iter()
+            .filter(|point| point.state == PointState::Blocked)
+            .collect();
+        let hidden = blocked_points.len().saturating_sub(BLOCKED_SHOWN);
+        let blocked_lines = blocked_points.into_iter().take(BLOCKED_SHOWN).map(|point| {
+            line()
+                .child(
+                    svg()
+                        .flex_none()
+                        .path(assets::PROHIBIT)
+                        .size(px(POINT_MARK_SIZE))
+                        .text_color(theme.error),
+                )
+                .child(label(point))
+        });
+        let blocked_footer = (blocked > 0).then(|| {
+            div()
+                .mt(px(CURRENT_PADDING))
+                .pt(px(POINT_GAP / 2.0))
+                .border_t_1()
+                .border_color(theme.border)
+                .flex()
+                .flex_col()
+                .children(blocked_lines)
+                .when(hidden > 0, |footer| {
+                    footer.child(
+                        div()
+                            .text_size(small)
+                            .text_color(theme.text_muted)
+                            .child(format!("{hidden} more blocked")),
+                    )
+                })
+        });
+
+        div()
+            .debug_selector(|| "tab-run".to_string())
+            .flex()
+            .flex_col()
+            .gap(px(DETAIL_GAP))
+            .mt(px(CURRENT_PADDING))
+            .pt(px(POINT_GAP))
+            .border_t_1()
+            .border_color(theme.border)
+            .child(header)
+            .child(bar)
+            .child(counts)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_size(px(self.settings.ui_font_size * DETAIL_SCALE))
+                    .children(done_lines)
+                    .children(current_block)
+                    .children(next_lines)
+                    .children(blocked_footer),
+            )
     }
 
     /// A branch, always on one line. One too long for the `room` there is loses
@@ -606,6 +917,92 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_run_fills_its_tab_and_shows_in_its_card(cx: &mut TestAppContext) {
+        use crate::protocol::{ClientMessage, HookEvent};
+
+        let (daemon, config) = start_daemon("tab-card-run");
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        let id = workspace.read_with(cx, |workspace, _| workspace.sessions[0].id);
+        let todo = config.state_dir.join("TODO.md");
+        let write = |text: &str| std::fs::write(&todo, text).unwrap();
+        write("- [x] one\n- [ ] two\n- [ ] ⛔ three\n- [ ] four\n");
+        // What Claude's hooks tell, as they would.
+        let hook = |event, doing: Option<&str>, checklist: bool| ClientMessage::Hook {
+            id,
+            event,
+            claude_session_id: None,
+            message: None,
+            cwd: None,
+            config_dir: None,
+            doing: doing.map(str::to_string),
+            checklist: checklist.then(|| todo.display().to_string()),
+        };
+        let send = |message: ClientMessage, cx: &mut VisualTestContext| {
+            workspace.update(cx, |workspace, cx| workspace.send(message, cx));
+        };
+        let done = |workspace: &Workspace| {
+            let session = &workspace.sessions[0];
+            workspace
+                .tab_run(session)
+                .map(|run| run.count(PointState::Done))
+        };
+        send(hook(HookEvent::UserPromptSubmit, None, false), cx);
+        send(
+            hook(HookEvent::PreToolUse, Some("Run the tests"), false),
+            cx,
+        );
+        send(hook(HookEvent::PostToolUse, None, true), cx);
+        wait_until(&workspace, cx, |workspace, _| done(workspace) == Some(1));
+
+        // A quarter done: the fill takes a quarter of the tab, the count shows.
+        let share = |cx: &mut VisualTestContext| {
+            let tab = drawn_bounds("tab-0", cx).unwrap();
+            drawn_bounds("run-fill", cx).unwrap().size.width / tab.size.width
+        };
+        assert!((share(cx) - 0.25).abs() < 0.01, "{}", share(cx));
+        assert!(drawn_bounds("run-count", cx).is_some());
+        write("- [x] one\n- [x] two\n- [ ] ⛔ three\n- [ ] four\n");
+        send(hook(HookEvent::PostToolUse, None, true), cx);
+        wait_until(&workspace, cx, |workspace, _| done(workspace) == Some(2));
+        assert!((share(cx) - 0.5).abs() < 0.01, "{}", share(cx));
+
+        // Its card tells the run, the point worked on first.
+        let tab = drawn_bounds("tab-0", cx).unwrap().center();
+        cx.simulate_mouse_move(tab, None, Modifiers::none());
+        cx.executor().advance_clock(OPEN_DELAY);
+        cx.run_until_parked();
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.tab_cards.details.contains_key(&id)
+        });
+        assert_eq!(open_card(&workspace, cx), Some(id));
+        let working = drawn_bounds("tab-run", cx).unwrap();
+        assert!(drawn_bounds("run-current", cx).is_some());
+
+        // Nothing left to work on but a blocked point: no point is current,
+        // and the card shows one more done in its place. (GPUI keeps the
+        // bounds of what is no longer drawn: the run's height tells.)
+        write("- [x] one\n- [x] two\n- [ ] ⛔ three\n- [x] four\n");
+        send(hook(HookEvent::PostToolUse, None, true), cx);
+        wait_until(&workspace, cx, |workspace, _| done(workspace) == Some(3));
+        let over = drawn_bounds("tab-run", cx).unwrap();
+        assert!(
+            over.size.height < working.size.height,
+            "{over:?} {working:?}"
+        );
+        daemon.shutdown();
+    }
+
+    #[test]
+    fn how_long_ago_in_a_few_characters() {
+        let minutes = |minutes: u64| ago(Duration::from_secs(minutes * 60 + 7));
+        assert_eq!(minutes(0), "<1 min");
+        assert_eq!(minutes(17), "17 min");
+        assert_eq!(minutes(134), "2 h 14");
+        assert_eq!(minutes(605), "10 h 05");
+    }
+
+    #[gpui::test]
     fn a_shaking_tab_whose_card_is_open_can_be_clicked(cx: &mut TestAppContext) {
         let (daemon, config) = start_daemon("tab-card-shaking");
         let (workspace, cx) = open_workspace(&config, cx);
@@ -757,6 +1154,8 @@ mod tests {
                 message: None,
                 cwd: Some(cwd.clone()),
                 config_dir: None,
+                doing: None,
+                checklist: None,
             };
             workspace.send(hook, cx);
         });
@@ -808,6 +1207,8 @@ mod tests {
                 message: None,
                 cwd: None,
                 config_dir: None,
+                doing: None,
+                checklist: None,
             };
             workspace.send(hook, cx);
         });

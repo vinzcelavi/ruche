@@ -8,8 +8,8 @@ use gpui::{
     Animation, AnimationExt, AnyElement, BorderStyle, Bounds, ClickEvent, ContentMask, Context,
     DragMoveEvent, FontWeight, HighlightStyle, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
     Rgba, SharedString, Stateful, StyledText, TextRun, Window, anchored, canvas, deferred, div,
-    fill, font, img, linear_color_stop, linear_gradient, point, prelude::*, px, quad, rgb, size,
-    svg,
+    fill, font, img, linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative,
+    rgb, size, svg,
 };
 
 use super::About;
@@ -19,9 +19,11 @@ use super::drafts::{Draft, is_draft};
 use super::pixel_sphere;
 use super::processes::{SHIMMER_CYCLE, band_light};
 use super::project_icons::PROJECT_ICON_SIZE;
+use super::runs::Run;
 use super::tab_card::{CARD_GAP, SLIDE_PAUSE, SLIDE_SPEED, slid};
 use super::tab_git::{Author, TabGit};
 use super::workspace::Workspace;
+use crate::checklist::PointState;
 use crate::groups::{Project, Section};
 use crate::protocol::{ClaudeState, SessionId, SessionInfo, SessionKind};
 use crate::settings::WaitingAnimation;
@@ -192,6 +194,15 @@ const TAB_PADDING_X: f32 = 10.0;
 
 /// Between the status icon and the text.
 const ICON_GAP: f32 = 8.0;
+
+/// The fill of a tab whose Claude works through a checklist, as far as it
+/// went: how strong it is where it starts, at its front, and its front's edge.
+const RUN_FILL_START: f32 = 0.04;
+const RUN_FILL_FRONT: f32 = 0.18;
+const RUN_FILL_EDGE: f32 = 0.45;
+
+/// The count of a run's points beside the title, relative to the UI font size.
+const RUN_COUNT_SCALE: f32 = 0.625;
 
 /// Width over which a text too long for its tab fades out.
 const FADE_WIDTH: f32 = 24.0;
@@ -407,6 +418,35 @@ fn shimmer_style(color: Rgba, lit: f32, fade: f32) -> HighlightStyle {
         fade_out: Some(1.0 - kept),
         ..HighlightStyle::default()
     }
+}
+
+/// How far a run went, as the tab's background: a fill from the left, in
+/// `color`, stronger toward its front. None before the first point is done.
+fn run_fill(run: &Run, color: Rgba) -> Option<gpui::Div> {
+    let done = run.count(PointState::Done);
+    if done == 0 {
+        return None;
+    }
+    let fraction = done as f32 / run.points.len() as f32;
+    let faded = |alpha: f32| Rgba { a: alpha, ..color };
+    let fill = div()
+        .debug_selector(|| "run-fill".to_string())
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .w(relative(fraction))
+        .rounded_l(px(TAB_RADIUS))
+        .bg(linear_gradient(
+            90.0,
+            linear_color_stop(faded(RUN_FILL_START), 0.0),
+            linear_color_stop(faded(RUN_FILL_FRONT), 1.0),
+        ));
+    Some(if fraction < 1.0 {
+        fill.border_r_1().border_color(faded(RUN_FILL_EDGE))
+    } else {
+        fill.rounded_r(px(TAB_RADIUS))
+    })
 }
 
 /// What a plus button opens: Claude, or a shell with alt, as `cmd-alt-t`.
@@ -1632,6 +1672,7 @@ impl Workspace {
         let renaming = matches!(&self.renaming, Some((renamed, _)) if *renamed == id);
         let drop_line = self.drop_line_at(DropTarget::Tab(index), cx);
         let claude = has_claude(session, self.processes.running(id));
+        let run = self.tab_run(session);
         let card = self.render_tab_card(
             session,
             self.sidebar_width() - LIST_PADDING_X - indent + CARD_GAP,
@@ -1696,6 +1737,7 @@ impl Workspace {
                 let tint = super::waiting::tint(warning, TAB_RADIUS);
                 row.child(super::waiting::shaking(tint))
             })
+            .children(run.and_then(|run| run_fill(run, self.run_color(session, run))))
             .child(shaken(
                 shakes,
                 row_content()
@@ -1730,6 +1772,7 @@ impl Workspace {
                                     .child(self.render_tab_title(
                                         session, title, renaming, indent, shimmer, window,
                                     ))
+                                    .children(run.map(|run| self.run_count(run)))
                                     // The close button takes its place
                                     // on the same hover that shows it.
                                     .children(self.unread.contains(&id).then(|| {
@@ -1884,6 +1927,35 @@ impl Workspace {
     /// hand included.
     pub(super) fn tab_claude_state(&self, session: &SessionInfo) -> Option<ClaudeState> {
         claude_state(session, self.processes.runs(session.id))
+    }
+
+    /// The color of a run: Claude's while it works, the waiting color while
+    /// it waits, green once no point is left to work on, gray otherwise.
+    pub(super) fn run_color(&self, session: &SessionInfo, run: &Run) -> Rgba {
+        match self.tab_claude_state(session) {
+            Some(ClaudeState::Waiting) => self.theme.warning,
+            Some(ClaudeState::Working) => self.working_color(session.id),
+            _ if run.finished() => self.theme.success,
+            _ => self.theme.icon_muted,
+        }
+    }
+
+    /// How many points of a run are done, of how many, beside the title. The
+    /// close button takes its place on the same hover that shows it.
+    fn run_count(&self, run: &Run) -> gpui::Div {
+        div()
+            .debug_selector(|| "run-count".to_string())
+            .flex_none()
+            .flex()
+            .text_size(px(self.settings.ui_font_size * RUN_COUNT_SCALE))
+            .text_color(self.theme.text_muted)
+            .child(run.count(PointState::Done).to_string())
+            .child(
+                div()
+                    .text_color(self.theme.text_faint())
+                    .child(format!("/{}", run.points.len())),
+            )
+            .group_hover(TAB_GROUP, |style| style.invisible())
     }
 
     /// Whether a tab calls for the user, with the animation of
@@ -3474,6 +3546,8 @@ mod tests {
                     message: None,
                     cwd: None,
                     config_dir: None,
+                    doing: None,
+                    checklist: None,
                 };
                 workspace.send(hook, cx);
             });

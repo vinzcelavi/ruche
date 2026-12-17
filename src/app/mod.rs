@@ -24,6 +24,7 @@ mod processes;
 mod project_icons;
 mod prompt_history;
 mod prompt_jump;
+mod runs;
 mod search_bar;
 mod settings_panel;
 mod sidebar;

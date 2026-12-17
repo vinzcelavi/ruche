@@ -22,6 +22,7 @@ use super::picker::Picker;
 use super::processes::Processes;
 use super::project_icons::ProjectIcon;
 use super::prompt_history::Told;
+use super::runs::Run;
 use super::settings_panel::SettingsPanel;
 use super::sidebar::{DropLine, MenuTarget, RowKey, display_title, turned_alike};
 use super::sidebar_views::{SidebarBlock, SidebarRow};
@@ -35,8 +36,8 @@ use crate::daemon::DaemonConfig;
 use crate::groups::{Groups, Section};
 use crate::layout::{Axis, Direction, Layout, Rect, SavedLayout};
 use crate::protocol::{
-    ACCOUNTS_VERSION, ClaudeState, ClientMessage, PROCESSES_VERSION, ServerMessage, SessionId,
-    SessionInfo, SessionKind,
+    ACCOUNTS_VERSION, ACTIVITY_VERSION, Activity, ClaudeState, ClientMessage, PROCESSES_VERSION,
+    ServerMessage, SessionId, SessionInfo, SessionKind,
 };
 use crate::settings::Settings;
 use crate::surfaces::opaque_panel;
@@ -158,6 +159,10 @@ pub struct Workspace {
     pub(super) animating: bool,
     /// What the shells of the tabs run, when the daemon tells.
     pub(super) processes: Processes,
+    /// What Claude does in each tab, as the daemon last told.
+    pub(super) activities: HashMap<SessionId, Activity>,
+    /// The checklists Claude works through, by tab.
+    pub(super) runs: HashMap<SessionId, Run>,
     /// The tabs whose Claude finished while the user was elsewhere.
     pub(super) unread: HashSet<SessionId>,
     /// Sessions asked for and not yet confirmed by the daemon. Between the
@@ -265,6 +270,8 @@ impl Workspace {
             dock_sparkles: false,
             animating: false,
             processes: Processes::default(),
+            activities: HashMap::new(),
+            runs: HashMap::new(),
             unread: HashSet::new(),
             pending_creates: VecDeque::new(),
             pending_split: None,
@@ -471,20 +478,24 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Asks the daemon to tell what the shells run, if it knows how: an older
-    /// one would hang up at the request, and the icons then simply show
-    /// nothing.
+    /// Asks the daemon to tell what the shells run, and what Claude does, if
+    /// it knows how: an older one would hang up at the request, and the icons
+    /// and the runs then simply show nothing.
     fn watch_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let config = self.daemon.clone();
         let version = cx
             .background_executor()
             .spawn(async move { link::version(&config) });
         cx.spawn_in(window, async move |workspace, cx| {
-            if version.await >= PROCESSES_VERSION {
-                let _ = workspace.update(cx, |workspace, cx| {
+            let version = version.await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                if version >= PROCESSES_VERSION {
                     workspace.send(ClientMessage::WatchProcesses, cx);
-                });
-            }
+                }
+                if version >= ACTIVITY_VERSION {
+                    workspace.send(ClientMessage::WatchActivity, cx);
+                }
+            });
         })
         .detach();
     }
@@ -500,6 +511,7 @@ impl Workspace {
                 self.tab_cards.retain(&self.sessions);
                 self.processes
                     .retain(|id| sessions.iter().any(|session| session.id == id));
+                self.retain_activities();
                 self.fetch_details_at_work(&before, cx);
                 self.note_finished_runs(&before);
                 self.note_recent_runs();
@@ -539,6 +551,10 @@ impl Workspace {
             ServerMessage::EditDone { .. } => {}
             ServerMessage::Error { message } => eprintln!("ruche: daemon: {message}"),
             ServerMessage::Processes(running) => self.processes.update(running, self.focused),
+            ServerMessage::Activities(activities) => {
+                self.on_activities(activities);
+                cx.notify();
+            }
         }
     }
 
@@ -2213,6 +2229,8 @@ mod tests {
                 message: None,
                 cwd: None,
                 config_dir: Some(config.state_dir.display().to_string()),
+                doing: None,
+                checklist: None,
             };
             workspace.send(hook, cx);
         });
@@ -2585,6 +2603,8 @@ mod tests {
                     message,
                     cwd: None,
                     config_dir: None,
+                    doing: None,
+                    checklist: None,
                 };
                 workspace.send(notification, cx);
             });
@@ -2599,6 +2619,8 @@ mod tests {
                     message: None,
                     cwd: None,
                     config_dir: None,
+                    doing: None,
+                    checklist: None,
                 };
                 workspace.send(prompt, cx);
             });
@@ -2645,6 +2667,8 @@ mod tests {
                 message: None,
                 cwd: None,
                 config_dir: None,
+                doing: None,
+                checklist: None,
             };
             workspace.send(hook, cx);
         });

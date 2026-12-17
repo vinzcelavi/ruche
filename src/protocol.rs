@@ -15,7 +15,7 @@ pub type SessionId = u64;
 
 /// What this build's daemon can do, for `ServerMessage::Version`. Bumped when
 /// the app comes to need something an older daemon does not know.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// The first version that opens tabs with an account.
 pub const ACCOUNTS_VERSION: u32 = 1;
@@ -28,6 +28,10 @@ pub const PROMPTS_VERSION: u32 = 3;
 
 /// The first version that searches the scrollback (`Search`).
 pub const SEARCH_VERSION: u32 = 4;
+
+/// The first version that tells what Claude does and the checklist it works
+/// through (`WatchActivity`).
+pub const ACTIVITY_VERSION: u32 = 5;
 
 /// Upper bound on a frame's payload, to reject garbage lengths early.
 const MAX_FRAME_LEN: u32 = 64 * 1024 * 1024;
@@ -121,6 +125,10 @@ pub enum ClientMessage {
         /// of the prompts. New fields go last, so that an older daemon, which
         /// stops reading before them, still understands the message.
         config_dir: Option<String>,
+        /// What Claude is about to do, from a `PreToolUse`: "Run the tests".
+        doing: Option<String>,
+        /// The Markdown checklist a tool just edited, from a `PostToolUse`.
+        checklist: Option<String>,
     },
     /// Stops every session and the daemon itself. The saved tabs stay: the
     /// next daemon recreates them.
@@ -179,6 +187,9 @@ pub enum ClientMessage {
         id: SessionId,
         query: String,
     },
+    /// Asks for `ServerMessage::Activities`, now and whenever it changes, for
+    /// as long as the connection lasts.
+    WatchActivity,
 }
 
 /// What Claude is doing in a tab, as told by its hooks.
@@ -203,7 +214,7 @@ impl ClaudeState {
             HookEvent::PostToolUse if previous == Some(ClaudeState::Waiting) => {
                 Some(ClaudeState::Working)
             }
-            HookEvent::PostToolUse => previous,
+            HookEvent::PostToolUse | HookEvent::PreToolUse => previous,
             HookEvent::Notification => Some(ClaudeState::Waiting),
             HookEvent::Stop => Some(ClaudeState::Done),
             HookEvent::SessionEnd => None,
@@ -220,6 +231,8 @@ pub enum HookEvent {
     Notification,
     Stop,
     SessionEnd,
+    /// Last: `ruche hook` from a newer build may talk to an older daemon.
+    PreToolUse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,6 +313,21 @@ pub enum ServerMessage {
         id: SessionId,
         matches: Vec<Match>,
     },
+    /// What Claude does in each session, for the clients that sent
+    /// `WatchActivity`. A session left out tells nothing.
+    Activities(Vec<Activity>),
+}
+
+/// What Claude does in a session, as its hooks tell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub id: SessionId,
+    /// What Claude is about to do, while it works: "Run the tests".
+    pub doing: Option<String>,
+    /// The Markdown checklist Claude last edited in this conversation.
+    pub checklist: Option<String>,
+    /// How many times it was edited: each edit may tick a point.
+    pub checklist_edits: u32,
 }
 
 /// A cell of the history or of the screen, rows counted from the top of the
@@ -564,6 +592,8 @@ mod tests {
                 message: Some("Claude needs your permission".to_string()),
                 cwd: Some("/Users/someone/code/ruche".to_string()),
                 config_dir: Some("/Users/someone/.claude".to_string()),
+                doing: None,
+                checklist: None,
             },
             ClientMessage::Shutdown,
             ClientMessage::Restart { id: 7 },
@@ -600,6 +630,7 @@ mod tests {
                 id: 1,
                 query: "é".to_string(),
             },
+            ClientMessage::WatchActivity,
         ];
         let server = vec![
             ServerMessage::Sessions(vec![SessionInfo {
@@ -658,6 +689,12 @@ mod tests {
                     end: HistoryPoint { row: 4, column: 2 },
                 }],
             },
+            ServerMessage::Activities(vec![Activity {
+                id: 1,
+                doing: Some("Run the tests".to_string()),
+                checklist: Some("/Users/someone/code/docs/TODO.md".to_string()),
+                checklist_edits: 3,
+            }]),
         ];
 
         let mut wire = Vec::new();
