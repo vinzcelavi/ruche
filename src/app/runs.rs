@@ -1,10 +1,10 @@
 //! The runs Claude works through, as `/next` and `/afk` do: the Markdown
-//! checklist it last edited in a tab, read again at each of its edits, and
+//! checklist it last edited in a tab, read again whenever it changes, and
 //! when the app saw each point ticked. What Claude is about to do comes with
 //! it.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::checklist::{self, Point, PointState};
 use crate::protocol::{Activity, SessionId, SessionInfo};
@@ -22,6 +22,15 @@ pub(super) struct Run {
     pub ticked_at: HashMap<String, Instant>,
     /// The point being worked on, and since when, if the app saw it start.
     since: Option<(String, Instant)>,
+    /// When the file changed last, as of this read.
+    modified: Option<SystemTime>,
+}
+
+/// When the file at `path` changed last.
+fn modified(path: &str) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
 }
 
 impl Run {
@@ -29,6 +38,7 @@ impl Run {
     /// file. `None` when it is not a checklist (any more); an unreadable file
     /// keeps the last read.
     fn read(path: &str, previous: Option<Run>, now: Instant) -> Option<Run> {
+        let modified = modified(path);
         let Ok(text) = std::fs::read_to_string(path) else {
             return previous;
         };
@@ -41,6 +51,7 @@ impl Run {
             points,
             ticked_at: HashMap::new(),
             since: None,
+            modified,
         };
         // A first read: whatever is done was done before, at an unknown time.
         let Some(previous) = previous else {
@@ -102,7 +113,9 @@ impl Run {
 
 impl Workspace {
     /// Takes what Claude does in each session, and reads again the
-    /// checklists that were edited since the last time.
+    /// checklists that changed since the last time: an edit of Claude's in
+    /// the tab, or anyone's (another tab, a script, the user), which the file
+    /// tells.
     pub(super) fn on_activities(&mut self, activities: Vec<Activity>) {
         let now = Instant::now();
         let mut runs = HashMap::new();
@@ -118,8 +131,11 @@ impl Workspace {
                 before.checklist != activity.checklist
                     || before.checklist_edits != activity.checklist_edits
             });
+            let changed = previous
+                .as_ref()
+                .is_some_and(|run| run.modified != modified(path));
             let run = match previous {
-                Some(run) if !edited => Some(run),
+                Some(run) if !edited && !changed => Some(run),
                 previous => Run::read(path, previous, now),
             };
             if let Some(run) = run {
@@ -267,6 +283,17 @@ mod tests {
             workspace
                 .run(id)
                 .is_some_and(|run| run.ticked_at.contains_key("two"))
+        });
+
+        // Ticked by someone else: read again at the next word of the
+        // daemon, which knows nothing of it.
+        std::fs::write(&todo, "- [x] one\n- [x] two\n- [x] three\n").unwrap();
+        send(
+            hook(HookEvent::PreToolUse, Some("Run the tests"), false),
+            cx,
+        );
+        wait_until(&workspace, cx, |workspace, _| {
+            workspace.run(id).is_some_and(|run| run.finished())
         });
 
         // Done for now: nothing to do, the run stays.

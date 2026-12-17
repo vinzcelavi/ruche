@@ -4,6 +4,7 @@
 
 use std::io::{IsTerminal, Read};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
@@ -22,6 +23,12 @@ const QUESTION_LENGTH: usize = 200;
 /// What Claude does is cut past this many characters.
 const DOING_LENGTH: usize = 80;
 
+/// A file a command names and that changed this recently, the command wrote.
+const WRITTEN_LATELY: Duration = Duration::from_secs(60);
+
+/// What ends a file name in a command, quotes and shell punctuation included.
+const NAME_ENDS: &str = "'\"`()<>=,;:|&\\";
+
 /// What Ruche keeps of a hook's payload.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookPayload {
@@ -37,8 +44,12 @@ pub struct HookPayload {
     pub question: Option<String>,
     /// What the tool call does, in a few words.
     pub doing: Option<String>,
-    /// The Markdown file the tool call writes to.
-    pub markdown: Option<String>,
+    /// The Markdown files the tool call may write to: the one an edit
+    /// writes, or those a command names.
+    pub markdown: Vec<String>,
+    /// Whether the call writes them for sure, as an edit does: a command may
+    /// only read them.
+    pub surely_written: bool,
 }
 
 /// How many lines of text, from the end of a message, may ask the question.
@@ -90,7 +101,11 @@ pub fn parse_payload(stdin: &str) -> HookPayload {
         idle: json["notification_type"] == "idle_prompt",
         question: text("last_assistant_message").and_then(|message| question(&message)),
         doing: text("tool_name").map(|tool| doing(&tool, &json["tool_input"])),
-        markdown: text("tool_name").and_then(|tool| markdown(&tool, &json["tool_input"])),
+        markdown: text("tool_name")
+            .map(|tool| markdown(&tool, &json["tool_input"]))
+            .unwrap_or_default(),
+        surely_written: text("tool_name")
+            .is_some_and(|tool| matches!(tool.as_str(), "Edit" | "MultiEdit" | "Write")),
     }
 }
 
@@ -143,15 +158,69 @@ fn doing(tool: &str, input: &Value) -> String {
     }
 }
 
-/// The Markdown file a tool call writes to, if it does.
-fn markdown(tool: &str, input: &Value) -> Option<String> {
-    if !matches!(tool, "Edit" | "MultiEdit" | "Write") {
-        return None;
+/// The Markdown files a tool call may write to: the one an edit writes, or
+/// those a shell command names, as `/afk` does to tick a point with `sed` or
+/// a script.
+fn markdown(tool: &str, input: &Value) -> Vec<String> {
+    let is_markdown = |name: &str| name.to_ascii_lowercase().ends_with(".md");
+    match tool {
+        "Edit" | "MultiEdit" | "Write" => input["file_path"]
+            .as_str()
+            .filter(|path| is_markdown(path))
+            .map(str::to_string)
+            .into_iter()
+            .collect(),
+        "Bash" => {
+            let command = input["command"].as_str().unwrap_or_default();
+            let names = command
+                .split(|c: char| c.is_whitespace() || NAME_ENDS.contains(c))
+                .filter(|name| is_markdown(name));
+            // Claude often goes to a folder first: `cd ~/code/x && …`.
+            let folder = command
+                .trim_start()
+                .strip_prefix("cd ")
+                .and_then(|rest| rest.split(['&', ';', '\n']).next())
+                .map(|folder| folder.trim().trim_matches(['\'', '"']))
+                .filter(|folder| !folder.is_empty());
+            let mut found: Vec<String> = Vec::new();
+            for name in names {
+                let name = without_home(name);
+                let path = match folder {
+                    Some(folder) => Path::new(&without_home(folder))
+                        .join(name)
+                        .display()
+                        .to_string(),
+                    None => name,
+                };
+                if !found.contains(&path) {
+                    found.push(path);
+                }
+            }
+            found
+        }
+        _ => Vec::new(),
     }
-    let path = input["file_path"].as_str()?;
-    path.to_ascii_lowercase()
-        .ends_with(".md")
-        .then(|| path.to_string())
+}
+
+/// `~` and `~/…` as the home directory.
+fn without_home(path: &str) -> String {
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{}{rest}", home_dir().display())
+        }
+        _ => path.to_string(),
+    }
+}
+
+/// Whether the file at `path` changed within `WRITTEN_LATELY`.
+fn written_lately(path: &str) -> bool {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|modified| {
+            SystemTime::now()
+                .duration_since(modified)
+                .is_ok_and(|age| age <= WRITTEN_LATELY)
+        })
 }
 
 /// `path`, relative to `cwd` unless absolute.
@@ -213,12 +282,14 @@ pub fn request(
         event => (event, payload.message),
     };
     let doing = payload.doing.filter(|_| event == HookEvent::PreToolUse);
-    // Edited, so the file is there to read.
+    // Written, so the file is there to read.
+    let written = |path: &String| payload.surely_written || written_lately(path);
     let checklist = payload
         .markdown
+        .iter()
         .filter(|_| event == HookEvent::PostToolUse)
-        .map(|path| absolute(&path, payload.cwd.as_deref()))
-        .filter(|path| is_checklist(path));
+        .map(|path| absolute(path, payload.cwd.as_deref()))
+        .find(|path| written(path) && is_checklist(path));
     Some(ClientMessage::Hook {
         id,
         event,
@@ -505,6 +576,40 @@ mod tests {
         let readme = dir.join("README.md").display().to_string();
         assert_eq!(hook("PostToolUse", &payload("Edit", &readme)), (None, None));
         assert_eq!(hook("PostToolUse", &payload("Read", &todo)), (None, None));
+
+        // A command that ticks a point with a script, from the folder it goes
+        // to first: the file it names changed just now.
+        let command = |command: &str| {
+            let input = serde_json::json!({ "command": command }).to_string();
+            POST_TOOL_USE.replace(r#"{"command":"ls"}"#, &input)
+        };
+        let script = format!(
+            "cd {} && python3 - <<'EOF'\np='docs/TODO.md'\nEOF",
+            dir.display()
+        );
+        assert_eq!(
+            hook("PostToolUse", &command(&script)),
+            (None, Some(todo.clone()))
+        );
+        // One that names it long after it changed only read it.
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&todo)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let read = format!("cat '{todo}'");
+        assert_eq!(hook("PostToolUse", &command(&read)), (None, None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_home_directory_as_a_tilde() {
+        let home = home_dir().display().to_string();
+        assert_eq!(without_home("~"), home);
+        assert_eq!(without_home("~/code/x.md"), format!("{home}/code/x.md"));
+        assert_eq!(without_home("~other/x.md"), "~other/x.md");
+        assert_eq!(without_home("docs/TODO.md"), "docs/TODO.md");
     }
 }

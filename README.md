@@ -251,7 +251,8 @@ When Claude works through a Markdown checklist, as `/next` and `/afk` do with
 count of points done (`52/71`) beside the title: in Claude's color while it
 works, yellow while it waits for you, green once no point is left, gray when it
 stopped halfway. The checklist is the last Markdown file with two boxes or more
-that Claude wrote in the conversation; sections whose heading starts with
+that Claude wrote in the conversation, with its tools or with a shell command
+that names it, and the tab follows whatever changes it afterwards; sections whose heading starts with
 "Later", "Ideas", "To discuss" (or "Plus tard", "Idées", "À discuter") do not
 count, and a point marked ⛔ is blocked. Rest on the tab: its card shows the
 run, the points done last (with how long ago, when Ruche saw them ticked), the
