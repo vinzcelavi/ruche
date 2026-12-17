@@ -12,7 +12,7 @@ The steps below are for another machine, or for a script that was reinstalled.
 
 **2026-12-16: the script was rewritten**, at the user's request, in two rows: the
 model, its effort, the folder and the branch in cartouches, then the context, the
-cost and the time. It is the same in every terminal but for `history`, a
+cost, the time and the 5-hour usage window. It is the same in every terminal but for `history`, a
 cartouche at the end of the first row in Ruche (see [What else Ruche reads
 there](#what-else-ruche-reads-there)). No account badge, no row with the last
 prompt. The patch below only applies to the script before that one, kept in
@@ -119,7 +119,7 @@ row on a background of its own:
 
 ```
  Opus 5.5  xhigh   ~/code/ruche   main  ✓  history
-ctx ▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱ 47.2% · $0.42 · 8m 47s
+ctx ▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱ 47.2% · $0.42 · 8m 47s · 5h ▰▰▰▱▱▱▱▱ 32%
 ```
 
 Ruche expects either:
