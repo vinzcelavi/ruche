@@ -182,6 +182,9 @@ const TAB_GROUP: &str = "tab";
 /// The same for a project row and its plus button.
 const PROJECT_GROUP: &str = "project";
 
+/// The zone around a project's plus button: hovering it lights the button.
+const PLUS_GROUP: &str = "plus";
+
 /// Line height of a tab's title, relative to its size.
 const LINE_HEIGHT: f32 = 1.35;
 
@@ -1523,9 +1526,27 @@ impl Workspace {
             ))
             // Only under the pointer: what it shows makes room for it then.
             .when(hovered, |row| {
+                // The click zone is larger than the button: the row's height, up
+                // to its right edge, and the gap on the left.
                 row.child(
-                    self.small_button("new-project-tab", new_tab_icon(self.alt_held))
-                        .on_click(on_new_tab),
+                    div()
+                        .id("new-project-tab-zone")
+                        .group(PLUS_GROUP)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h_full()
+                        .ml(px(-ICON_GAP))
+                        .pl(px(ICON_GAP))
+                        .mr(px(-TAB_PADDING_X))
+                        .pr(px(TAB_PADDING_X))
+                        // Else a press released next to it clicks the row.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(on_new_tab)
+                        .child(
+                            self.small_button("new-project-tab", new_tab_icon(self.alt_held))
+                                .group_hover(PLUS_GROUP, |style| style.bg(colors.active)),
+                        ),
                 )
             })
     }
@@ -2883,6 +2904,64 @@ mod tests {
                 in_project
             );
         });
+        daemon.shutdown();
+    }
+
+    #[gpui::test]
+    fn a_click_that_just_misses_the_plus_button_does_not_fold_the_project(cx: &mut TestAppContext) {
+        use Row::{Label, Project};
+        let (daemon, config) = start_daemon("plus-zone");
+        let folder = config.state_dir.join("my project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.display().to_string();
+        let in_project = Section::Project(folder.clone());
+        let (workspace, cx) = open_workspace(&config, cx);
+        wait_for_first_session(&workspace, cx);
+        workspace.update(cx, |workspace, cx| {
+            workspace.edit_groups(|groups| groups.add_project(folder), cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let sidebar = cx.update(|window, cx| workspace.read(cx).sidebar_bounds(window));
+        let middle = row_center(&[Label, Project]).y;
+        let row_right = sidebar.right() - px(LIST_PADDING_X);
+        let button_left = row_right - px(TAB_PADDING_X + CLOSE_BUTTON_SIZE);
+        let edge = px(ROW_HEIGHT / 2.0 - 1.0);
+        let folded = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| {
+                workspace.groups.as_ref().unwrap().is_collapsed(&in_project)
+            })
+        };
+
+        // Right of the button, above it, under it, and in the gap on its left.
+        let around = [
+            point(row_right - px(1.0), middle),
+            point(button_left + px(10.0), middle - edge),
+            point(button_left + px(10.0), middle + edge),
+            point(button_left - px(ICON_GAP - 1.0), middle),
+        ];
+        for (index, position) in around.into_iter().enumerate() {
+            cx.simulate_mouse_move(position, None, Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear());
+            click(position, cx);
+            assert!(!folded(cx), "folded by the click {index}");
+            wait_until(&workspace, cx, |workspace, _| {
+                workspace.sessions.len() == index + 2
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+        }
+
+        // Pressed on the button and released next to it: nothing happens.
+        let inside = point(button_left + px(1.0), middle);
+        let outside = point(button_left - px(ICON_GAP + 1.0), middle);
+        cx.simulate_mouse_move(inside, None, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_mouse_down(inside, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+        assert!(!folded(cx), "folded by a press on the button");
+
+        // The rest of the row still folds the project.
+        click(outside, cx);
+        assert!(folded(cx));
         daemon.shutdown();
     }
 
