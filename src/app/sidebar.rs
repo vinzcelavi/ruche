@@ -274,6 +274,21 @@ pub(super) fn unread_dot() -> gpui::Div {
         .bg(rgb(UNREAD_COLOR))
 }
 
+/// What tells the row that has the keyboard: a run fills the background of its
+/// tab, only the outline is left. It goes around the row, which must be
+/// positioned, in the gap that sets it apart from the others.
+const FOCUS_RING_WIDTH: f32 = ROW_GAP;
+
+fn focus_ring(color: Rgba) -> gpui::Div {
+    div()
+        .debug_selector(|| "focus-ring".to_string())
+        .absolute()
+        .inset(px(-FOCUS_RING_WIDTH))
+        .rounded(px(TAB_RADIUS + FOCUS_RING_WIDTH))
+        .border(px(FOCUS_RING_WIDTH))
+        .border_color(color)
+}
+
 /// The picture of the last commit's author, as a badge on the tab's icon: its
 /// side, and the ring of the row's color that sets it off the icon.
 const AUTHOR_SIZE: f32 = 11.0;
@@ -1486,7 +1501,9 @@ impl Workspace {
                 }
             }))
             .text_color(theme.text)
-            .when(holds_focus, |row| row.bg(colors.selected))
+            .when(holds_focus, |row| {
+                row.relative().bg(colors.selected).child(focus_ring(accent))
+            })
             .when(!holds_focus, |row| {
                 row.hover(|style| style.bg(colors.hover))
             })
@@ -1760,6 +1777,7 @@ impl Workspace {
                 row.child(super::waiting::shaking(tint))
             })
             .children(run.and_then(|run| run_fill(run, self.run_color(session, run))))
+            .children((state == TabState::Focused).then(|| focus_ring(self.theme.text_accent)))
             .child(shaken(
                 shakes,
                 row_content()
@@ -2027,6 +2045,7 @@ impl Workspace {
             .size(px(PENCIL_SIZE))
             .text_color(self.theme.text_muted);
         self.tab_row(id, state, cx)
+            .children((state == TabState::Focused).then(|| focus_ring(self.theme.text_accent)))
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 workspace.activate(id, window, cx);
             }))
@@ -2077,8 +2096,9 @@ impl Workspace {
                     cx.notify();
                 }),
             )
-            // The tab with the keyboard has its own background; tabs shown in
-            // other panes keep the bright text, hidden ones are muted.
+            // The tab with the keyboard has its own background, and a ring over
+            // it; tabs shown in other panes keep the bright text, hidden ones
+            // are muted.
             .map(|tab| match state {
                 TabState::Focused => tab.bg(colors.selected).text_color(theme.text),
                 TabState::OnScreen => tab
@@ -2429,11 +2449,17 @@ mod tests {
                 && text.contains("fake claude")
                 && !text.contains("only-second-2")
         });
+        // The ring goes around the tab shown, outside of it.
+        let around = |tab, cx: &mut VisualTestContext| {
+            drawn_bounds(tab, cx).map(|tab| tab.dilate(px(FOCUS_RING_WIDTH)))
+        };
+        assert_eq!(drawn_bounds("focus-ring", cx), around("tab-0", cx));
         click(tab_center(1), cx);
         wait_until(&workspace, cx, |workspace, cx| {
             workspace.active_session(cx) == Some(second)
                 && screen_text(workspace, cx).contains("only-second-2")
         });
+        assert_eq!(drawn_bounds("focus-ring", cx), around("tab-1", cx));
         daemon.shutdown();
     }
 
