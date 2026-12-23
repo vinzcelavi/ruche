@@ -184,7 +184,8 @@ the draft without `cmd-enter` leaves the file as it was too.
 The gear at the bottom of the sidebar (`cmd-,`) opens a panel to pick the theme:
 click one, or go through them with the up and down arrows; the app changes at
 once. Under the themes, it has a switch for the floating sidebar, a slider
-for the window's opacity and a switch for the blur. The panel writes the
+for the window's opacity and a switch for the blur. The last switch
+is macOS's, not the file's (see [Keep the Mac awake](#keep-the-mac-awake)). The panel writes the
 matching keys of `settings.json` and leaves the rest of the file, comments
 included, alone. To leave the opacity and the blur to the theme again, remove
 them from the file.
@@ -320,6 +321,26 @@ Claude Code itself go up, with its own keys (`ctrl-end`, then `page up` until th
 prompt shows), which takes a moment for one far above; a key or the wheel stops
 it. Otherwise the daemon finds it, if it is recent enough: after an update, that
 takes a "Quit and Stop All Sessions". Until then, a click copies the prompt.
+
+## Keep the Mac awake
+
+**Keep awake, lid closed**, in the settings panel (`cmd-,`), keeps the Mac from
+sleeping, even with its lid closed (`pmset -a disablesleep 1`); the coffee bean
+at the top of the sidebar is green while it does. It is a setting of the whole
+system, not Ruche's: it stays on once Ruche quits, until you turn it off. Ruche
+reads it again every five seconds, so a change made in a terminal shows too. With
+the lid closed, the Mac keeps running, on battery as well: turn it off before
+putting it in a bag.
+
+macOS asks for an administrator's password each time it changes. To be asked no
+more, allow these two commands, and nothing else, without a password:
+
+```sh
+echo "$USER ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1" > /tmp/ruche-pmset
+visudo -cf /tmp/ruche-pmset && sudo install -o root -g wheel -m 0440 /tmp/ruche-pmset /etc/sudoers.d/ruche-pmset
+```
+
+`sudo rm /etc/sudoers.d/ruche-pmset` takes it back.
 
 ## Terminal status
 

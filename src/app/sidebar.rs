@@ -1021,6 +1021,7 @@ impl Workspace {
             .text_size(px(self.settings.ui_font_size * LABEL_SCALE))
             .child(tabs)
             .child(bottom_bar)
+            .child(self.render_keep_awake())
             .children(
                 self.menu
                     .as_ref()

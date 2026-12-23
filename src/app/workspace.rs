@@ -222,6 +222,10 @@ pub struct Workspace {
     /// What git says of each tab's folder, and what keeps reading it.
     pub(super) git: HashMap<SessionId, TabGit>,
     pub(super) git_task: Task<()>,
+    /// Whether macOS is kept from sleeping, and the change being made to that
+    /// while the user is asked for a password.
+    pub(super) sleep_disabled: bool,
+    pub(super) sleep_change: Option<Task<()>>,
     /// Whether alt was held at the last render: a plus button under the
     /// pointer then shows that it opens a shell.
     pub(super) alt_held: bool,
@@ -299,6 +303,8 @@ impl Workspace {
             sidebar_rows: HashMap::new(),
             git: HashMap::new(),
             git_task: Task::ready(()),
+            sleep_disabled: false,
+            sleep_change: None,
             image_tags: HashMap::new(),
             notifier: if cfg!(test) {
                 Box::new(|_| {})
@@ -320,6 +326,7 @@ impl Workspace {
         workspace.watch_notification_clicks(window, cx);
         if !cfg!(test) {
             workspace.watch_git(cx);
+            workspace.watch_sleep(cx);
         }
         workspace.connect(window, cx);
         workspace

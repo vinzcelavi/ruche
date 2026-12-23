@@ -19,6 +19,7 @@ pub const CHECK: &str = "icons/check.svg";
 pub const CARET_UP: &str = "icons/caret-up.svg";
 pub const CARET_DOWN: &str = "icons/caret-down.svg";
 pub const PROHIBIT: &str = "icons/prohibit.svg";
+pub const COFFEE_BEAN: &str = "icons/coffee-bean.svg";
 
 /// The bee of the app's icon, alone and in its colors: `svg()` would paint it
 /// in one. Drawn by `scripts/icon-lab.html`, without the plate and its shadow.
@@ -28,7 +29,7 @@ pub const BEE: &str = "icon/bee.svg";
 /// would not show on a light card.
 pub const BEE_OUTLINED: &str = "icon/bee-outlined.svg";
 
-const ICONS: [(&str, &[u8]); 16] = [
+const ICONS: [(&str, &[u8]); 17] = [
     (PLUS, include_bytes!("../../assets/icons/plus.svg")),
     (CLOSE, include_bytes!("../../assets/icons/close.svg")),
     (GEAR, include_bytes!("../../assets/icons/gear-six.svg")),
@@ -58,6 +59,10 @@ const ICONS: [(&str, &[u8]); 16] = [
         include_bytes!("../../assets/icons/caret-down.svg"),
     ),
     (PROHIBIT, include_bytes!("../../assets/icons/prohibit.svg")),
+    (
+        COFFEE_BEAN,
+        include_bytes!("../../assets/icons/coffee-bean.svg"),
+    ),
     (BEE, include_bytes!("../../assets/icon/bee.svg")),
     (
         BEE_OUTLINED,
@@ -105,6 +110,7 @@ mod tests {
             CARET_UP,
             CARET_DOWN,
             PROHIBIT,
+            COFFEE_BEAN,
             BEE,
             BEE_OUTLINED,
         ] {
@@ -112,6 +118,6 @@ mod tests {
             assert!(bytes.starts_with(b"<svg"), "{path}");
         }
         assert!(Assets.load("icons/nope.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), 14);
+        assert_eq!(Assets.list("icons/").unwrap().len(), 15);
     }
 }

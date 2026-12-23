@@ -28,10 +28,10 @@ const LIST_HEIGHT: f32 = 400.0;
 const PANEL_CHROME: f32 = 120.0 + OPTIONS_HEIGHT;
 
 /// The options under the themes: a row each (floating, compact, opacity,
-/// blur), with some room around.
+/// blur, keep awake), with some room around.
 const OPTION_ROW_HEIGHT: f32 = 32.0;
 const OPTIONS_PADDING: f32 = 6.0;
-const OPTIONS_HEIGHT: f32 = 4.0 * OPTION_ROW_HEIGHT + 2.0 * OPTIONS_PADDING;
+const OPTIONS_HEIGHT: f32 = 5.0 * OPTION_ROW_HEIGHT + 2.0 * OPTIONS_PADDING;
 
 /// A switch, and the knob that slides in it.
 const SWITCH_WIDTH: f32 = 34.0;
@@ -274,7 +274,14 @@ impl Workspace {
                 self.option_row("Opacity")
                     .child(self.render_opacity_slider(panel.slider.clone(), cx)),
             )
-            .child(self.switch_row("Blur", ("window", "blur"), blur, cx));
+            .child(self.switch_row("Blur", ("window", "blur"), blur, cx))
+            // Not in the settings file: macOS holds it.
+            .child(
+                self.option_row("Keep awake, lid closed").child(
+                    self.switch("keep-awake", self.sleep_disabled)
+                        .on_click(cx.listener(|workspace, _, _, cx| workspace.toggle_sleep(cx))),
+                ),
+            );
 
         let open_file = div()
             .id("open-settings-file")
@@ -355,14 +362,24 @@ impl Workspace {
         on: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let switch = self
+            .switch(key, on)
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                workspace.set_setting(section, key, (!on).into(), window, cx);
+            }));
+        self.option_row(label).child(switch)
+    }
+
+    /// A switch alone; what a click does is up to the caller.
+    pub(super) fn switch(&self, id: &'static str, on: bool) -> Stateful<gpui::Div> {
         let theme = &self.theme;
         let (track, knob) = match on {
             true => (theme.text_accent, theme.elevated_surface),
             false => (theme.border, theme.text_muted),
         };
-        let switch = div()
-            .id(key)
-            .debug_selector(|| key.to_string())
+        div()
+            .id(id)
+            .debug_selector(|| id.to_string())
             .flex()
             .flex_none()
             .items_center()
@@ -373,11 +390,7 @@ impl Workspace {
             .rounded_full()
             .bg(track)
             .cursor_pointer()
-            .on_click(cx.listener(move |workspace, _, window, cx| {
-                workspace.set_setting(section, key, (!on).into(), window, cx);
-            }))
-            .child(div().size(px(KNOB_SIZE)).rounded_full().bg(knob));
-        self.option_row(label).child(switch)
+            .child(div().size(px(KNOB_SIZE)).rounded_full().bg(knob))
     }
 
     /// Whether a window position is on the gear, at the right end of the

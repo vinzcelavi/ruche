@@ -13,6 +13,7 @@ mod draft_editor;
 mod drafts;
 mod drag;
 mod image_tags;
+mod keep_awake;
 mod link;
 mod name_editor;
 mod notifications;
